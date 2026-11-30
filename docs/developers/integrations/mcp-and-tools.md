@@ -26,6 +26,6 @@ The standalone MCP services do not independently authenticate callers. Missing o
 
 ## Verification and known gap
 
-`npm test` and `npm run build` in `builds/mcp_release` are the safe package checks. The declared package `npm run test:integration` currently points to absent `test/integration/mcp-smoke.ts`; that dedicated package test cannot run or be cited until its entrypoint is reconciled. Standard native/Docker orchestration can still provide controlled integration evidence under its own stated prerequisites. Main-workspace MCP registration has source/config evidence but no focused declared registry/config test.
+Run `npm ci`, `npm test`, and `npm run build` in `builds/mcp_release`. The package uses its own lockfile and runs its tests with Vitest 5. The declared package `npm run test:integration` currently points to absent `test/integration/mcp-smoke.ts`; that dedicated package test cannot run or be cited until its entrypoint is reconciled. Standard native/Docker orchestration can still provide controlled integration evidence under its own stated prerequisites. Main-workspace MCP registration has source/config evidence but no focused declared registry/config test.
 
 Source/tests: `builds/typescript/tools.ts`, `mcp/{config,registry,client}.ts`, `mcp/servers*.json`, `builds/mcp_release/src/{index,server-factory,first-party-tools,request-context,memory-core}.ts`, package unit tests, and [the source-adjacent README](../../../builds/mcp_release/README.md).
