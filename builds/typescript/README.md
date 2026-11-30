@@ -33,9 +33,9 @@ The shipped provider choices include BrainDrive Models, BYOK OpenRouter, and Oll
 
 ## Compiler and lint tooling
 
-The runtime builds with TypeScript 7, while `typescript-eslint` uses the classic TypeScript 6 compiler API. The development dependencies use two npm aliases: `@typescript/native` points to `typescript` 7 and provides `tsc`; `typescript` points to `@typescript/typescript6` and provides the API expected by ESLint plus the separate `tsc6` command. Both are development dependencies and are removed from the production image.
+The runtime and web client build with TypeScript 7, while `typescript-eslint` uses the classic TypeScript 6 compiler API. `@braindrive/typescript-native` provides the pinned TypeScript 7 CLI (`tsc`). `typescript` points to `@typescript/typescript6` and provides the API expected by ESLint and the `tsc6` command. Both are development dependencies.
 
-Use `npm ci` without peer-dependency bypass flags. Verify the split with `npx tsc --version`, `npx tsc6 --version`, and `node -p "require('typescript').version"`. Keep these aliases when reviewing Dependabot updates: replacing the `typescript` API alias with a direct TypeScript 7 dependency breaks the linter’s peer/API contract. The compiler package’s major version and the lint API package’s major version are intentionally different. Web and MCP packages retain their independently declared toolchains; run their own checks when integrating dependency updates.
+Use `npm ci` without peer-dependency bypass flags. Verify the split with `npx tsc --version`, `npx tsc6 --version`, and `node -p "require('typescript').version"`. Keep the compiler alias distinct from the `@typescript/native` peer declared by `typescript-eslint`. That peer expects a newer compiler than the pinned stable CLI. The web client uses ESLint 9, which is supported by `eslint-plugin-jsx-a11y`. Run the runtime, web, and MCP checks independently when integrating dependency updates.
 
 ## Common commands
 
