@@ -6,17 +6,11 @@ import { useProjects } from "./useProjects";
 
 const listProjectsMock = vi.fn<() => Promise<Project[]>>();
 const getProjectFilesMock = vi.fn<(projectId: string) => Promise<ProjectFile[]>>();
-const createProjectMock = vi.fn<(name: string) => Promise<Project>>();
-const deleteProjectMock = vi.fn<(id: string) => Promise<void>>();
-const renameProjectMock = vi.fn<(id: string, name: string) => Promise<void>>();
 const clearProjectConversationMock = vi.fn<(id: string) => Promise<void>>();
 
 vi.mock("@/api/gateway-adapter", () => ({
   listProjects: () => listProjectsMock(),
   getProjectFiles: (projectId: string) => getProjectFilesMock(projectId),
-  createProject: (name: string) => createProjectMock(name),
-  deleteProject: (id: string) => deleteProjectMock(id),
-  renameProject: (id: string, name: string) => renameProjectMock(id, name),
   clearProjectConversation: (id: string) => clearProjectConversationMock(id),
 }));
 
@@ -49,16 +43,10 @@ describe("useProjects", () => {
   beforeEach(() => {
     listProjectsMock.mockReset();
     getProjectFilesMock.mockReset();
-    createProjectMock.mockReset();
-    deleteProjectMock.mockReset();
-    renameProjectMock.mockReset();
     clearProjectConversationMock.mockReset();
 
     listProjectsMock.mockResolvedValue(defaultProjects);
     getProjectFilesMock.mockResolvedValue([]);
-    createProjectMock.mockResolvedValue(defaultProjects[1]!);
-    deleteProjectMock.mockResolvedValue();
-    renameProjectMock.mockResolvedValue();
     clearProjectConversationMock.mockResolvedValue();
   });
 

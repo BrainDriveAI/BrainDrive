@@ -56,9 +56,6 @@ vi.mock("@/hooks/useProjects", () => ({
     deselectProject: vi.fn(),
     refreshProjects: refreshProjectsMock,
     refreshSelectedProjectFiles: refreshSelectedProjectFilesMock,
-    addProject: vi.fn(),
-    removeProject: vi.fn(),
-    renameProject: vi.fn(),
     clearProjectConversation: vi.fn(),
   }),
 }));

@@ -264,9 +264,6 @@ export default function ChatPanel({
   const currentPlaceLabel = isYourAgent
     ? "Your Agent"
     : projectDisplayLabel(activeProjectId, activeProjectName ?? activeProjectId);
-  const currentPlaceDescription = isYourAgent
-    ? "Your general conversation with BrainDrive"
-    : "Your ongoing work in this page";
 
   return (
     <div
@@ -288,7 +285,9 @@ export default function ChatPanel({
           className="flex shrink-0 items-center gap-3 border-b border-bd-border/70 bg-bd-bg-chat/80 px-4 py-2.5 sm:px-6"
         >
           <span className="font-heading text-sm text-bd-text-heading">{currentPlaceLabel}</span>
-          <span className="text-xs text-bd-text-muted">{currentPlaceDescription}</span>
+          {isYourAgent ? (
+            <span className="text-xs text-bd-text-muted">Your general conversation with BrainDrive</span>
+          ) : null}
         </div>
       ) : null}
 

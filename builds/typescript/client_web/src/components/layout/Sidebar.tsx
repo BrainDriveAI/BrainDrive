@@ -1,4 +1,4 @@
-import { Bot, ChevronLeft, FileText, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Bot, ChevronLeft, FileText, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { getSession } from "@/api/auth-adapter";
@@ -8,10 +8,11 @@ import type { Project, ProjectFile, UserProfile } from "@/types/ui";
 
 import ProfileMenu from "./ProfileMenu";
 import {
-  buildProjectSidebarModel,
-  type SidebarFileItem,
-} from "./sidebar-categorize";
-import { projectDisplayLabel, rootProjectDisplayLabel } from "./sidebar-labels";
+  projectDisplayLabel,
+  projectRelativePath,
+  rootProjectDisplayLabel,
+  sidebarFileLabel,
+} from "./sidebar-labels";
 import { getProjectIcon } from "./project-icons";
 import SidebarCollapsed from "./SidebarCollapsed";
 
@@ -36,9 +37,6 @@ type SidebarProps = {
   onFileClick: (file: ProjectFile) => void;
   onOpenSettings: () => void;
   onLogout: () => void;
-  onAddProject?: (name: string) => Promise<void>;
-  onRemoveProject?: (id: string) => Promise<void>;
-  onRenameProject?: (id: string, name: string) => Promise<void>;
   tier?: "local" | "concierge";
   onClose?: () => void;
 };
@@ -58,22 +56,11 @@ export default function Sidebar({
   onFileClick,
   onOpenSettings,
   onLogout,
-  onAddProject,
-  onRemoveProject,
-  onRenameProject,
   tier = "local",
   onClose
 }: SidebarProps) {
   const [user, setUser] = useState<UserProfile>(DEFAULT_USER);
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
-  const [isAddingProject, setIsAddingProject] = useState(false);
-  const [newProjectName, setNewProjectName] = useState("");
-  const [menuOpenForProject, setMenuOpenForProject] = useState<string | null>(null);
-  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
-  const [showAdvancedFiles, setShowAdvancedFiles] = useState(false);
-  const [renameValue, setRenameValue] = useState("");
-  const newProjectInputRef = useRef<HTMLInputElement | null>(null);
-  const projectMenuRef = useRef<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -130,26 +117,6 @@ export default function Sidebar({
     };
   }, [isProfileMenuOpen]);
 
-  useEffect(() => {
-    function handlePointerDown(event: MouseEvent) {
-      const target = event.target as HTMLElement;
-
-      if (
-        menuOpenForProject &&
-        projectMenuRef.current &&
-        !projectMenuRef.current.contains(target)
-      ) {
-        setMenuOpenForProject(null);
-      }
-    }
-
-    document.addEventListener("mousedown", handlePointerDown);
-
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-    };
-  }, [menuOpenForProject]);
-
   if (isCollapsed) {
     return (
       <SidebarCollapsed
@@ -166,7 +133,6 @@ export default function Sidebar({
 
   const isRootAgentSelected = isRootAgentProjectId(selectedProjectId);
   const isProjectView = selectedProject !== null && !isRootAgentSelected;
-  const projectModel = selectedProject ? buildProjectSidebarModel(selectedProject.id, projectFiles) : null;
   const selectedProjectLabel = selectedProject
     ? projectDisplayLabel(selectedProject.id, selectedProject.name)
     : "";
@@ -238,37 +204,28 @@ export default function Sidebar({
               ) : projectFiles.length === 0 ? (
                 <div className="px-3 py-4 text-sm text-bd-text-muted">No files yet</div>
               ) : (
-                <>
-                  {projectModel ? (
-                    <>
-                      <SidebarFileSection
-                        label="Plan"
-                        items={[projectModel.goals, projectModel.plan, projectModel.journal].filter(Boolean) as SidebarFileItem[]}
-                        onFileClick={onFileClick}
-                        onClose={onClose}
-                      />
-                      <SidebarFileSection
-                        label="Your Files"
-                        items={projectModel.files}
-                        onFileClick={onFileClick}
-                        onClose={onClose}
-                      />
-                      <AdvancedSectionToggle
-                        count={projectModel.advanced.length}
-                        isOpen={showAdvancedFiles}
-                        onToggle={() => setShowAdvancedFiles((value) => !value)}
-                      />
-                      {showAdvancedFiles ? (
-                        <SidebarFileSection
-                          label="Advanced"
-                          items={projectModel.advanced}
-                          onFileClick={onFileClick}
-                          onClose={onClose}
-                        />
-                      ) : null}
-                    </>
-                  ) : null}
-                </>
+                <div className="pb-2">
+                  <div className="px-3 pb-1 pt-2 text-[11px] font-medium uppercase tracking-normal text-bd-text-muted">
+                    Your Files
+                  </div>
+                  <div className="space-y-1">
+                    {[...projectFiles].sort((left, right) => left.path.localeCompare(right.path)).map((file) => (
+                      <button
+                        key={file.path}
+                        type="button"
+                        onClick={() => {
+                          onFileClick(file);
+                          onClose?.();
+                        }}
+                        className="flex w-full min-w-0 items-center gap-3 rounded-md px-3 py-2 text-left text-[14px] text-bd-text-primary transition-colors duration-200 hover:bg-bd-bg-hover"
+                        title={projectRelativePath(file.path, selectedProject.id)}
+                      >
+                        <FileText size={16} strokeWidth={1.5} className="shrink-0 text-bd-text-muted" />
+                        <span className="truncate">{sidebarFileLabel(file, selectedProject.id)}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
           ) : isLoadingProjects ? (
@@ -279,7 +236,7 @@ export default function Sidebar({
             <div className="space-y-1 px-2">
               <div
                 className={[
-                  "group relative flex w-full items-center gap-3 rounded-xl py-2 pl-4 pr-3 text-left transition-all duration-200 hover:bg-bd-bg-hover",
+                  "flex w-full items-center gap-3 rounded-xl py-2 pl-4 pr-3 text-left transition-all duration-200 hover:bg-bd-bg-hover",
                   isRootAgentSelected &&
                     "border-l-2 border-bd-amber bg-bd-bg-tertiary pl-[14px]"
                 ]
@@ -302,49 +259,12 @@ export default function Sidebar({
               {projects.filter((project) => !isRootAgentProjectId(project.id)).map((project) => {
                 const Icon = getProjectIcon(project.icon);
                 const isActive = project.id === selectedProjectId;
-                const isMenuOpen = menuOpenForProject === project.id;
-                const isRenaming = renamingProjectId === project.id;
-
-                if (isRenaming) {
-                  return (
-                    <div
-                      key={project.id}
-                      className="flex items-center gap-3 rounded-xl py-2 pl-4 pr-3"
-                    >
-                      <Icon size={17} strokeWidth={1.5} className="shrink-0 text-bd-text-secondary" />
-                      <input
-                        type="text"
-                        value={renameValue}
-                        onChange={(e) => setRenameValue(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && renameValue.trim()) {
-                            void onRenameProject?.(project.id, renameValue.trim()).then(() => {
-                              setRenamingProjectId(null);
-                              setRenameValue("");
-                            });
-                          }
-
-                          if (e.key === "Escape") {
-                            setRenamingProjectId(null);
-                            setRenameValue("");
-                          }
-                        }}
-                        onBlur={() => {
-                          setRenamingProjectId(null);
-                          setRenameValue("");
-                        }}
-                        className="min-w-0 flex-1 border-none bg-transparent text-[14px] text-bd-text-primary placeholder:text-bd-text-muted outline-none"
-                        autoFocus
-                      />
-                    </div>
-                  );
-                }
 
                 return (
                   <div
                     key={project.id}
                     className={[
-                      "group relative flex w-full items-center gap-3 rounded-xl py-2 pl-4 pr-3 text-left transition-all duration-200 hover:bg-bd-bg-hover",
+                      "flex w-full items-center gap-3 rounded-xl py-2 pl-4 pr-3 text-left transition-all duration-200 hover:bg-bd-bg-hover",
                       isActive &&
                         "border-l-2 border-bd-amber bg-bd-bg-tertiary pl-[14px]"
                     ]
@@ -364,98 +284,9 @@ export default function Sidebar({
                         {rootProjectDisplayLabel(project.id, project.name)}
                       </span>
                     </button>
-                    {(onRemoveProject || onRenameProject) ? (
-                      <div ref={isMenuOpen ? projectMenuRef : undefined} className="relative">
-                        <button
-                          type="button"
-                          aria-label={`Options for ${project.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setMenuOpenForProject(isMenuOpen ? null : project.id);
-                          }}
-                          className="hidden shrink-0 rounded p-0.5 text-bd-text-muted transition-colors duration-200 hover:text-bd-text-primary group-hover:inline-flex"
-                        >
-                          <MoreHorizontal size={16} strokeWidth={1.5} />
-                        </button>
-                        {isMenuOpen ? (
-                          <div className="absolute right-0 top-full z-50 mt-1 w-40 rounded-lg border border-bd-border bg-bd-bg-secondary py-1 shadow-lg">
-                            {onRenameProject ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setMenuOpenForProject(null);
-                                  setRenamingProjectId(project.id);
-                                  setRenameValue(project.name);
-                                }}
-                                className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-bd-text-primary transition-colors duration-150 hover:bg-bd-bg-hover"
-                              >
-                                <Pencil size={14} strokeWidth={1.5} />
-                                Rename
-                              </button>
-                            ) : null}
-                            {onRemoveProject ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setMenuOpenForProject(null);
-                                  void onRemoveProject(project.id);
-                                }}
-                                className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-red-400 transition-colors duration-150 hover:bg-bd-bg-hover"
-                              >
-                                <Trash2 size={14} strokeWidth={1.5} />
-                                Remove
-                              </button>
-                            ) : null}
-                          </div>
-                        ) : null}
-                      </div>
-                    ) : null}
                   </div>
                 );
               })}
-
-              {isAddingProject ? (
-                <div className="flex items-center gap-2 rounded-xl py-2 pl-4 pr-3">
-                  <Plus size={17} strokeWidth={1.5} className="shrink-0 text-bd-text-secondary" />
-                  <input
-                    ref={newProjectInputRef}
-                    type="text"
-                    value={newProjectName}
-                    onChange={(e) => setNewProjectName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && newProjectName.trim()) {
-                        void onAddProject?.(newProjectName.trim()).then(() => {
-                          setNewProjectName("");
-                          setIsAddingProject(false);
-                        });
-                      }
-
-                      if (e.key === "Escape") {
-                        setNewProjectName("");
-                        setIsAddingProject(false);
-                      }
-                    }}
-                    onBlur={() => {
-                      setNewProjectName("");
-                      setIsAddingProject(false);
-                    }}
-                    placeholder="Project name..."
-                    className="min-w-0 flex-1 border-none bg-transparent text-[14px] text-bd-text-primary placeholder:text-bd-text-muted outline-none"
-                    autoFocus
-                  />
-                </div>
-              ) : onAddProject ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsAddingProject(true);
-                  }}
-                    className="flex w-full items-center gap-3 rounded-xl py-2 pl-4 pr-3 text-left text-bd-text-muted transition-all duration-200 hover:bg-bd-bg-hover hover:text-bd-text-secondary"
-                  >
-                  <Plus size={17} strokeWidth={1.5} className="shrink-0" />
-                  <span className="text-[14px]">Create project</span>
-                </button>
-              ) : null}
             </div>
           )}
         </ScrollArea>
@@ -501,112 +332,5 @@ export default function Sidebar({
         </div>
       </div>
     </aside>
-  );
-}
-
-function SidebarFileSection({
-  label,
-  items,
-  onFileClick,
-  onClose,
-}: {
-  label: string;
-  items: SidebarFileItem[];
-  onFileClick: (file: ProjectFile) => void;
-  onClose?: () => void;
-}) {
-  if (items.length === 0) {
-    return null;
-  }
-
-  return (
-    <div className="pb-2">
-      <div className="px-3 pb-1 pt-2 text-[11px] font-medium uppercase tracking-normal text-bd-text-muted">
-        {label}
-      </div>
-      <div className="space-y-1">
-        {items.map((item) => (
-          <SidebarFileButton
-            key={item.file.path}
-            item={item}
-            onFileClick={onFileClick}
-            onClose={onClose}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function SidebarFileButton({
-  item,
-  onFileClick,
-  onClose,
-}: {
-  item: SidebarFileItem;
-  onFileClick: (file: ProjectFile) => void;
-  onClose?: () => void;
-}) {
-  return (
-    <div className="group/file flex items-center gap-1">
-      <button
-        type="button"
-        onClick={() => {
-          onFileClick(item.file);
-          onClose?.();
-        }}
-        className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2 text-left text-[14px] text-bd-text-primary transition-colors duration-200 hover:bg-bd-bg-hover"
-        title={item.canonicalPath}
-      >
-        <FileText size={16} strokeWidth={1.5} className="shrink-0 text-bd-text-muted" />
-        <span className="truncate">{item.label}</span>
-        {item.badge ? (
-          <span className="ml-auto shrink-0 rounded border border-bd-border px-1.5 py-0.5 text-[10px] text-bd-text-muted">
-            {item.badge}
-          </span>
-        ) : null}
-      </button>
-      {item.overlayPath ? (
-        <button
-          type="button"
-          aria-label={`Customize ${item.label}`}
-          title={`Customize ${item.label}`}
-          onClick={() => {
-            onFileClick({
-              name: item.overlayPath?.split("/").pop() ?? item.overlayPath ?? "",
-              path: item.overlayPath ?? "",
-            });
-            onClose?.();
-          }}
-          className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-md text-bd-text-muted transition-colors duration-200 hover:bg-bd-bg-hover hover:text-bd-text-primary group-hover/file:flex focus:flex"
-        >
-          <Pencil size={14} strokeWidth={1.5} />
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-function AdvancedSectionToggle({
-  count,
-  isOpen,
-  onToggle,
-}: {
-  count: number;
-  isOpen: boolean;
-  onToggle: () => void;
-}) {
-  if (count === 0) {
-    return null;
-  }
-
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      className="mb-2 flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs text-bd-text-muted transition-colors duration-200 hover:bg-bd-bg-hover hover:text-bd-text-primary"
-    >
-      <span>{isOpen ? "Hide advanced" : "Show advanced"}</span>
-    </button>
   );
 }

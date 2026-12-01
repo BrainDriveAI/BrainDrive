@@ -98,11 +98,6 @@ export function sidebarFileLabel(file: ProjectFile, projectId: string): string {
   return titleCase(baseName);
 }
 
-export function canonicalFileName(file: ProjectFile): string {
-  const pathValue = normalizePath(file.path);
-  return pathValue.split("/").pop() ?? file.name;
-}
-
 export function projectRelativePath(filePath: string, projectId: string): string {
   const normalized = normalizePath(filePath);
   const documentsPrefix = `documents/${projectId}/`;
@@ -119,7 +114,7 @@ export function projectRelativePath(filePath: string, projectId: string): string
   return normalized;
 }
 
-export function normalizePath(pathValue: string): string {
+function normalizePath(pathValue: string): string {
   return pathValue.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+/g, "/");
 }
 

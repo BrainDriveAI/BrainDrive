@@ -161,6 +161,18 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(hookState.startNewConversation).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "finance", "fitness", "career", "relationships", "new-project", "custom-page",
+  ])("keeps the composer available on %s without the old interview shortcut", (projectId) => {
+    useGatewayChatMock.mockReturnValue(makeHookState());
+
+    render(<ChatPanel activeConversationId={null} activeProjectId={projectId} isEmpty />);
+
+    expect(screen.getByRole("heading", { name: "What would you like to work on?" })).toBeInTheDocument();
+    expect(screen.getAllByPlaceholderText("Message your BrainDrive...").length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: /let's get started|let's figure it out/i })).not.toBeInTheDocument();
+  });
+
   it("does not expose retired document upload controls", () => {
     const hookState = makeHookState();
     useGatewayChatMock.mockReturnValue(hookState);
@@ -202,7 +214,7 @@ describe("ChatPanel typing indicator behavior", () => {
     );
 
     expect(screen.getByLabelText("Current place")).toHaveTextContent(
-      "Your FinanceYour ongoing work in this page"
+      "Your Finance"
     );
 
     await user.type(screen.getAllByPlaceholderText("Message your BrainDrive...")[0]!, "Keep me oriented.");

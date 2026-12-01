@@ -101,11 +101,13 @@ The client is wired to the current gateway and desktop runtime:
 - `src/api/auth-adapter.ts` handles bootstrap status, local signup and login, token refresh, local-owner requests, and managed authentication.
 - `src/api/gateway-adapter.ts` owns gateway requests for streaming chat, approvals, conversations, projects, files, skills, settings, providers, backups, exports, credits, and accounts.
 - `src/api/useGatewayChat.ts` manages SSE chat events and conversation state.
-- `src/hooks/useProjects.ts` loads and mutates real gateway projects and their files.
+- `src/hooks/useProjects.ts` loads gateway pages and their files, tracks the selected page, and refreshes it after chat updates.
 - `src/api/runtime-api-base.ts` resolves browser and Tauri gateway URLs and desktop authentication headers.
 - `src/api/desktop-browser-access.ts` and `src/api/desktop-tailscale-access.ts` bridge desktop-only remote-access controls.
 
 Keep gateway request and response normalization inside `src/api/`. Components should consume adapter or hook interfaces rather than constructing backend URLs directly.
+
+Bundled and custom pages share the existing conversation shell and a single sidebar file list. The list opens files in the shared document editor.
 
 ## Runtime Modes
 

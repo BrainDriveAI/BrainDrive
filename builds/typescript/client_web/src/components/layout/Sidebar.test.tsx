@@ -17,6 +17,12 @@ const mockProjects: Project[] = [
     name: "Career",
     icon: "briefcase",
     conversationId: null
+  },
+  {
+    id: "garden",
+    name: "Garden",
+    icon: "folder",
+    conversationId: null
   }
 ];
 
@@ -66,14 +72,15 @@ describe("Sidebar", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("uses simple parent labels for core projects and a command label for creating projects", () => {
-    render(<Sidebar {...baseProps} onAddProject={async () => {}} />);
+  it("lists bundled and custom pages without project management controls", () => {
+    render(<Sidebar {...baseProps} />);
 
     expect(screen.getByRole("button", { name: "Your Agent" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Career" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Finance" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Create project" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "New project" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Garden" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create project" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Options for/ })).not.toBeInTheDocument();
   });
 
   it("shows the selected project's files in drilled-in view", () => {
@@ -101,9 +108,8 @@ describe("Sidebar", () => {
     expect(screen.getByRole("button", { name: "Your Plan" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Your Journal" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "2026 05 Capital One" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Show advanced" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Journal" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Journal" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Agent Instructions" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show advanced" })).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText("Search chats...")).not.toBeInTheDocument();
   });
 
@@ -151,7 +157,7 @@ describe("Sidebar", () => {
       />
     );
 
-    expect(screen.getByText("Plan")).toBeInTheDocument();
+    expect(screen.getByText("Your Files")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Your Goals" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Your Plan" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "2026 05 Capital One" })).toBeInTheDocument();
@@ -195,18 +201,18 @@ describe("Sidebar", () => {
 
     expect(screen.getByText("Your Files")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Garden" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "LatestGenerated" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Latest" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Seed List" })).toBeInTheDocument();
     expect(screen.queryByText("Apps")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Reports" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Sources" })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Show advanced" }));
-    await user.click(screen.getByRole("button", { name: "Customize Compare" }));
+    expect(screen.queryByRole("button", { name: /Customize/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Compare" }));
 
     expect(onFileClick).toHaveBeenCalledWith({
-      name: "compare-user.md",
-      path: "documents/home/garden/compare-user.md"
+      name: "garden/compare.md",
+      path: "documents/home/garden/compare.md"
     });
   });
 

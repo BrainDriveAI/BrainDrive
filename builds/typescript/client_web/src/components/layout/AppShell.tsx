@@ -56,10 +56,7 @@ export default function AppShell({
     selectProject,
     deselectProject,
     refreshProjects,
-    refreshSelectedProjectFiles,
-    addProject,
-    removeProject,
-    renameProject
+    refreshSelectedProjectFiles
   } = useProjects();
 
   const messageMetadata = {
@@ -335,9 +332,6 @@ export default function AppShell({
           onOpenSettings={() => setIsSettingsOpen(true)}
           onLogout={() => onLogout?.()}
           tier={deploymentMode === "managed" ? "concierge" : "local"}
-          onAddProject={addProject}
-          onRemoveProject={removeProject}
-          onRenameProject={renameProject}
         />
       </div>
 
@@ -371,9 +365,6 @@ export default function AppShell({
               }}
               onLogout={() => onLogout?.()}
               tier={deploymentMode === "managed" ? "concierge" : "local"}
-              onAddProject={addProject}
-              onRemoveProject={removeProject}
-              onRenameProject={renameProject}
               onClose={() => {
                 setIsMobileSidebarOpen(false);
               }}
