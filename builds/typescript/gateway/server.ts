@@ -5,7 +5,7 @@ import { mkdtemp, open as openFile, readFile, rm, stat, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
-import type { FastifyReply } from "fastify";
+import type { FastifyReply, RouteHandlerMethod } from "fastify";
 import { z } from "zod";
 
 import { createGatewayAdapter } from "../adapters/gateway.js";
@@ -531,6 +531,7 @@ export async function buildServer(rootDir = process.cwd()) {
   ]);
   const expertTools = localExpertTools.filter((tool) => tool.name !== "memory_export");
   let migrationInProgress = false;
+  let activeMemoryWork = 0;
   // Use an atomic OS lock as well as the in-process flag so a second worker
   // cannot enter memory replacement while another worker is importing.
   const migrationLockPath = path.join(
@@ -541,15 +542,17 @@ export async function buildServer(rootDir = process.cwd()) {
       .slice(0, 24)}.lock`,
   );
   let migrationLockHandle: Awaited<ReturnType<typeof openFile>> | null = null;
-  const acquireMigrationLock = async (): Promise<boolean> => {
-    if (migrationInProgress) return false;
+  const acquireMigrationLock = async (): Promise<"acquired" | "migration_in_progress" | "memory_work_in_progress"> => {
+    if (migrationInProgress) return "migration_in_progress";
+    if (activeMemoryWork > 0) return "memory_work_in_progress";
+    migrationInProgress = true;
     try {
       migrationLockHandle = await openFile(migrationLockPath, "wx", 0o600);
-      migrationInProgress = true;
-      return true;
+      return "acquired";
     } catch (error) {
+      migrationInProgress = false;
       if (error instanceof Error && "code" in error && error.code === "EEXIST") {
-        return false;
+        return "migration_in_progress";
       }
       throw error;
     }
@@ -561,6 +564,26 @@ export async function buildServer(rootDir = process.cwd()) {
     await handle?.close();
     await rm(migrationLockPath, { force: true });
   };
+  function withMemoryWork(handler: RouteHandlerMethod): RouteHandlerMethod {
+    return async function (request, reply) {
+      if (migrationInProgress) {
+        return reply.code(423).send({ error: "migration_in_progress" });
+      }
+      activeMemoryWork += 1;
+      try {
+        return await handler.call(this, request, reply);
+      } finally {
+        activeMemoryWork -= 1;
+      }
+    };
+  }
+  function sendRestoreConflict(reply: FastifyReply, conflict: "migration_in_progress" | "memory_work_in_progress") {
+    return reply.code(409).send({
+      error: conflict === "memory_work_in_progress"
+        ? "Finish or stop the active chat or Expert action, then try restoring Memory again."
+        : conflict,
+    });
+  }
   const memoryBackupScheduler = createMemoryBackupScheduler({
     memoryRoot: runtimeConfig.memory_root,
     isMigrationInProgress: () => migrationInProgress,
@@ -816,7 +839,7 @@ export async function buildServer(rootDir = process.cwd()) {
     reply.code(423).send({ error: "migration_in_progress" });
   });
 
-  app.post("/message", async (request, reply) => {
+  app.post("/message", withMemoryWork(async (request, reply) => {
     const messageRouteStartedAt = performance.now();
     const normalizedRequest = gatewayAdapter.normalizeMessageRequest(request.body, request.headers["x-conversation-id"]);
     if (!normalizedRequest.ok) {
@@ -1189,9 +1212,9 @@ export async function buildServer(rootDir = process.cwd()) {
     }
 
     return reply;
-  });
+  }));
 
-  const submitApproval: import("fastify").RouteHandlerMethod = async (request, reply) => {
+  const submitApproval: RouteHandlerMethod = async (request, reply) => {
     const params = request.params as { requestId: string };
     const parsedBody = approvalDecisionSchema.safeParse(request.body);
     if (!parsedBody.success) {
@@ -3088,15 +3111,16 @@ export async function buildServer(rootDir = process.cwd()) {
       sendInvalidRequest(reply, "/settings/memory-backup/restore", 1);
       return;
     }
-    if (!(await acquireMigrationLock())) {
-      reply.code(409).send({ error: "migration_in_progress" });
-      return;
-    }
+    const lock = await acquireMigrationLock();
+    if (lock !== "acquired") return sendRestoreConflict(reply, lock);
 
     try {
       const result = await restoreMemoryBackup(runtimeConfig.memory_root, currentPreferences, {
         targetCommit: parsed.data.target_commit,
       });
+      experts.invalidateReviews();
+      authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });
+      if (localJwtAuthService) await localJwtAuthService.invalidateRestoredSessions();
       const refreshedPreferences = await loadLivePreferences();
       auditLog("settings.memory_backup_restore", {
         actor_id: request.authContext.actorId,
@@ -3107,7 +3131,6 @@ export async function buildServer(rootDir = process.cwd()) {
       });
       let logoutRequired = false;
       if (localJwtAuthService) {
-        await localJwtAuthService.logout();
         reply.header("set-cookie", serializeRefreshCookieClear(isSecureRequest(request)));
         logoutRequired = true;
       }
@@ -3520,33 +3543,33 @@ export async function buildServer(rootDir = process.cwd()) {
       return;
     }
 
-    if (!(await acquireMigrationLock())) {
-      reply.code(409).send({ error: "migration_in_progress" });
-      return;
-    }
+    const lock = await acquireMigrationLock();
+    if (lock !== "acquired") return sendRestoreConflict(reply, lock);
 
-    const tempDir = await mkdtemp(path.join(tmpdir(), "paa-migration-upload-"));
-    const tempArchivePath = path.join(tempDir, `upload-${Date.now()}.tar.gz`);
+    let tempDir: string | undefined;
     try {
       if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
         sendInvalidRequest(reply, "/migration/import", 1);
         return;
       }
 
+      tempDir = await mkdtemp(path.join(tmpdir(), "paa-migration-upload-"));
+      const tempArchivePath = path.join(tempDir, "memory.tar.gz");
       await writeFile(tempArchivePath, request.body);
       const importResult = await importMigrationArchive(tempArchivePath, {
         memoryRoot: runtimeConfig.memory_root,
         secretsPaths: resolveSecretsPaths(),
         ...(bundledExperts ? { validateMemory: requireExpertSetup } : {}),
       });
+      experts.invalidateReviews();
+      authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });
+      if (localJwtAuthService) await localJwtAuthService.invalidateRestoredSessions();
       await ensureMemoryLayout(rootDir, runtimeConfig.memory_root);
       await experts.recoverInterruptedInstalls();
       if (bundledExperts) {
         await experts.provisionBundled(bundledExperts, false);
       }
       await ensureGitReady(runtimeConfig.memory_root);
-      authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });
-      localJwtAuthService?.resetCache();
       const refreshedPreferences = await loadLivePreferences();
 
       auditLog("migration.import.completed", {
@@ -3558,7 +3581,6 @@ export async function buildServer(rootDir = process.cwd()) {
       });
       let logoutRequired = false;
       if (localJwtAuthService) {
-        await localJwtAuthService.logout();
         reply.header("set-cookie", serializeRefreshCookieClear(isSecureRequest(request)));
         logoutRequired = true;
       }
@@ -3578,7 +3600,7 @@ export async function buildServer(rootDir = process.cwd()) {
       });
     } finally {
       await releaseMigrationLock();
-      await rm(tempDir, { recursive: true, force: true });
+      if (tempDir) await rm(tempDir, { recursive: true, force: true });
     }
   });
 
@@ -3682,7 +3704,12 @@ export async function buildServer(rootDir = process.cwd()) {
     return reply.send(createReadStream(absolutePath));
   });
 
-  await app.register(async (scope) => registerExpertRoutes(scope, { experts, projects }), { prefix: "/experts" });
+  await app.register(async (scope) => {
+    scope.addHook("onRoute", (route) => {
+      route.handler = withMemoryWork(route.handler);
+    });
+    await registerExpertRoutes(scope, { experts, projects });
+  }, { prefix: "/experts" });
 
   app.get("/projects", async () => projects.listProjects());
 

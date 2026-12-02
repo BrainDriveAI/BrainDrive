@@ -4110,6 +4110,19 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(body.logout_required).toBe(true);
     const setCookieHeader = response.headers["set-cookie"];
     expect(typeof setCookieHeader === "string" ? setCookieHeader : "").toContain("Max-Age=0");
+
+    const oldSession = await context.app.inject({
+      method: "GET",
+      url: "/session",
+      headers: { authorization: `Bearer ${tokenPayload.access_token}` },
+    });
+    expect(oldSession.statusCode).toBe(401);
+    const signIn = await context.app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: { identifier: "owner", password: "password123" },
+    });
+    expect(signIn.statusCode).toBe(200);
   });
 
   it("round-trips memory backup save then restore through the settings API", async () => {

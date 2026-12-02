@@ -109,13 +109,17 @@ function slug(name: string): string {
 }
 
 export class GatewayExpertService {
-  private readonly tokenKey = randomBytes(32);
+  private tokenKey = randomBytes(32);
   private pendingChange: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly memoryRoot: string,
     private readonly projects: GatewayProjectService,
   ) {}
+
+  invalidateReviews(): void {
+    this.tokenKey = randomBytes(32);
+  }
 
   async recoverInterruptedInstalls(): Promise<void> {
     const directory = resolveMemoryPath(this.memoryRoot, transactionFolder);

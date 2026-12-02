@@ -30,6 +30,8 @@ The Expert routes under `/experts/pages` open a blank page and manage its packag
 
 Page Settings reads the current instructions revision from `GET /experts/pages/:id/settings` and requests a review from `POST /experts/pages/:id/instruction-review`. Saving the main instructions through `PUT /experts/pages/:id/file` requires approval authority and a review token bound to the page, the current instructions and the proposed replacement. A changed file invalidates the pending review. Other package files can be saved directly through Page Settings.
 
+Memory import and backup restore return HTTP 409 while a chat turn or Expert API action is still running. This includes a chat waiting for approval. The owner can finish or stop the work and retry the restore. After a successful replacement, Auth invalidates the prior local sessions and Expert reviews must be requested again. A rejected archive leaves the current session and reviews valid.
+
 On an installed Expert page, `POST /experts/pages/:id/work-file` creates a text file under `added/` without overwriting existing work. `DELETE /experts/pages/:id/work-file` removes an eligible work file. `GET /experts/pages/:id/work-file-history` lists Git versions of the requested page file and reads the selected version when given a commit. `POST /experts/pages/:id/copy-reference` copies the reviewed contents of a work file into the Expert's references and leaves the page file in place.
 
 `GET /projects` returns Your Agent and Expert pages, including blank pages ready for installation or creation. Other saved documents remain in Memory. Use `POST /experts/pages` to open a new page.
