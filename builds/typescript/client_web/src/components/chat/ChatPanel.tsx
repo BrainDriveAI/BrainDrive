@@ -20,6 +20,7 @@ const TOOL_STATUS_LABELS: Record<string, string> = {
   memory_search: "Searching your library...",
   memory_delete: "Updating your library...",
   memory_history: "Checking version history...",
+  memory_restore: "Restoring the saved version...",
   memory_export: "Preparing export...",
   auth_whoami: "Checking identity...",
   auth_check: "Checking permissions...",

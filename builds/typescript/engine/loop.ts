@@ -410,8 +410,23 @@ export async function* runAgentLoop(
 
       if (requiresToolApproval(tool, options.approvalMode)) {
         if (options.signal?.aborted) return;
-        const summary = tool.approvalSummary?.(toolCall.input) ??
-          `${toolCall.name} on ${String(toolCall.input.path ?? "requested path")}`;
+        let summary: string;
+        try {
+          summary = await tool.approvalSummary?.(toolCall.input) ??
+            `${toolCall.name} on ${String(toolCall.input.path ?? "requested path")}`;
+        } catch (error) {
+          const output = { code: "review_unavailable",
+            message: error instanceof Error ? error.message : "The tool action could not be reviewed." };
+          const result = { status: "error" as const, output };
+          yield* toolResultEvents(result, toolCall.id);
+          await options.promptAudit?.recorder.append("prompt_audit.tool_result", {
+            tool_call_id: toolCall.id,
+            ...result,
+          }, modelCall);
+          messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify(result) });
+          continue;
+        }
+        if (options.signal?.aborted) return;
         const approval = approvalStore.create({
           tool_name: toolCall.name,
           summary,
@@ -597,7 +612,7 @@ function buildFailureRecoveryMessage(confirmedOwnerWork: boolean): string {
 }
 
 function isOwnerWorkMutation(toolName: string): boolean {
-  return toolName === "memory_write" || toolName === "memory_edit";
+  return toolName === "memory_write" || toolName === "memory_edit" || toolName === "memory_restore";
 }
 
 function stableToolInput(input: Record<string, unknown>): string {

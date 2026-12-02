@@ -94,9 +94,8 @@ import {
 import { GatewayProjectService, isProjectMetadata, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
 import { GatewayExpertService, loadBundledExperts } from "./experts.js";
 import { EXPERT_SETUP_PATH, EXPERT_STARTER_PATH, requireExpertSetup } from "../memory/expert-setup.js";
-import { expertDraftTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
+import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
 import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
-import { pageRollbackRequest, restorePreviousPageVersion } from "./page-rollback.js";
 import { GatewaySkillService } from "./skills.js";
 import { prepareContextWindow, type PreparedContextWindow } from "./context-window.js";
 
@@ -923,27 +922,6 @@ export async function buildServer(rootDir = process.cwd()) {
     if (activePage) {
       await projects.attachConversation(activePage.id, conversationId);
     }
-    const rollbackTarget = projectId && pageRollbackRequest(body.content);
-    if (projectId && rollbackTarget) {
-      authorize(request.authContext, "memory_access");
-      let message: string;
-      try {
-        const files = (await projects.listProjectFiles(projectId))?.files ?? [];
-        message = await restorePreviousPageVersion(runtimeConfig.memory_root, files, rollbackTarget);
-      } catch {
-        message = "I couldn't restore the earlier version. Try again.";
-      }
-      const messageId = crypto.randomUUID();
-      conversations.appendAssistantMessage(conversationId, messageId, message);
-      reply.header("content-type", "text/event-stream");
-      reply.header("cache-control", "no-cache");
-      reply.header("x-conversation-id", conversationId);
-      const ids = { conversationId, messageId };
-      return reply.send(
-        formatSseEvent(gatewayAdapter.toClientStreamEvent({ type: "text-delta", delta: message }, ids)) +
-        formatSseEvent(gatewayAdapter.toClientStreamEvent({ type: "done", conversation_id: conversationId, message_id: messageId, finish_reason: "stop" }, ids))
-      );
-    }
     const isExpertTurn = activePage?.expert_instance_id !== undefined;
     const isStarterTurn = activePage?.expert_instance_id === null;
     let turnExecutor = isStarterTurn
@@ -963,6 +941,7 @@ export async function buildServer(rootDir = process.cwd()) {
           ...expertTools,
           createExpertSkillTool(() => experts.settings(activePage.id)),
           expertInstructionChangeTool(experts, activePage.id, context),
+          expertFileRestoreTool(projects, activePage.id),
         ], { authService, requireDurableAudit: true });
       } catch {
         reply.code(409).send({ error: "This Expert's package is damaged. Open Page Settings to review it." });

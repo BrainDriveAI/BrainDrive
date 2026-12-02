@@ -102,14 +102,15 @@ async function hasOwnGitDirectory(memoryRoot: string): Promise<boolean> {
   }
 }
 
-export async function commitMemoryChange(memoryRoot: string, message: string): Promise<void> {
-  const status = await runGit(["status", "--porcelain"], memoryRoot);
+export async function commitMemoryChange(memoryRoot: string, message: string, filePath?: string): Promise<void> {
+  const selectedPath = filePath === undefined ? [] : ["--", `:(literal)${filePath}`];
+  const status = await runGit(["status", "--porcelain", ...selectedPath], memoryRoot);
   if (status.stdout.trim().length === 0) {
     return;
   }
 
-  await runGit(["add", "."], memoryRoot);
-  await runGit(["commit", "-m", message], memoryRoot);
+  if (filePath === undefined) await runGit(["add", "."], memoryRoot);
+  await runGit(["commit", "-m", message, ...selectedPath], memoryRoot);
 }
 
 export async function historyForPath(memoryRoot: string, targetPath: string): Promise<Array<{ commit: string; message: string; timestamp: string }>> {

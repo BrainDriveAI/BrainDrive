@@ -36,6 +36,8 @@ Memory import and backup restore return HTTP 409 while a chat turn or Expert API
 
 On an installed Expert page, `POST /experts/pages/:id/work-file` creates a text file under `added/` without overwriting existing work. `DELETE /experts/pages/:id/work-file` removes an eligible work file. `GET /experts/pages/:id/work-file-history` lists Git versions of the requested page file and reads the selected version when given a commit. `POST /experts/pages/:id/copy-reference` copies the reviewed contents of a work file into the Expert's references and leaves the page file in place.
 
+For an undo request in Expert chat, the model can look up a version with `memory_history` and propose `memory_restore` for an existing work file on that page. The approval identifies the file and exact saved version. A newer file edit invalidates the review. Applying an approved restore adds a new version without rewriting history. Protected steering files use their existing owner edit controls.
+
 `GET /projects` returns Your Agent and Expert pages, including blank pages ready for installation or creation. Other saved documents remain in Memory. Use `POST /experts/pages` to open a new page.
 
 ## Safe validation

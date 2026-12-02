@@ -6,15 +6,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { AuthContext, PaaAuthContext } from "../contracts.js";
 import { ToolExecutor } from "../engine/tool-executor.js";
-import { commitMemoryChange, ensureGitReady } from "../git.js";
+import { commitMemoryChange, ensureGitReady, historyForPath } from "../git.js";
 import { newExpertFiles, readExpertArchive, writeExpertArchive } from "../memory/expert-package.js";
 import { DEFAULT_EXPERTS, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
 import { initializeMemoryLayout } from "../memory/init.js";
 import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
 import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
-import { expertInstructionChangeTool } from "./expert-routes.js";
+import { expertFileRestoreTool, expertInstructionChangeTool } from "./expert-routes.js";
 import { GatewayExpertService, loadBundledExperts } from "./experts.js";
-import { pageRollbackRequest, restorePreviousPageVersion } from "./page-rollback.js";
 import { GatewayProjectService } from "./projects.js";
 
 const bundles = {
@@ -123,7 +122,7 @@ describe("Phase 1 Expert package workflow", () => {
     const auth = { permissions: { administration: true, memory_access: true } } as AuthContext;
     const context = { memoryRoot, auth, correlationId: "expert-instructions-test" };
     expect(tool.approvalPolicy).toBe("always");
-    expect(JSON.parse(tool.approvalSummary!(input))).toEqual({
+    expect(JSON.parse(await tool.approvalSummary!(input))).toEqual({
       path: snapshot.file.path, ...input, instructions: reviewed,
     });
     await expect(tool.execute(context, { ...input, current_text: "name: seed" })).rejects.toThrow(/exact passage/);
@@ -225,20 +224,27 @@ describe("Phase 1 Expert package workflow", () => {
     await expect(writeExpertArchive(invalidManifest)).rejects.toThrow(/duplicate keys/i);
   });
 
-  it("rolls back a named page file to the exact committed bytes", async () => {
+  it("restores exact reviewed bytes and rejects a stale restore", async () => {
     const page = await projects.createBlankExpertPage();
     await experts.create(page.id, "Seed", "Help with testing", "Use first wording.");
     const relative = `documents/${page.id}/plan.md`;
     const previous = "# Your Plan\n\n1. First version.\n";
     await writeFile(path.join(memoryRoot, relative), previous);
     await commitMemoryChange(memoryRoot, "Save first plan version");
+    const version = (await historyForPath(memoryRoot, path.join(memoryRoot, relative)))[0]!.commit;
     await projects.writeProjectFile(page.id, relative, "# Your Plan\n\n1. Change to undo.\n");
-    const files = (await projects.listProjectFiles(page.id))?.files ?? [];
-    expect(pageRollbackRequest("restore the previous version of Your Plan")).toBe("Your Plan");
-    expect(pageRollbackRequest("Explain the phrase restore the previous version of Your Plan")).toBeUndefined();
-    expect(await restorePreviousPageVersion(memoryRoot, files, "Your Plan")).toMatch(/Restored/);
+    const tool = expertFileRestoreTool(projects, page.id);
+    const input = { path: relative, version };
+    const context = { memoryRoot, auth: { permissions: { memory_access: true } } as AuthContext, correlationId: "restore-test" };
+    await expect(tool.execute(context, input)).rejects.toThrow(/owner review/);
+    await expect(tool.approvalSummary!(input)).resolves.toContain(version);
+    await projects.writeProjectFile(page.id, relative, "A newer owner edit.\n");
+    await expect(tool.execute(context, input)).rejects.toThrow(/changed during review/);
+    expect(await readFile(path.join(memoryRoot, relative), "utf8")).toBe("A newer owner edit.\n");
+    await expect(tool.approvalSummary!(input)).resolves.toContain(relative);
+    await expect(tool.execute(context, input)).resolves.toEqual({ path: relative, version, restored: true });
     expect(await readFile(path.join(memoryRoot, relative), "utf8")).toBe(previous);
-    expect(await restorePreviousPageVersion(memoryRoot, files, "AGENT.md")).toMatch(/protected/i);
+    await expect(tool.approvalSummary!({ path: `documents/${page.id}/AGENT.md`, version })).rejects.toThrow(/protected/);
   });
 
   it("resumes provisioning with the same IDs and never reseeds a deleted default", async () => {

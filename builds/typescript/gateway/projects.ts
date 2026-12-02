@@ -7,6 +7,7 @@ import { commitMemoryChange, historyForPath, readFileAtCommit } from "../git.js"
 import { writeMemoryFileAtomically } from "../memory/expert-setup.js";
 import { scaffoldProjectFiles } from "../memory/init.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../memory/paths.js";
+import { applyFileRestore, prepareFileRestore, type FileRestore } from "../memory/history.js";
 import {
   ROOT_AGENT_CANONICAL_ID,
   ROOT_AGENT_DISPLAY_NAME,
@@ -48,6 +49,7 @@ type ProjectFileListEnvelope = {
 
 const PROJECTS_MANIFEST_RELATIVE_PATH = "documents/projects.json";
 const DEFAULT_PROJECT_ICON = "folder";
+const PAGE_STEERING_FILE = /(^|\/)(?:AGENT(?:-user)?\.md|[^/]+-rules(?:-user)?\.md|run-[^/]+\.md)$/iu;
 const ROOT_AGENT_PROJECT: GatewayProject = {
   id: ROOT_AGENT_CANONICAL_ID,
   name: ROOT_AGENT_DISPLAY_NAME,
@@ -210,22 +212,24 @@ export class GatewayProjectService {
   }
 
   async writeProjectFile(projectId: string, requestedPath: string, content: string): Promise<boolean> {
-    const effectiveProjectId = canonicalizeRootAgentProjectId(projectId);
-    const project = await this.getProject(effectiveProjectId);
-    if (!project) {
-      return false;
-    }
+    return this.changeProjects(async () => {
+      const effectiveProjectId = canonicalizeRootAgentProjectId(projectId);
+      const project = await this.getProject(effectiveProjectId);
+      if (!project) {
+        return false;
+      }
 
-    const resolvedPath = this.resolveProjectScopedPath(projectId, requestedPath);
-    if (!resolvedPath) {
-      throw new Error("Invalid path");
-    }
+      const resolvedPath = this.resolveProjectScopedPath(projectId, requestedPath);
+      if (!resolvedPath) {
+        throw new Error("Invalid path");
+      }
 
-    await mkdir(path.dirname(resolvedPath), { recursive: true });
-    await writeFile(resolvedPath, content, "utf8");
-    const relativePath = path.relative(this.memoryRoot, resolvedPath);
-    await commitMemoryChange(this.memoryRoot, `Update ${relativePath} via UI`).catch(() => {});
-    return true;
+      await mkdir(path.dirname(resolvedPath), { recursive: true });
+      await writeFile(resolvedPath, content, "utf8");
+      const relativePath = path.relative(this.memoryRoot, resolvedPath);
+      await commitMemoryChange(this.memoryRoot, `Update ${relativePath} via UI`).catch(() => {});
+      return true;
+    });
   }
 
   async createExpertWorkFile(projectId: string, name: string, content: string): Promise<void> {
@@ -277,6 +281,30 @@ export class GatewayProjectService {
     return { versions: history.slice(latestSaved === current ? 1 : 0).map(({ commit, timestamp }) => ({ commit, date: timestamp })) };
   }
 
+  async prepareExpertFileRestore(projectId: string, requestedPath: string, version: string): Promise<FileRestore> {
+    const physicalFile = await this.expertRestoreFile(projectId, requestedPath);
+    const physicalRoot = await realpath(this.memoryRoot);
+    return prepareFileRestore(physicalRoot, physicalFile, version);
+  }
+
+  async restoreExpertFile(projectId: string, restore: FileRestore): Promise<void> {
+    await this.changeProjects(async () => {
+      const file = await this.expertRestoreFile(projectId, restore.path);
+      await applyFileRestore(await realpath(this.memoryRoot), file, restore);
+    });
+  }
+
+  private async expertRestoreFile(projectId: string, requestedPath: string): Promise<string> {
+    const relative = path.isAbsolute(requestedPath)
+      ? toMemoryRelativePath(this.memoryRoot, resolveMemoryPath(this.memoryRoot, requestedPath))
+      : requestedPath;
+    const file = await this.expertPageFile(projectId, relative);
+    if (PAGE_STEERING_FILE.test(path.basename(file))) {
+      throw new ExpertPageFileError(400, "Use the owner editor to change protected instructions.");
+    }
+    return file;
+  }
+
   private async expertPageRoot(projectId: string): Promise<string> {
     if (!(await this.getProject(projectId))?.expert_instance_id) {
       throw new ExpertPageFileError(404, "This Expert page does not exist.");
@@ -291,8 +319,7 @@ export class GatewayProjectService {
     const candidate = this.resolveProjectScopedPath(projectId, requestedPath);
     if (!candidate) throw new ExpertPageFileError(400, "This file is outside the page.");
     const relative = path.relative(this.projectRootPath(projectId), candidate).split(path.sep).join("/");
-    const steeringFile = /(^|\/)(?:AGENT(?:-user)?\.md|[^/]+-rules(?:-user)?\.md|run-[^/]+\.md)$/iu;
-    if (workOnly && (/^(?:spec|plan|journal)\.md$/iu.test(relative) || steeringFile.test(relative))) {
+    if (workOnly && (/^(?:spec|plan|journal)\.md$/iu.test(relative) || PAGE_STEERING_FILE.test(relative))) {
       throw new ExpertPageFileError(400, "This page file is protected.");
     }
     const file = path.join(root, relative);

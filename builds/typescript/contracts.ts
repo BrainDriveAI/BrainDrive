@@ -200,7 +200,7 @@ export type ToolDefinition = {
   readOnly: boolean;
   approvalPolicy?: "always";
   inputSchema: Record<string, unknown>;
-  approvalSummary?: (input: Record<string, unknown>) => string;
+  approvalSummary?: (input: Record<string, unknown>) => string | Promise<string>;
   execute: (context: ToolContext, input: Record<string, unknown>) => Promise<unknown>;
 };
 

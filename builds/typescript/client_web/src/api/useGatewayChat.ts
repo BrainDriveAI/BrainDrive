@@ -622,7 +622,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                   && "updated" in output && typeof output.updated === "string") {
                 changedInstructions = output.updated;
               }
-              if (savedExpert || changedInstructions || (event.status === "ok" && (toolName === "memory_write" || toolName === "memory_edit"))) {
+              if (savedExpert || changedInstructions || (event.status === "ok" &&
+                  (toolName === "memory_write" || toolName === "memory_edit" || toolName === "memory_restore"))) {
                 confirmedSavedWork = true;
                 confirmedOwnerWorkRef.current = true;
               }
