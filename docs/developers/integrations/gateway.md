@@ -26,6 +26,8 @@ The engine always waits for approval before saving an Expert draft or changing a
 
 The Expert routes under `/experts/pages` open a blank page and manage its package. Install and export confirmations require a token bound to the reviewed contents and destination. Package review and download run without a model. Model turns on Expert pages use local BrainDrive Memory tools, with protected writes routed through explicit host actions.
 
+Page Settings reads the current instructions revision from `GET /experts/pages/:id/settings` and requests a review from `POST /experts/pages/:id/instruction-review`. Saving the main instructions through `PUT /experts/pages/:id/file` requires approval authority and a review token bound to the page, the current instructions and the proposed replacement. A changed file invalidates the pending review. Other package files can be saved directly through Page Settings.
+
 On an installed Expert page, `POST /experts/pages/:id/work-file` creates a text file under `added/` without overwriting existing work. `DELETE /experts/pages/:id/work-file` removes an eligible work file. `GET /experts/pages/:id/work-file-history` lists Git versions of the requested page file and reads the selected version when given a commit. `POST /experts/pages/:id/copy-reference` copies the reviewed contents of a work file into the Expert's references and leaves the page file in place.
 
 `GET /projects` returns Your Agent and Expert pages, including blank pages ready for installation or creation. Other saved documents remain in Memory. Use `POST /experts/pages` to open a new page.

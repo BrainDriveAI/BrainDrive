@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 
 import type { ToolDefinition } from "../contracts.js";
-import { authorize } from "../auth/authorize.js";
+import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import { EXPERT_ARCHIVE_LIMIT, ExpertPackageError } from "../memory/expert-package.js";
 import type { GatewayExpertService } from "./experts.js";
 import { ExpertPageFileError, type GatewayProjectService } from "./projects.js";
@@ -33,7 +33,11 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
       properties: {
         name: { type: "string", maxLength: 120 },
         description: { type: "string", maxLength: 1024 },
-        instructions: { type: "string", maxLength: 12000 },
+        instructions: {
+          type: "string",
+          maxLength: 12000,
+          description: "Complete instructions for future turns. Preserve the owner's explicit formatting, where and when to apply it, and any exact wording.",
+        },
       },
       required: ["name", "description", "instructions"],
     },
@@ -155,12 +159,27 @@ export async function registerExpertRoutes(
     return reply.code(201).send(await experts.install(id, Buffer.from(review.archive, "base64"), review.source, review.review_token));
   });
 
-  app.get("/pages/:id/settings", async (request) => experts.settings(pageParams.parse(request.params).id));
+  app.get("/pages/:id/settings", async (request) => experts.editorSettings(pageParams.parse(request.params).id));
 
-  app.put("/pages/:id/file", async (request, reply) => {
+  const fileEdit = z.object({ path: z.string().min(1), content: z.string().max(256 * 1024) });
+  const fileEditOptions = { bodyLimit: 6 * 256 * 1024 + 4096 };
+  app.post("/pages/:id/instruction-review", fileEditOptions, async (request) => {
     const { id } = pageParams.parse(request.params);
-    const file = z.object({ path: z.string().min(1), content: z.string().max(256 * 1024) }).parse(request.body);
-    await experts.saveFile(id, file.path, file.content);
+    const { path, content, instructions_revision } = fileEdit.extend({ instructions_revision: token }).parse(request.body);
+    return experts.reviewInstructionEdit(id, instructions_revision, { path, content });
+  });
+
+  app.put("/pages/:id/file", fileEditOptions, async (request, reply) => {
+    const { id } = pageParams.parse(request.params);
+    const file = fileEdit.extend({ review_token: token.optional() }).parse(request.body);
+    if (file.review_token) {
+      try {
+        authorizeApprovalDecision(request.authContext);
+      } catch {
+        return reply.code(403).send({ error: "You don't have permission to approve this change." });
+      }
+    }
+    await experts.saveFile(id, file.path, file.content, file.review_token);
     return reply.code(204).send();
   });
 

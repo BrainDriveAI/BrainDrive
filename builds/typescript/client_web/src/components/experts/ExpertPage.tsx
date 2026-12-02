@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 
 import {
   createExpert, createExpertWorkFile, downloadExpertExport, getExpertSettings, installExpert,
-  readExpertFile, reviewExpertExport, reviewExpertInstall, saveExpertFile,
+  readExpertFile, reviewExpertExport, reviewExpertInstall, reviewExpertInstructionEdit, saveExpertFile,
   type ExpertDraft, type ExpertExportReview, type ExpertFile, type ExpertInstallReview,
   type ExpertSettings, type InstallSource,
 } from "@/api/expert-adapter";
@@ -464,7 +464,7 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
   const [expert, setExpert] = useState<ExpertSettings | null>(null);
   const [activeFile, setActiveFile] = useState<ExpertFile | null>(null);
   const [draftContent, setDraftContent] = useState("");
-  const [confirmInstructions, setConfirmInstructions] = useState(false);
+  const [instructionReview, setInstructionReview] = useState<{ file: ExpertFile; token: string } | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -527,14 +527,19 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
     onDirtyChange(false);
     setActiveFile(null);
     setError(null);
-    setConfirmInstructions(false);
+    setInstructionReview(null);
   }
 
   if (activeFile) {
     const isInstructions = activeFile.path === expert.instructions_path;
     const label = isInstructions ? "Instructions" : packageFileLabel(activeFile.path);
+    const draft = { path: activeFile.path, content: draftContent };
+    const beginInstructionReview = () => void perform(async () => {
+      const review = await reviewExpertInstructionEdit(page.id, draft, expert.instructions_revision);
+      setInstructionReview({ file: draft, token: review.review_token });
+    });
     const save = () => void perform(async () => {
-      await saveExpertFile(page.id, { path: activeFile.path, content: draftContent });
+      await saveExpertFile(page.id, instructionReview?.file ?? draft, instructionReview?.token);
       closeEditor();
       setExpert(await getExpertSettings(page.id));
     });
@@ -542,13 +547,13 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
       <h2 className="font-heading text-lg text-bd-text-heading">{label}</h2>
       <label className="block text-sm">
         <span className="sr-only">Edit {label}</span>
-        <textarea rows={12} className={`${field} font-mono`} value={draftContent} disabled={busy || confirmInstructions}
+        <textarea rows={12} className={`${field} font-mono`} value={draftContent} disabled={busy || instructionReview !== null}
           onChange={(event) => {
             setDraftContent(event.target.value);
             onDirtyChange(activeFile.content !== event.target.value);
           }} />
       </label>
-      {confirmInstructions ? <ExpertReviewCard label="From BrainDrive: change this Expert’s instructions">
+      {instructionReview ? <ExpertReviewCard label="From BrainDrive: change this Expert’s instructions">
         <h3 className="font-heading text-base text-bd-text-heading">Change this Expert’s instructions?</h3>
         <p className="break-all text-bd-text-secondary">{activeFile.path}</p>
         <details>
@@ -556,17 +561,28 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
           <pre className="mt-2 whitespace-pre-wrap break-words rounded-md bg-bd-bg-primary p-3 text-xs">{activeFile.content}</pre>
         </details>
         <p className="font-semibold">Proposed instructions</p>
-        <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-bd-bg-primary p-3 text-xs">{draftContent}</pre>
+        <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-bd-bg-primary p-3 text-xs">{instructionReview.file.content}</pre>
         <div className="flex flex-wrap gap-2">
           <button type="button" className={primary} disabled={busy} onClick={save}>Change it</button>
-          <button type="button" className={button} disabled={busy} onClick={() => setConfirmInstructions(false)}>Keep editing</button>
+          <button type="button" className={button} disabled={busy} onClick={() => { setInstructionReview(null); setError(null); }}>Keep editing</button>
         </div>
       </ExpertReviewCard> : <div className="flex flex-wrap gap-2">
         <button type="button" className={primary} disabled={busy || activeFile.content === draftContent}
-          onClick={() => { if (isInstructions) setConfirmInstructions(true); else save(); }}>Save changes</button>
+          onClick={isInstructions ? beginInstructionReview : save}>Save changes</button>
         <button type="button" className={button} disabled={busy} onClick={closeEditor}>Cancel edit</button>
       </div>}
       <ErrorNotice error={error} />
+      {error && isInstructions ? <button type="button" className={button} disabled={busy}
+        onClick={() => void perform(async () => {
+          const current = await getExpertSettings(page.id);
+          const instructions = current.files.find((file) => file.path === current.instructions_path);
+          if (!instructions) throw new Error("Instructions are unavailable.");
+          setExpert(current);
+          setActiveFile(instructions);
+          setDraftContent(instructions.content);
+          setInstructionReview(null);
+          onDirtyChange(false);
+        })}>Discard draft and reload instructions</button> : null}
     </div>;
   }
 

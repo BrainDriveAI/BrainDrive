@@ -82,9 +82,35 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.create(page.id, "Seed", "Help with testing", "Use first wording.");
     const review = await experts.reviewExport(page.id);
     const file = review.expert.files.find((item) => item.path === review.expert.instructions_path)!;
-    await experts.saveFile(page.id, file.path, file.content.replace("first wording", "second wording"));
+    const settings = await experts.editorSettings(page.id);
+    const updated = { ...file, content: file.content.replace("first wording", "second wording") };
+    const { review_token } = await experts.reviewInstructionEdit(page.id, settings.instructions_revision, updated);
+    await experts.saveFile(page.id, updated.path, updated.content, review_token);
     await expect(experts.export(page.id, review.review_token)).rejects.toThrow(/review/i);
     expect(await experts.instructions(page.id)).toContain("second wording");
+  });
+
+  it("requires a Settings review and binds it to the page, saved version and proposed bytes", async () => {
+    const page = await projects.createBlankExpertPage();
+    const other = await projects.createBlankExpertPage();
+    const initial = "Keep the first wording.";
+    await experts.create(page.id, "Seed", "Help with testing", initial);
+    await experts.create(other.id, "Seed", "Help with testing", initial);
+    const settings = await experts.editorSettings(page.id);
+    const current = settings.files.find((file) => file.path === settings.instructions_path)!;
+    const first = { ...current, content: current.content.replace("first", "newer") };
+    const stale = { ...current, content: current.content.replace("first", "older") };
+    const review = (file: typeof current) => experts.reviewInstructionEdit(page.id, settings.instructions_revision, file);
+    const [firstReview, staleReview] = await Promise.all([review(first), review(stale)]);
+
+    await expect(experts.saveFile(page.id, first.path, first.content)).rejects.toThrow(/review/);
+    await expect(experts.saveFile(other.id, first.path, first.content, firstReview.review_token)).rejects.toThrow(/review/);
+    await expect(experts.saveFile(page.id, first.path, stale.content, firstReview.review_token)).rejects.toThrow(/review/);
+    await experts.saveFile(page.id, first.path, first.content, firstReview.review_token);
+    await expect(experts.saveFile(page.id, stale.path, stale.content, staleReview.review_token)).rejects.toThrow(/changed/);
+    await expect(review(stale)).rejects.toThrow(/changed/);
+    expect((await experts.chatContext(page.id)).file).toEqual(first);
+    expect((await experts.chatContext(other.id)).file).toEqual(current);
   });
 
   it("saves the exact reviewed instructions and rejects a stale proposal", async () => {

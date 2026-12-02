@@ -206,6 +206,30 @@ export class GatewayExpertService {
     return (await this.chatContext(pageId)).prompt;
   }
 
+  async editorSettings(pageId: string) {
+    const expert = await this.settings(pageId);
+    return { ...expert, instructions_revision: this.instructionsRevision(pageId, expert) };
+  }
+
+  async reviewInstructionEdit(pageId: string, revision: string, file: ExpertFile) {
+    const expert = await this.settings(pageId);
+    if (file.path !== expert.instructions_path) {
+      throw new ExpertPackageError("Choose this Expert's instructions to review.");
+    }
+    this.verifyToken(revision, this.instructionsRevision(pageId, expert));
+    this.validateFileReplacement(expert, file.path, file.content);
+    return { review_token: this.instructionEditToken(revision, file.content) };
+  }
+
+  private instructionsRevision(pageId: string, expert: Awaited<ReturnType<GatewayExpertService["settings"]>>): string {
+    const file = expert.files.find((entry) => entry.path === expert.instructions_path)!;
+    return this.token(["instructions-revision", pageId, expert.record.instance_id, file.path, file.content]);
+  }
+
+  private instructionEditToken(revision: string, content: string): string {
+    return this.token(["instruction-edit", revision, content]);
+  }
+
   async chatContext(pageId: string) {
     const expert = await this.settings(pageId);
     const file = expert.files.find((entry) => entry.path === expert.instructions_path)!;
@@ -252,9 +276,13 @@ export class GatewayExpertService {
     }
   }
 
-  async saveFile(pageId: string, fileName: string, content: string) {
+  async saveFile(pageId: string, fileName: string, content: string, reviewToken?: string) {
     return this.change(async () => {
       const expert = await this.settings(pageId);
+      if (fileName === expert.instructions_path) {
+        const revision = this.instructionsRevision(pageId, expert);
+        this.verifyToken(reviewToken ?? "", this.instructionEditToken(revision, content));
+      }
       await this.persistExpertFile(expert, fileName, content);
     });
   }
@@ -271,12 +299,16 @@ export class GatewayExpertService {
     });
   }
 
-  private async persistExpertFile(expert: Awaited<ReturnType<GatewayExpertService["settings"]>>, fileName: string, content: string) {
+  private validateFileReplacement(expert: Awaited<ReturnType<GatewayExpertService["settings"]>>, fileName: string, content: string) {
     if (!expert.files.some((file) => file.path === fileName)) {
       throw new ExpertPackageError("This file is not part of the Expert.");
     }
     const files = expert.files.map((file) => file.path === fileName ? { path: fileName, content } : file);
     validateExpertFiles(files);
+  }
+
+  private async persistExpertFile(expert: Awaited<ReturnType<GatewayExpertService["settings"]>>, fileName: string, content: string) {
+    this.validateFileReplacement(expert, fileName, content);
     const root = await this.packageRoot(expert.record.instance_id);
     await writeMemoryFileAtomically(path.join(root, fileName), content);
     await commitMemoryChange(this.memoryRoot, `Update Expert file ${fileName}`);
