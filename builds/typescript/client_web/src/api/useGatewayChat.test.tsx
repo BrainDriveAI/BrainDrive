@@ -383,7 +383,7 @@ describe("useGatewayChat", () => {
     });
   });
 
-  it("auto-approves approval requests during streaming", async () => {
+  it("presents each approval request without sending an automatic decision", async () => {
     sendMessageMock.mockImplementation(() =>
       streamEvents([
         {
@@ -419,10 +419,25 @@ describe("useGatewayChat", () => {
       expect(result.current.isLoading).toBe(false);
     });
 
-    expect(submitApprovalDecisionMock).toHaveBeenCalledWith("apr-1", "approved");
+    expect(submitApprovalDecisionMock).not.toHaveBeenCalled();
     expect(result.current.pendingApprovals).toEqual([]);
     expect(result.current.activity.some((item) => item.type === "approval-request")).toBe(true);
     expect(result.current.activity.some((item) => item.type === "approval-result")).toBe(true);
+  });
+
+  it("dismisses a pending review when the owner stops the current turn", async () => {
+    sendMessageMock.mockImplementation(() => streamEvents([{
+      type: "approval-request",
+      request_id: "pending-work",
+      tool_name: "memory_write",
+      summary: "Save a fixture note.",
+    }]));
+    const { result } = renderHook(() => useGatewayChat());
+    act(() => result.current.append("Save the note."));
+    await waitFor(() => expect(result.current.pendingApprovals).toHaveLength(1));
+    act(() => result.current.stop());
+    expect(result.current.pendingApprovals).toEqual([]);
+    expect(submitApprovalDecisionMock).not.toHaveBeenCalled();
   });
 
   it("waits for the owner's decision before saving an Expert draft", async () => {

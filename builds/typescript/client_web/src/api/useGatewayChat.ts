@@ -73,7 +73,6 @@ type UseGatewayChatOptions = {
   draftKey?: string | null;
   onExpertDraftSaved?: (pageId: string) => void;
   onExpertInstructionsChanged?: (pageId: string, wording: string) => void;
-  manualToolApprovals?: boolean;
 };
 
 type AppendOptions = {
@@ -102,7 +101,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
   const draftKey = options.draftKey ?? null;
   const onExpertDraftSaved = options.onExpertDraftSaved;
   const onExpertInstructionsChanged = options.onExpertInstructionsChanged;
-  const manualToolApprovals = options.manualToolApprovals ?? false;
 
   // Use a project-scoped key for draft chats so separate projects do not share the same draft.
   const cacheKey = externalConversationId ?? (draftKey ? `__draft__:${draftKey}` : "__draft__");
@@ -264,6 +262,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsLoading(false);
+    setPendingApprovals([]);
+    setToolStatus(null);
   }
 
   function startNewConversation() {
@@ -296,15 +296,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     await submitApprovalDecision(requestId, decision);
     setPendingApprovals((current) => current.filter((approval) => approval.requestId !== requestId));
     setToolStatus(decision === "approved" && approvalToolName ? approvalToolName : null);
-    setActivity((current) =>
-      appendActivity(current, {
-        id: nextActivityId(),
-        type: "approval-result",
-        message: `Approval ${decision}`,
-        createdAt: new Date().toISOString(),
-        status: decision,
-      })
-    );
   }
 
   function append(content: string, options?: AppendOptions) {
@@ -643,44 +634,20 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               break;
             }
             case "approval-request": {
-              const manual = manualToolApprovals || event.tool_name === "expert_save_draft"
-                || event.tool_name === "expert_change_instructions";
               addPendingApproval({
                 requestId: event.request_id,
                 toolName: event.tool_name,
                 summary: event.summary,
-                createdAt: new Date().toISOString(),
+                createdAt: event.created_at ?? new Date().toISOString(),
               });
               recordActivity({
                 type: "approval-request",
-                message: manual ? `Review ${humanizeToolName(event.tool_name)}` : `Auto-approving ${humanizeToolName(event.tool_name)}`,
+                message: `Review ${humanizeToolName(event.tool_name)}`,
               });
               if (isActive()) {
                 setToolStatus(event.tool_name);
               } else {
                 updateBackground(() => ({ toolStatus: event.tool_name }));
-              }
-              if (manual) {
-                break;
-              }
-              try {
-                await submitApprovalDecision(event.request_id, "approved");
-              } catch (approvalError) {
-                controller.abort();
-                if (isActive()) {
-                  setToolStatus(null);
-                  setError(toError(approvalError));
-                  setErrorCode(null);
-                } else {
-                  updateBackground(() => ({
-                    toolStatus: null,
-                    isLoading: false,
-                    error: toError(approvalError),
-                    errorCode: null,
-                  }));
-                }
-                backgroundStreams.delete(activeCacheKey);
-                return;
               }
               break;
             }
@@ -691,8 +658,10 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                 message: `Approval ${event.decision}`,
                 status: event.decision,
               });
-              // Don't set toolStatus here â€” resolveApproval already set it to the
-              // tool name (so it shows "Writing to your library..." not "Approval approved")
+              if (event.decision !== "approved") {
+                if (isActive()) setToolStatus(null);
+                else updateBackground(() => ({ toolStatus: null }));
+              }
               break;
           }
         }

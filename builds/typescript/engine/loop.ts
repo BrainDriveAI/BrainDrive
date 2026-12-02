@@ -11,7 +11,7 @@ import type { ModelAdapter } from "../adapters/base.js";
 import { auditLog } from "../logger.js";
 import type { ModelCallAuditContext, PromptAuditRecorder } from "../memory/prompt-audit-store.js";
 import { buildToolContext } from "../tools.js";
-import { ApprovalStore } from "./approval-store.js";
+import type { ApprovalStore } from "../auth/approval-store.js";
 import { classifyProviderError } from "./errors.js";
 import { ToolExecutor } from "./tool-executor.js";
 import { requiresToolApproval } from "../auth/authorize.js";
@@ -21,6 +21,7 @@ const EMPTY_COMPLETION_MAX_RETRIES = 1;
 
 type LoopOptions = {
   memoryRoot: string;
+  signal?: AbortSignal;
   approvalMode?: ApprovalMode;
   safetyIterationLimit?: number;
   repeatToolCallThreshold?: number;
@@ -62,6 +63,7 @@ export async function* runAgentLoop(
   let iteration = 0;
 
   while (true) {
+    if (options.signal?.aborted) return;
     if (options.safetyIterationLimit !== undefined && iteration >= options.safetyIterationLimit) {
       yield {
         type: "error",
@@ -407,32 +409,23 @@ export async function* runAgentLoop(
       }
 
       if (requiresToolApproval(tool, options.approvalMode)) {
-        const requestId = crypto.randomUUID();
+        if (options.signal?.aborted) return;
         const summary = tool.approvalSummary?.(toolCall.input) ??
           `${toolCall.name} on ${String(toolCall.input.path ?? "requested path")}`;
-        yield {
-          type: "approval-request",
-          request_id: requestId,
+        const approval = approvalStore.create({
           tool_name: toolCall.name,
           summary,
-        };
-        auditLog("approval.request", { request_id: requestId, tool: toolCall.name });
-        const decision = await approvalStore.create({
-          requestId,
-          toolCallId: toolCall.id,
-          conversationId: request.metadata.conversation_id ?? "",
-          toolName: toolCall.name,
-          summary,
-          createdAt: new Date().toISOString(),
-        });
-        yield {
-          type: "approval-result",
-          request_id: requestId,
-          decision,
-        };
-        auditLog("approval.result", { request_id: requestId, decision });
-        if (decision === "denied") {
-          const deniedOutput = { reason: "Denied by owner" };
+          tool_call_id: toolCall.id,
+          actor_id: request.auth_context.actor.id,
+          correlation_id: request.metadata.correlation_id,
+        }, options.signal);
+        auditLog("approval.request", { request_id: approval.request.request_id, tool: toolCall.name });
+        yield { type: "approval-request", ...approval.request };
+        const outcome = await approval.decision;
+        yield { type: "approval-result", ...outcome };
+        auditLog("approval.result", { request_id: outcome.request_id, decision: outcome.decision });
+        if (outcome.decision !== "approved") {
+          const deniedOutput = { reason: `Approval ${outcome.decision}` };
           yield {
             type: "tool-result",
             id: toolCall.id,
@@ -452,6 +445,7 @@ export async function* runAgentLoop(
               output: deniedOutput,
             }),
           });
+          if (options.signal?.aborted) return;
           continue;
         }
       }

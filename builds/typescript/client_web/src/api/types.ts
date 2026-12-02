@@ -62,12 +62,14 @@ export type ApprovalRequestEvent = BaseChatEvent & {
   request_id: string;
   tool_name: string;
   summary: string;
+  created_at?: string;
+  expires_at?: string;
 };
 
 export type ApprovalResultEvent = BaseChatEvent & {
   type: "approval-result";
   request_id: string;
-  decision: "approved" | "denied";
+  decision: ApprovalDecision | "expired";
 };
 
 export type ChatErrorEvent = BaseChatEvent & {
@@ -103,7 +105,7 @@ export type ContextWindowWarning = {
   message: string;
 };
 
-export type ApprovalDecision = "approved" | "denied";
+export type ApprovalDecision = "approved" | "denied" | "cancelled";
 export type ApprovalMode = "ask-on-write" | "auto-approve";
 
 export type PendingApproval = {
@@ -118,7 +120,7 @@ export type ActivityEvent = {
   type: "tool-call" | "tool-result" | "approval-request" | "approval-result";
   message: string;
   createdAt: string;
-  status?: "ok" | "error" | "denied" | "approved";
+  status?: "ok" | "error" | "denied" | "approved" | "cancelled" | "expired";
 };
 
 export type Session = {

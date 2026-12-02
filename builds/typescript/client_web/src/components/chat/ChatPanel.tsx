@@ -41,7 +41,6 @@ type ChatPanelProps = {
   onConversationComplete?: (conversationId: string) => void;
   onExpertDraftSaved?: (pageId: string) => void;
   onExpertInstructionsChanged?: (pageId: string, wording: string) => void;
-  manualToolApprovals?: boolean;
   messageMetadata?: Record<string, unknown>;
   contentOverride?: ReactNode;
   showCurrentPlace?: boolean;
@@ -89,7 +88,6 @@ export default function ChatPanel({
   onConversationComplete,
   onExpertDraftSaved,
   onExpertInstructionsChanged,
-  manualToolApprovals = false,
   messageMetadata,
   contentOverride,
   showCurrentPlace = true,
@@ -129,7 +127,6 @@ export default function ChatPanel({
     draftKey,
     onExpertDraftSaved,
     onExpertInstructionsChanged,
-    manualToolApprovals,
     initialMessages: historyMessages
   });
 
@@ -341,8 +338,7 @@ export default function ChatPanel({
               typingStatus={typingStatus}
             >
               {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
-              {pendingApprovals.filter((approval) => manualToolApprovals || approval.toolName === "expert_save_draft"
-                || approval.toolName === "expert_change_instructions").map((approval) => {
+              {pendingApprovals.map((approval) => {
                 const draft = approval.toolName === "expert_save_draft";
                 const instructionChange = approval.toolName === "expert_change_instructions";
                 const change = instructionChange ? readInstructionProposal(approval.summary) : null;

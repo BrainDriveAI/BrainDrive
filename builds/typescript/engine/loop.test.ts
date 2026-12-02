@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { AuthContext, GatewayEngineRequest, StreamEvent } from "../contracts.js";
 import type { ModelAdapter, ModelResponse, ModelStreamChunk } from "../adapters/base.js";
 import type { PromptAuditRecorder } from "../memory/prompt-audit-store.js";
-import { ApprovalStore } from "./approval-store.js";
+import { ApprovalStore } from "../auth/approval-store.js";
 import { runAgentLoop } from "./loop.js";
 import { ToolExecutor } from "./tool-executor.js";
 

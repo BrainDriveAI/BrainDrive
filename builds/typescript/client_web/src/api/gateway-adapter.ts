@@ -144,7 +144,8 @@ function isChatEvent(value: unknown): value is ChatEvent {
     case "approval-result":
       return (
         typeof value.request_id === "string" &&
-        (value.decision === "approved" || value.decision === "denied")
+        (value.decision === "approved" || value.decision === "denied" ||
+          value.decision === "cancelled" || value.decision === "expired")
       );
     case "error":
       return typeof value.code === "string" && typeof value.message === "string";
@@ -572,7 +573,7 @@ export async function submitApprovalDecision(
   decision: ApprovalDecision
 ): Promise<ApprovalDecisionResponse> {
   const response = await authenticatedFetch(
-    `${GATEWAY_BASE_URL}/approvals/${encodeURIComponent(requestId)}`,
+    `${GATEWAY_BASE_URL}/approvals/${encodeURIComponent(requestId)}/decision`,
     {
       method: "POST",
       headers: withLocalOwnerHeaders({ "Content-Type": "application/json" }),

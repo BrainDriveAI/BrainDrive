@@ -71,7 +71,7 @@ import {
   resolveSupportBundleDownloadPath,
 } from "../memory/support-bundle.js";
 import { discoverTools } from "../tools.js";
-import { ApprovalStore } from "../engine/approval-store.js";
+import { ApprovalStore } from "../auth/approval-store.js";
 import { resolveProviderCredentialForStartup } from "../secrets/resolver.js";
 import { initializeMasterKey, loadMasterKey } from "../secrets/key-provider.js";
 import { resolveSecretsPaths } from "../secrets/paths.js";
@@ -100,8 +100,9 @@ import { GatewaySkillService } from "./skills.js";
 import { prepareContextWindow, type PreparedContextWindow } from "./context-window.js";
 
 const approvalDecisionSchema = z.object({
-  decision: z.enum(["approved", "denied"]),
-});
+  decision: z.enum(["approved", "denied", "cancelled"]),
+  reason: z.string().optional(),
+}).strict();
 
 const projectRenameSchema = z.object({
   name: z.string().trim().min(1),
@@ -1035,6 +1036,10 @@ export async function buildServer(rootDir = process.cwd()) {
         elapsed_ms: Number((performance.now() - messageRouteStartedAt).toFixed(2)),
       });
     }
+    const streamClosed = new AbortController();
+    reply.raw.once("close", () => {
+      if (!reply.raw.writableFinished) streamClosed.abort();
+    });
     reply.raw.writeHead(200, streamHeaders);
     reply.raw.flushHeaders();
     if (chatTimingEnabled) {
@@ -1080,6 +1085,7 @@ export async function buildServer(rootDir = process.cwd()) {
         request.authContext,
         {
           memoryRoot: runtimeConfig.memory_root,
+          signal: streamClosed.signal,
           approvalMode: isStarterTurn ? "ask-on-write" : livePreferences.approval_mode,
           safetyIterationLimit: runtimeConfig.safety_iteration_limit,
           toolExecutionGuard: createExpertMemoryGuard(runtimeConfig.memory_root, isExpertTurn),
@@ -1149,7 +1155,7 @@ export async function buildServer(rootDir = process.cwd()) {
           conversationId,
           messageId: lastPersistedAssistantMessageId ?? currentAssistantMessageId,
         });
-        reply.raw.write(formatSseEvent(outgoingEvent));
+        if (!reply.raw.destroyed) reply.raw.write(formatSseEvent(outgoingEvent));
         if (chatTimingEnabled && event.type === "text-delta" && !gatewayFirstSseWriteTimed) {
           gatewayFirstSseWriteTimed = true;
           auditLog("chat_timing.gateway_first_sse_write", {
@@ -1185,7 +1191,7 @@ export async function buildServer(rootDir = process.cwd()) {
     return reply;
   });
 
-  app.post("/approvals/:requestId", async (request, reply) => {
+  const submitApproval: import("fastify").RouteHandlerMethod = async (request, reply) => {
     const params = request.params as { requestId: string };
     const parsedBody = approvalDecisionSchema.safeParse(request.body);
     if (!parsedBody.success) {
@@ -1205,8 +1211,15 @@ export async function buildServer(rootDir = process.cwd()) {
       reply.code(403).send({ error: "Forbidden" });
       return;
     }
-    const approval = approvalStore.resolve(params.requestId, body.decision);
-    if (!approval) {
+    const actorId = request.paaAuthContext?.actor.id ?? request.authContext.actorId;
+    const approval = approvalStore.resolve(params.requestId, body.decision, actorId, body.reason);
+    if (approval.status === "forbidden") {
+      return reply.code(403).send({ error: "Forbidden" });
+    }
+    if (approval.status === "conflict") {
+      return reply.code(409).send({ error: "The approval was already decided or expired." });
+    }
+    if (approval.status === "not_found") {
       auditLog("contract.error", {
         route: "/approvals/:requestId",
         status: 404,
@@ -1216,8 +1229,10 @@ export async function buildServer(rootDir = process.cwd()) {
       return;
     }
 
-    reply.send({ request_id: params.requestId, decision: body.decision });
-  });
+    if (approval.status === "resolved") return reply.send(approval.outcome);
+  };
+  app.post("/approvals/:requestId/decision", submitApproval);
+  app.post("/approvals/:requestId", submitApproval);
 
   app.get("/conversations", async (request) => {
     const query = request.query as { limit?: string; offset?: string };

@@ -527,7 +527,6 @@ export default function AppShell({
               onExpertInstructionsChanged={(pageId, wording) => {
                 setUpdatedExpertInstructions((changes) => new Map(changes).set(pageId, wording));
               }}
-              manualToolApprovals={Boolean(selectedProject?.expertInstanceId)}
               messageMetadata={messageMetadata}
               contentOverride={documentContent ?? expertContent}
               showCurrentPlace={!isExpertPage}

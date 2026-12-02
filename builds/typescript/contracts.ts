@@ -162,18 +162,33 @@ export type StreamEvent =
   | { type: "text-delta"; delta: string }
   | { type: "tool-call"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool-result"; id: string; status: "ok" | "denied" | "error"; output: unknown }
-  | { type: "approval-request"; request_id: string; tool_name: string; summary: string }
-  | { type: "approval-result"; request_id: string; decision: "approved" | "denied" }
+  | ({ type: "approval-request" } & ApprovalRequest)
+  | ({ type: "approval-result" } & ApprovalOutcome)
   | { type: "done"; conversation_id: string; message_id: string; finish_reason: string }
   | { type: "error"; code: "provider_error" | "tool_error" | "context_overflow"; message: string };
 
-export type PendingApproval = {
-  requestId: string;
-  toolCallId: string;
-  conversationId: string;
-  toolName: string;
+export type ApprovalRequest = {
+  request_id: string;
+  tool_call_id: string;
+  actor_id: string;
+  tool_name: string;
   summary: string;
-  createdAt: string;
+  status: "pending";
+  created_at: string;
+  expires_at: string;
+  correlation_id: string;
+};
+
+export type ApprovalSubmission = "approved" | "denied" | "cancelled";
+
+export type ApprovalOutcome = {
+  request_id: string;
+  actor_id: string;
+  decision: ApprovalSubmission | "expired";
+  decided_at: string;
+  decided_by?: string;
+  reason?: string;
+  correlation_id: string;
 };
 
 export type ApprovalMode = "ask-on-write" | "auto-approve";
