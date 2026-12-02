@@ -10,7 +10,8 @@ import {
   type ExpertFile,
 } from "../memory/expert-package.js";
 import {
-  bundledExpertsDirectory, DEFAULT_EXPERTS, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_STARTER_PATH, provisionDefaultExperts, writeMemoryFileAtomically,
+  bundledExpertsDirectory, DEFAULT_EXPERTS, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, EXPERT_STARTER_PATH,
+  provisionDefaultExperts, writeMemoryFileAtomically,
 } from "../memory/expert-setup.js";
 import { resolveStarterPackDir } from "../memory/init.js";
 import { resolveMemoryPath } from "../memory/paths.js";
@@ -34,7 +35,12 @@ const blankPageFiles = [
   ["journal.md", "# Your Journal\n"],
 ] as const;
 type PageFiles = ReadonlyArray<readonly [typeof blankPageFiles[number][0], string]>;
-type BundledExperts = { starter: string; skillGuidance: string; packages: Map<string, { files: ExpertFile[]; pageFiles: PageFiles }> };
+type BundledExperts = {
+  starter: string;
+  skillGuidance: string;
+  sourceGuidance: string;
+  packages: Map<string, { files: ExpertFile[]; pageFiles: PageFiles }>;
+};
 
 export async function loadBundledExperts(rootDir: string): Promise<BundledExperts | null> {
   const directory = await bundledExpertsDirectory(await resolveStarterPackDir(rootDir));
@@ -60,7 +66,9 @@ export async function loadBundledExperts(rootDir: string): Promise<BundledExpert
   if (!starter.trim()) throw new Error("The bundled BrainDrive Starter is empty.");
   const skillGuidance = await readFile(path.join(directory, path.basename(EXPERT_SKILL_GUIDANCE_PATH)), "utf8");
   if (!skillGuidance.trim()) throw new Error("The bundled Expert skill guidance is empty.");
-  return { starter, skillGuidance, packages };
+  const sourceGuidance = await readFile(path.join(directory, path.basename(EXPERT_SOURCE_GUIDANCE_PATH)), "utf8");
+  if (!sourceGuidance.trim()) throw new Error("The bundled Expert source guidance is empty.");
+  return { starter, skillGuidance, sourceGuidance, packages };
 }
 
 async function seedStarterFile(memoryRoot: string, relativePath: string, content: string): Promise<void> {
@@ -134,6 +142,7 @@ export class GatewayExpertService {
   async provisionBundled(bundled: BundledExperts, fresh: boolean): Promise<void> {
     await this.change(async () => {
       await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance);
+      await seedStarterFile(this.memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH, bundled.sourceGuidance);
       await provisionDefaultExperts(this.memoryRoot, {
         fresh,
         prepare: () => seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter),
@@ -194,33 +203,83 @@ export class GatewayExpertService {
   }
 
   async instructions(pageId: string): Promise<string> {
+    return (await this.chatContext(pageId)).prompt;
+  }
+
+  async chatContext(pageId: string) {
     const expert = await this.settings(pageId);
-    const instructions = expert.files.find((file) => file.path === expert.instructions_path)?.content ?? "";
+    const file = expert.files.find((entry) => entry.path === expert.instructions_path)!;
+    const instanceId = expert.record.instance_id;
     const supportingFiles = expert.files.filter((file) => file.path !== "plugin.json" && file.path !== expert.instructions_path);
     if (supportingFiles.length === 0) {
-      return instructions;
+      return { prompt: file.content, file, instanceId };
     }
-    const packageRoot = `plugins/${expert.record.instance_id}/package`;
-    return [
-      instructions,
+    const packageRoot = `plugins/${instanceId}/package`;
+    const skills = new Map(expert.skills.map((skill) => [skill.path, skill.description]));
+    const prompt = [
+      file.content,
       "## Files in this Expert's package",
       "Use memory_read with the paths below for skills that match the task description and for relevant references or templates.",
-      ...supportingFiles.map((file) => `- ${packageRoot}/${file.path}`),
+      ...supportingFiles.map((file) => {
+        const filePath = `- ${packageRoot}/${file.path}`;
+        const description = skills.get(file.path);
+        return description ? `${filePath} (skill description: ${JSON.stringify(description.slice(0, 240))})` : filePath;
+      }),
     ].join("\n\n");
+    return { prompt, file, instanceId };
+  }
+
+  async sharedGuidance(): Promise<string> {
+    const files = await Promise.all([
+      this.readStarterGuidance(EXPERT_SOURCE_GUIDANCE_PATH),
+      this.readStarterGuidance(EXPERT_SKILL_GUIDANCE_PATH),
+    ]);
+    return files.filter(Boolean).join("\n\n");
+  }
+
+  private async readStarterGuidance(relativePath: string): Promise<string> {
+    const target = resolveMemoryPath(this.memoryRoot, relativePath);
+    try {
+      const details = await lstat(target);
+      if (!details.isFile() || details.nlink !== 1 || details.size > 64 * 1024
+          || await realpath(target) !== path.join(await realpath(this.memoryRoot), relativePath)) {
+        throw new ExpertPackageError("The shared Expert guidance is not a supported Memory file.");
+      }
+      return await readFile(target, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+      throw error;
+    }
   }
 
   async saveFile(pageId: string, fileName: string, content: string) {
     return this.change(async () => {
       const expert = await this.settings(pageId);
-      if (!expert.files.some((file) => file.path === fileName)) {
-        throw new ExpertPackageError("This file is not part of the Expert.");
-      }
-      const files = expert.files.map((file) => file.path === fileName ? { path: fileName, content } : file);
-      validateExpertFiles(files);
-      const root = await this.packageRoot(expert.record.instance_id);
-      await writeMemoryFileAtomically(path.join(root, fileName), content);
-      await commitMemoryChange(this.memoryRoot, `Update Expert file ${fileName}`);
+      await this.persistExpertFile(expert, fileName, content);
     });
+  }
+
+  async saveInstructionChange(pageId: string, expected: { instanceId: string; file: ExpertFile }, content: string) {
+    return this.change(async () => {
+      const expert = await this.settings(pageId);
+      const current = expert.files.find((file) => file.path === expert.instructions_path);
+      if (expert.record.instance_id !== expected.instanceId || current?.path !== expected.file.path
+          || current.content !== expected.file.content) {
+        throw new ExpertPackageError("The Expert changed while this proposal was open. Review the instructions again.");
+      }
+      await this.persistExpertFile(expert, current.path, content);
+    });
+  }
+
+  private async persistExpertFile(expert: Awaited<ReturnType<GatewayExpertService["settings"]>>, fileName: string, content: string) {
+    if (!expert.files.some((file) => file.path === fileName)) {
+      throw new ExpertPackageError("This file is not part of the Expert.");
+    }
+    const files = expert.files.map((file) => file.path === fileName ? { path: fileName, content } : file);
+    validateExpertFiles(files);
+    const root = await this.packageRoot(expert.record.instance_id);
+    await writeMemoryFileAtomically(path.join(root, fileName), content);
+    await commitMemoryChange(this.memoryRoot, `Update Expert file ${fileName}`);
   }
 
   async copyWorkFileAsReference(pageId: string, source: string, reviewedContent: string): Promise<void> {

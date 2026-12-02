@@ -14,6 +14,7 @@ import { buildToolContext } from "../tools.js";
 import { ApprovalStore } from "./approval-store.js";
 import { classifyProviderError } from "./errors.js";
 import { ToolExecutor } from "./tool-executor.js";
+import { requiresToolApproval } from "../auth/authorize.js";
 import { validatePaaAuthContext } from "../auth/policy.js";
 
 const EMPTY_COMPLETION_MAX_RETRIES = 1;
@@ -405,7 +406,7 @@ export async function* runAgentLoop(
         continue;
       }
 
-      if (tool.requiresApproval && options.approvalMode !== "auto-approve") {
+      if (requiresToolApproval(tool, options.approvalMode)) {
         const requestId = crypto.randomUUID();
         const summary = tool.approvalSummary?.(toolCall.input) ??
           `${toolCall.name} on ${String(toolCall.input.path ?? "requested path")}`;

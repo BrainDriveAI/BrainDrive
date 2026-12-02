@@ -72,6 +72,8 @@ type UseGatewayChatOptions = {
   initialMessages?: Message[];
   draftKey?: string | null;
   onExpertDraftSaved?: (pageId: string) => void;
+  onExpertInstructionsChanged?: (pageId: string, wording: string) => void;
+  manualToolApprovals?: boolean;
 };
 
 type AppendOptions = {
@@ -99,6 +101,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
   const externalMessages = options.initialMessages ?? EMPTY_MESSAGES;
   const draftKey = options.draftKey ?? null;
   const onExpertDraftSaved = options.onExpertDraftSaved;
+  const onExpertInstructionsChanged = options.onExpertInstructionsChanged;
+  const manualToolApprovals = options.manualToolApprovals ?? false;
 
   // Use a project-scoped key for draft chats so separate projects do not share the same draft.
   const cacheKey = externalConversationId ?? (draftKey ? `__draft__:${draftKey}` : "__draft__");
@@ -450,6 +454,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       let assistantResponseStarted = false;
       let confirmedSavedWork = false;
       let confirmedExpertSave = false;
+      let changedInstructions: string | undefined;
 
       function appendFailureRecoveryMessage() {
         const recoveryMessage: Message = {
@@ -616,12 +621,17 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
             case "tool-result": {
               const toolName = pendingToolCalls.get(event.id);
               const { output } = event;
-              const savedExpert = event.status === "ok" && toolName === "expert_save_draft"
-                && requestProjectId !== null && typeof output === "object" && output !== null
-                && "saved" in output && output.saved === true
+              const confirmedPage = event.status === "ok" && requestProjectId !== null
+                && typeof output === "object" && output !== null
                 && "page_id" in output && output.page_id === requestProjectId;
+              const savedExpert = confirmedPage && toolName === "expert_save_draft"
+                && "saved" in output && output.saved === true;
               if (savedExpert) confirmedExpertSave = true;
-              if (savedExpert || (event.status === "ok" && (toolName === "memory_write" || toolName === "memory_edit"))) {
+              if (confirmedPage && toolName === "expert_change_instructions"
+                  && "updated" in output && typeof output.updated === "string") {
+                changedInstructions = output.updated;
+              }
+              if (savedExpert || changedInstructions || (event.status === "ok" && (toolName === "memory_write" || toolName === "memory_edit"))) {
                 confirmedSavedWork = true;
                 confirmedOwnerWorkRef.current = true;
               }
@@ -632,7 +642,9 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               });
               break;
             }
-            case "approval-request":
+            case "approval-request": {
+              const manual = manualToolApprovals || event.tool_name === "expert_save_draft"
+                || event.tool_name === "expert_change_instructions";
               addPendingApproval({
                 requestId: event.request_id,
                 toolName: event.tool_name,
@@ -641,14 +653,14 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               });
               recordActivity({
                 type: "approval-request",
-                message: event.tool_name === "expert_save_draft" ? "Review your Expert before saving" : `Auto-approving ${humanizeToolName(event.tool_name)}`,
+                message: manual ? `Review ${humanizeToolName(event.tool_name)}` : `Auto-approving ${humanizeToolName(event.tool_name)}`,
               });
               if (isActive()) {
                 setToolStatus(event.tool_name);
               } else {
                 updateBackground(() => ({ toolStatus: event.tool_name }));
               }
-              if (event.tool_name === "expert_save_draft") {
+              if (manual) {
                 break;
               }
               try {
@@ -671,6 +683,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                 return;
               }
               break;
+            }
             case "approval-result":
               removePendingApproval(event.request_id);
               recordActivity({
@@ -716,6 +729,9 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
         }
         if (confirmedExpertSave && requestProjectId) {
           onExpertDraftSaved?.(requestProjectId);
+        }
+        if (changedInstructions && requestProjectId) {
+          onExpertInstructionsChanged?.(requestProjectId, changedInstructions);
         }
       }
     })();

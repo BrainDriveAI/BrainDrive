@@ -1,4 +1,4 @@
-import type { AuthContext, AuthAuthorizationRequest, ToolDefinition } from "../contracts.js";
+import type { ApprovalMode, AuthContext, AuthAuthorizationRequest, ToolDefinition } from "../contracts.js";
 import { evaluateAuthorization } from "./policy.js";
 
 export function authorize(auth: AuthContext, permission: keyof AuthContext["permissions"]): void {
@@ -15,6 +15,10 @@ export function authorizeToolUse(auth: AuthContext, tool: ToolDefinition): void 
 
 export function authorizeApprovalDecision(auth: AuthContext): void {
   authorize(auth, "approval_authority");
+}
+
+export function requiresToolApproval(tool: ToolDefinition, ownerMode?: ApprovalMode): boolean {
+  return tool.requiresApproval && (tool.approvalPolicy === "always" || ownerMode !== "auto-approve");
 }
 
 export function authorizeResourceAction(request: AuthAuthorizationRequest): void {

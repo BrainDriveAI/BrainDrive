@@ -93,7 +93,7 @@ import {
 import { GatewayProjectService, isProjectMetadata, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
 import { GatewayExpertService, loadBundledExperts } from "./experts.js";
 import { EXPERT_SETUP_PATH, EXPERT_STARTER_PATH, requireExpertSetup } from "../memory/expert-setup.js";
-import { expertDraftTool, registerExpertRoutes } from "./expert-routes.js";
+import { expertDraftTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
 import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { pageRollbackRequest, restorePreviousPageVersion } from "./page-rollback.js";
 import { GatewaySkillService } from "./skills.js";
@@ -887,21 +887,24 @@ export async function buildServer(rootDir = process.cwd()) {
     }
     const isExpertTurn = activePage?.expert_instance_id !== undefined;
     const isStarterTurn = activePage?.expert_instance_id === null;
-    const turnExecutor = isStarterTurn
+    let turnExecutor = isStarterTurn
       ? new ToolExecutor([
           ...expertTools.filter((tool) => tool.readOnly),
           expertDraftTool(experts, activePage.id),
         ], { authService, requireDurableAudit: true })
-      : activePage?.expert_instance_id
-        ? new ToolExecutor([
-            ...expertTools,
-            createExpertSkillTool(() => experts.settings(activePage.id)),
-          ], { authService, requireDurableAudit: true })
-        : toolExecutor;
+      : toolExecutor;
     let expertInstructions = "";
+    let expertSharedGuidance = "";
     if (activePage?.expert_instance_id) {
       try {
-        expertInstructions = await experts.instructions(activePage.id);
+        const context = await experts.chatContext(activePage.id);
+        expertInstructions = context.prompt;
+        expertSharedGuidance = await experts.sharedGuidance();
+        turnExecutor = new ToolExecutor([
+          ...expertTools,
+          createExpertSkillTool(() => experts.settings(activePage.id)),
+          expertInstructionChangeTool(experts, activePage.id, context),
+        ], { authService, requireDurableAudit: true });
       } catch {
         reply.code(409).send({ error: "This Expert's package is damaged. Open Page Settings to review it." });
         return;
@@ -943,7 +946,8 @@ export async function buildServer(rootDir = process.cwd()) {
       ? `\n\nWhen the owner asks to create or change an Expert, use memory_read on ${EXPERT_STARTER_PATH} for the shared BrainDrive Starter guidance. Follow the host's available actions and approval rules.`
       : "";
     const finalPrompt = promptWithSkills.prompt + projectContext + starterGuidance +
-      (expertInstructions ? `\n\n# This Expert's instructions\n${expertInstructions}` : "");
+      (expertInstructions ? `\n\n# This Expert's instructions\n${expertInstructions}` : "") +
+      (expertSharedGuidance ? `\n\n${expertSharedGuidance}` : "");
 
     const contextWindow = await prepareContextWindow({
       memoryRoot: runtimeConfig.memory_root,

@@ -46,6 +46,7 @@ export default function AppShell({
   const [expertView, setExpertView] = useState<ExpertPageView>("chat");
   const [openExpertInstructions, setOpenExpertInstructions] = useState(false);
   const [savedExpertPages, setSavedExpertPages] = useState<ReadonlySet<string>>(() => new Set());
+  const [updatedExpertInstructions, setUpdatedExpertInstructions] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [showExpertInterview, setShowExpertInterview] = useState(false);
   const [startExpertInstall, setStartExpertInstall] = useState(false);
   const [shareReview, setShareReview] = useState<ExpertExportReview | null>(null);
@@ -90,6 +91,7 @@ export default function AppShell({
   };
   const chatDraftKey = selectedProjectId ?? null;
   const isExpertPage = selectedProject?.expertInstanceId !== undefined;
+  const updatedInstructions = selectedProject ? updatedExpertInstructions.get(selectedProject.id) : undefined;
 
   // Send heartbeat to gateway every 5 minutes in managed mode so the idle
   // monitor knows the user is still active and won't stop the container.
@@ -522,12 +524,18 @@ export default function AppShell({
               isEmpty={activeConversationId === null}
               onConversationComplete={handleConversationComplete}
               onExpertDraftSaved={confirmExpertSave}
+              onExpertInstructionsChanged={(pageId, wording) => {
+                setUpdatedExpertInstructions((changes) => new Map(changes).set(pageId, wording));
+              }}
+              manualToolApprovals={Boolean(selectedProject?.expertInstanceId)}
               messageMetadata={messageMetadata}
               contentOverride={documentContent ?? expertContent}
               showCurrentPlace={!isExpertPage}
               showComposer={!isExpertPage || !hasUnsavedDocumentChanges}
               hostContent={shareReview && selectedProject ? (
                 <ShareExpertCard page={selectedProject} review={shareReview} onCancel={() => setShareReview(null)} />
+              ) : updatedInstructions ? (
+                <p role="status" className="whitespace-pre-wrap break-words text-sm text-bd-text-primary">Updated: {updatedInstructions}</p>
               ) : selectedProject?.expertInstanceId && savedExpertPages.has(selectedProject.id) ? (
                 <ExpertReviewCard label="From BrainDrive" tone="plain">
                   <h2 className="font-heading text-base text-bd-text-heading">Your Expert is saved.</h2>

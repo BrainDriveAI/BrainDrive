@@ -40,6 +40,8 @@ type ChatPanelProps = {
   isEmpty?: boolean;
   onConversationComplete?: (conversationId: string) => void;
   onExpertDraftSaved?: (pageId: string) => void;
+  onExpertInstructionsChanged?: (pageId: string, wording: string) => void;
+  manualToolApprovals?: boolean;
   messageMetadata?: Record<string, unknown>;
   contentOverride?: ReactNode;
   showCurrentPlace?: boolean;
@@ -62,6 +64,22 @@ function mapConversationMessages(conversation: ConversationDetail): Message[] {
     }));
 }
 
+function readInstructionProposal(summary: string) {
+  try {
+    const parsed: unknown = JSON.parse(summary);
+    if (typeof parsed === "object" && parsed !== null
+        && "path" in parsed && typeof parsed.path === "string"
+        && "current_text" in parsed && typeof parsed.current_text === "string"
+        && "replacement_text" in parsed && typeof parsed.replacement_text === "string"
+        && "instructions" in parsed && typeof parsed.instructions === "string") {
+      return { path: parsed.path, current: parsed.current_text, replacement: parsed.replacement_text, full: parsed.instructions };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export default function ChatPanel({
   activeConversationId,
   activeProjectId,
@@ -70,6 +88,8 @@ export default function ChatPanel({
   isEmpty = false,
   onConversationComplete,
   onExpertDraftSaved,
+  onExpertInstructionsChanged,
+  manualToolApprovals = false,
   messageMetadata,
   contentOverride,
   showCurrentPlace = true,
@@ -108,6 +128,8 @@ export default function ChatPanel({
     projectId: activeProjectId ?? null,
     draftKey,
     onExpertDraftSaved,
+    onExpertInstructionsChanged,
+    manualToolApprovals,
     initialMessages: historyMessages
   });
 
@@ -319,30 +341,44 @@ export default function ChatPanel({
               typingStatus={typingStatus}
             >
               {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
-              {pendingApprovals.filter((approval) => approval.toolName === "expert_save_draft").map((approval) => (
-                <section key={approval.requestId} aria-label="Review Expert draft"
+              {pendingApprovals.filter((approval) => manualToolApprovals || approval.toolName === "expert_save_draft"
+                || approval.toolName === "expert_change_instructions").map((approval) => {
+                const draft = approval.toolName === "expert_save_draft";
+                const instructionChange = approval.toolName === "expert_change_instructions";
+                const change = instructionChange ? readInstructionProposal(approval.summary) : null;
+                const label = draft ? "Review Expert draft" : instructionChange
+                  ? "Change this Expert’s instructions" : "Review tool action";
+                function decide(decision: "approved" | "denied") {
+                  setApprovalError(null);
+                  void resolveApproval(approval.requestId, decision).catch(() => {
+                    setApprovalError("BrainDrive couldn't record your decision. Try again.");
+                  });
+                }
+                return <section key={approval.requestId} aria-label={label}
                   className="mx-auto max-w-[780px] space-y-3 rounded-xl border border-bd-border bg-bd-bg-secondary p-4">
-                  <h2 className="font-heading">Save this Expert?</h2>
-                  <pre className="whitespace-pre-wrap break-words text-sm">{approval.summary}</pre>
+                  <h2 className="font-heading">{draft ? "Save this Expert?" : instructionChange
+                    ? "Change this Expert’s instructions?" : "Approve this action?"}</h2>
+                  {change ? <>
+                    <p className="break-all text-sm text-bd-text-secondary">{change.path}</p>
+                    <p className="text-sm font-semibold">Current wording</p>
+                    <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words text-sm">{change.current}</pre>
+                    <p className="text-sm font-semibold">Proposed wording</p>
+                    <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words text-sm">{change.replacement || "Remove the passage."}</pre>
+                    <details>
+                      <summary className="cursor-pointer text-sm">See full instructions</summary>
+                      <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-sm">{change.full}</pre>
+                    </details>
+                  </> : <pre className="whitespace-pre-wrap break-words text-sm">{approval.summary}</pre>}
                   <div className="flex flex-wrap gap-3">
-                    <button type="button" className="min-h-11 rounded-md bg-bd-amber px-3 py-2 text-bd-bg-primary"
-                      onClick={() => {
-                        setApprovalError(null);
-                        void resolveApproval(approval.requestId, "approved").catch(() => {
-                          setApprovalError("BrainDrive couldn't save the Expert. Try again.");
-                        });
-                      }}>Save Expert</button>
+                    {(!instructionChange || change) ? <button type="button"
+                      className="min-h-11 rounded-md bg-bd-amber px-3 py-2 text-bd-bg-primary"
+                      onClick={() => decide("approved")}>{draft ? "Save Expert" : instructionChange ? "Change it" : "Approve"}</button> : null}
                     <button type="button" className="min-h-11 rounded-md border border-bd-border px-3 py-2"
-                      onClick={() => {
-                        setApprovalError(null);
-                        void resolveApproval(approval.requestId, "denied").catch(() => {
-                          setApprovalError("BrainDrive couldn't dismiss the draft. Try again.");
-                        });
-                      }}>Keep talking</button>
+                      onClick={() => decide("denied")}>{draft ? "Keep talking" : instructionChange ? "Keep as is" : "Decline"}</button>
                   </div>
                   {approvalError ? <p role="alert">{approvalError}</p> : null}
-                </section>
-              ))}
+                </section>;
+              })}
               {contextWindowWarning && !visibleChatError && (
                 <div className="mx-auto w-full max-w-[780px] py-2">
                   <div className="rounded-xl border border-bd-amber/40 bg-bd-amber/10 px-4 py-3 text-sm text-bd-text-primary">

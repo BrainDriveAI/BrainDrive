@@ -8,10 +8,11 @@ import type { AuthContext, PaaAuthContext } from "../contracts.js";
 import { ToolExecutor } from "../engine/tool-executor.js";
 import { commitMemoryChange, ensureGitReady } from "../git.js";
 import { newExpertFiles, readExpertArchive, writeExpertArchive } from "../memory/expert-package.js";
-import { DEFAULT_EXPERTS, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
+import { DEFAULT_EXPERTS, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
 import { initializeMemoryLayout } from "../memory/init.js";
 import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
 import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
+import { expertInstructionChangeTool } from "./expert-routes.js";
 import { GatewayExpertService, loadBundledExperts } from "./experts.js";
 import { pageRollbackRequest, restorePreviousPageVersion } from "./page-rollback.js";
 import { GatewayProjectService } from "./projects.js";
@@ -19,6 +20,7 @@ import { GatewayProjectService } from "./projects.js";
 const bundles = {
   starter: "# BrainDrive Starter\n",
   skillGuidance: "# Expert skills\n",
+  sourceGuidance: "# Expert source trust\n",
   packages: new Map(DEFAULT_EXPERTS.map((name) => [name, {
     files: newExpertFiles(name, "Run a setup fixture", "Use fixture inputs."),
     pageFiles: [
@@ -85,6 +87,27 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await experts.instructions(page.id)).toContain("second wording");
   });
 
+  it("saves the exact reviewed instructions and rejects a stale proposal", async () => {
+    const page = await projects.createBlankExpertPage();
+    await experts.create(page.id, "Seed", "Help with testing", "Use first wording. Keep this sentence.");
+    const snapshot = await experts.chatContext(page.id);
+    const input = { current_text: "Use first wording.", replacement_text: "Use new wording." };
+    const reviewed = snapshot.file.content.replace(input.current_text, input.replacement_text);
+    const tool = expertInstructionChangeTool(experts, page.id, snapshot);
+    const auth = { permissions: { administration: true, memory_access: true } } as AuthContext;
+    const context = { memoryRoot, auth, correlationId: "expert-instructions-test" };
+    expect(tool.approvalPolicy).toBe("always");
+    expect(JSON.parse(tool.approvalSummary!(input))).toEqual({
+      path: snapshot.file.path, ...input, instructions: reviewed,
+    });
+    await expect(tool.execute(context, { ...input, current_text: "name: seed" })).rejects.toThrow(/exact passage/);
+    await expect(tool.execute(context, input)).resolves.toEqual({
+      page_id: page.id, updated: input.replacement_text,
+    });
+    await expect(tool.execute(context, input)).rejects.toThrow(/changed while/);
+    expect((await experts.chatContext(page.id)).file.content).toBe(reviewed);
+  });
+
   it("copies reviewed work without replacing the original or exposing protected page files", async () => {
     const page = await projects.createBlankExpertPage();
     await experts.create(page.id, "Research", "Keep a list of findings", "Summarize relevant evidence.");
@@ -122,6 +145,7 @@ describe("Phase 1 Expert package workflow", () => {
     const instructions = await experts.instructions(first.id);
     const packagePath = `plugins/${installed.expert_instance_id}/package`;
     expect(instructions).toContain(`${packagePath}/${skill.path}`);
+    expect(instructions).toContain('skill description: "Review one week"');
     expect(instructions).toContain(`${packagePath}/skills/weekly-review/references/rubric.md`);
     expect(instructions).toContain(`${packagePath}/skills/weekly-review/assets/plan.md`);
     const exported = await experts.reviewExport(first.id);
@@ -285,8 +309,12 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await readFile(path.join(memoryRoot, "AGENT.md"), "utf8")).toBe("Existing owner instructions\n");
     const skillGuidance = path.join(memoryRoot, EXPERT_SKILL_GUIDANCE_PATH);
     expect(await readFile(skillGuidance, "utf8")).toBe(bundled!.skillGuidance);
+    const sourceGuidance = path.join(memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH);
+    expect(await experts.sharedGuidance()).toBe([bundled!.sourceGuidance, bundled!.skillGuidance].join("\n\n"));
+    await writeFile(sourceGuidance, "Owner-edited source guidance\n");
     await writeFile(skillGuidance, "Owner-edited skill guidance\n");
     await experts.provisionBundled(bundled!, false);
+    expect(await experts.sharedGuidance()).toBe("Owner-edited source guidance\n\n\nOwner-edited skill guidance\n");
     expect(await readFile(skillGuidance, "utf8")).toBe("Owner-edited skill guidance\n");
   });
 
