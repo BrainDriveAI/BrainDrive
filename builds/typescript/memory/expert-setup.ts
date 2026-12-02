@@ -8,6 +8,7 @@ import { resolveMemoryPath } from "./paths.js";
 
 export const EXPERT_SETUP_PATH = "preferences/experts-setup-v1.json";
 export const EXPERT_STARTER_PATH = "starter/starter.md";
+export const EXPERT_SKILL_GUIDANCE_PATH = "starter/expert-skills.md";
 
 const identitySchema = z.object({ page_id: z.uuid(), instance_id: z.uuid() }).strict();
 export const DEFAULT_EXPERTS = ["finance", "fitness", "career", "relationships", "start-a-business"] as const;

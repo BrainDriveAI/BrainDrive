@@ -94,6 +94,7 @@ import { GatewayProjectService, isProjectMetadata, ProtectedProjectError, type G
 import { GatewayExpertService, loadBundledExperts } from "./experts.js";
 import { EXPERT_SETUP_PATH, EXPERT_STARTER_PATH, requireExpertSetup } from "../memory/expert-setup.js";
 import { expertDraftTool, registerExpertRoutes } from "./expert-routes.js";
+import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { pageRollbackRequest, restorePreviousPageVersion } from "./page-rollback.js";
 import { GatewaySkillService } from "./skills.js";
 import { prepareContextWindow, type PreparedContextWindow } from "./context-window.js";
@@ -527,9 +528,7 @@ export async function buildServer(rootDir = process.cwd()) {
     "memory-tools/file-ops/server.ts",
     "builtin/memory-tools",
   ]);
-  const expertToolExecutor = new ToolExecutor(localExpertTools.filter((tool) => tool.name !== "memory_export"), {
-    authService, requireDurableAudit: true,
-  });
+  const expertTools = localExpertTools.filter((tool) => tool.name !== "memory_export");
   let migrationInProgress = false;
   // Use an atomic OS lock as well as the in-process flag so a second worker
   // cannot enter memory replacement while another worker is importing.
@@ -890,10 +889,15 @@ export async function buildServer(rootDir = process.cwd()) {
     const isStarterTurn = activePage?.expert_instance_id === null;
     const turnExecutor = isStarterTurn
       ? new ToolExecutor([
-          ...localExpertTools.filter((tool) => tool.readOnly && tool.name !== "memory_export"),
+          ...expertTools.filter((tool) => tool.readOnly),
           expertDraftTool(experts, activePage.id),
         ], { authService, requireDurableAudit: true })
-      : isExpertTurn ? expertToolExecutor : toolExecutor;
+      : activePage?.expert_instance_id
+        ? new ToolExecutor([
+            ...expertTools,
+            createExpertSkillTool(() => experts.settings(activePage.id)),
+          ], { authService, requireDurableAudit: true })
+        : toolExecutor;
     let expertInstructions = "";
     if (activePage?.expert_instance_id) {
       try {

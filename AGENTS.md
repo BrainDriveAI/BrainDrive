@@ -11,6 +11,13 @@ This is the canonical root agent instruction file. Do not create or maintain a p
 3. Touch only what the task requires. No drive-by refactors, broad formatting, or unrelated cleanup.
 4. If there are two plausible interpretations and the choice affects code, ask before editing.
 5. Do not claim done without verification. If verification cannot run, say why.
+6. All code changes, including bug fixes, must conform to the Personal AI Architecture (PAA). Follow the requirements below.
+
+### PAA Conformance
+
+- Before changing behavior, identify the affected PAA component and review its specification, canonical API or schema contracts where applicable, and the relevant checks in the [PAA lock-in gate](https://github.com/Personal-AI-Architecture/the-architecture/blob/main/conformance/lockin-gate.md). Use the revision pinned for the affected boundary when one exists. Otherwise, use a published release or commit from the [PAA repository](https://github.com/Personal-AI-Architecture/the-architecture) and record which revision you used for changes that affect component responsibilities or contracts.
+- Keep the Gateway content-agnostic (D59) and the Agent Loop generic (D39). For example, the model interprets a named Expert skill request and uses authorized tools to consult the Expert's inventory. Skill instructions live in owner-controlled Memory (D40). The Gateway forwards the stream and preserves the exchange in conversation history. Auth makes authorization decisions, including for tool calls. Use owner-controlled adapters for outside providers, client formats, and tool sources where PAA requires them (D201).
+- If the proposed fix crosses a PAA boundary, choose a conforming design within scope. Surface any conflict that needs a product decision or broader change. For changes that affect a PAA boundary, run the applicable conformance checks and focused regressions, and report the governing PAA requirement, evidence, and any unverified criteria. A passing product test alone does not establish PAA conformance.
 
 ## 1. Before Editing
 

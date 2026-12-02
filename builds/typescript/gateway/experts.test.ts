@@ -4,17 +4,21 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import type { AuthContext, PaaAuthContext } from "../contracts.js";
+import { ToolExecutor } from "../engine/tool-executor.js";
 import { commitMemoryChange, ensureGitReady } from "../git.js";
 import { newExpertFiles, readExpertArchive, writeExpertArchive } from "../memory/expert-package.js";
-import { DEFAULT_EXPERTS, EXPERT_SETUP_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
+import { DEFAULT_EXPERTS, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
 import { initializeMemoryLayout } from "../memory/init.js";
 import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
+import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { GatewayExpertService, loadBundledExperts } from "./experts.js";
 import { pageRollbackRequest, restorePreviousPageVersion } from "./page-rollback.js";
 import { GatewayProjectService } from "./projects.js";
 
 const bundles = {
   starter: "# BrainDrive Starter\n",
+  skillGuidance: "# Expert skills\n",
   packages: new Map(DEFAULT_EXPERTS.map((name) => [name, {
     files: newExpertFiles(name, "Run a setup fixture", "Use fixture inputs."),
     pageFiles: [
@@ -122,6 +126,42 @@ describe("Phase 1 Expert package workflow", () => {
     expect(instructions).toContain(`${packagePath}/skills/weekly-review/assets/plan.md`);
     const exported = await experts.reviewExport(first.id);
     expect(exported.archive).toEqual(archive);
+  });
+
+  it("resolves named skills only from the active Expert and returns the Settings inventory on a miss", async () => {
+    const page = await projects.createBlankExpertPage();
+    const otherPage = await projects.createBlankExpertPage();
+    const skillFile = (name: string) => newExpertFiles(name, "Review a fixture", "Summarize the result.")[1]!;
+    const install = async (pageId: string, name: string, skills: string[]) => {
+      const archive = await writeExpertArchive([...newExpertFiles(name, "Plan work", "Ask what matters."), ...skills.map(skillFile)]);
+      const review = await experts.reviewInstall(pageId, archive, "forum");
+      return experts.install(pageId, archive, "forum", review.review_token);
+    };
+    const installed = await install(page.id, "planner", ["weekly-review", "choose-priorities"]);
+    await install(otherPage.id, "other-planner", ["monthly-review"]);
+
+    const tool = createExpertSkillTool(() => experts.settings(page.id));
+    const auth = { permissions: { tool_access: true, memory_access: true } } as AuthContext;
+    const paaAuthContext = { actor: { id: "fixture-owner", type: "owner", status: "active" } } as PaaAuthContext;
+    const context = { memoryRoot, auth, paaAuthContext, correlationId: "expert-skills-test" };
+    const executor = new ToolExecutor([tool]);
+    const resolve = (name: string) => executor.execute(auth, context, tool.name, { name });
+    expect(await resolve("Weekly Review")).toEqual({ status: "ok", output: {
+      status: "available",
+      name: "weekly-review",
+      skill_path: `plugins/${installed.expert_instance_id}/package/skills/weekly-review/SKILL.md`,
+    } });
+    const settings = await experts.settings(page.id);
+    const availableSkills = settings.skills.filter(({ path }) => path !== settings.instructions_path).map(({ name }) => name);
+    for (const name of ["monthly-review", "planner", "missing-skill"]) {
+      expect(await resolve(name)).toEqual({ status: "ok", output: { status: "unavailable", name, available_skills: availableSkills } });
+    }
+    expect(executor.listTools({ ...auth, permissions: { ...auth.permissions, memory_access: false } })).toEqual([]);
+    expect(await executor.execute(auth, { ...context, paaAuthContext: undefined }, tool.name, { name: "weekly-review" }))
+      .toMatchObject({ status: "error", output: { code: "auth_unavailable" } });
+    const revoked = { ...paaAuthContext, actor: { ...paaAuthContext.actor, status: "revoked" as const } };
+    expect(await executor.execute(auth, { ...context, paaAuthContext: revoked }, tool.name, { name: "weekly-review" }))
+      .toMatchObject({ status: "denied", output: { code: "not_permitted" } });
   });
 
   it("rejects invalid Expert declarations and conflicting package paths", async () => {
@@ -243,6 +283,11 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await readExpertSetup(memoryRoot)).toBeNull();
     expect((await projects.listProjects()).projects.map((page) => page.id)).toEqual(["your-agent"]);
     expect(await readFile(path.join(memoryRoot, "AGENT.md"), "utf8")).toBe("Existing owner instructions\n");
+    const skillGuidance = path.join(memoryRoot, EXPERT_SKILL_GUIDANCE_PATH);
+    expect(await readFile(skillGuidance, "utf8")).toBe(bundled!.skillGuidance);
+    await writeFile(skillGuidance, "Owner-edited skill guidance\n");
+    await experts.provisionBundled(bundled!, false);
+    expect(await readFile(skillGuidance, "utf8")).toBe("Owner-edited skill guidance\n");
   });
 
   it("replaces destination setup with imported IDs, edits and deletions", async () => {

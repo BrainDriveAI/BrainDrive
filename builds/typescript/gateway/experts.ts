@@ -10,7 +10,7 @@ import {
   type ExpertFile,
 } from "../memory/expert-package.js";
 import {
-  bundledExpertsDirectory, DEFAULT_EXPERTS, EXPERT_STARTER_PATH, provisionDefaultExperts, writeMemoryFileAtomically,
+  bundledExpertsDirectory, DEFAULT_EXPERTS, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_STARTER_PATH, provisionDefaultExperts, writeMemoryFileAtomically,
 } from "../memory/expert-setup.js";
 import { resolveStarterPackDir } from "../memory/init.js";
 import { resolveMemoryPath } from "../memory/paths.js";
@@ -34,7 +34,7 @@ const blankPageFiles = [
   ["journal.md", "# Your Journal\n"],
 ] as const;
 type PageFiles = ReadonlyArray<readonly [typeof blankPageFiles[number][0], string]>;
-type BundledExperts = { starter: string; packages: Map<string, { files: ExpertFile[]; pageFiles: PageFiles }> };
+type BundledExperts = { starter: string; skillGuidance: string; packages: Map<string, { files: ExpertFile[]; pageFiles: PageFiles }> };
 
 export async function loadBundledExperts(rootDir: string): Promise<BundledExperts | null> {
   const directory = await bundledExpertsDirectory(await resolveStarterPackDir(rootDir));
@@ -58,7 +58,27 @@ export async function loadBundledExperts(rootDir: string): Promise<BundledExpert
   }
   const starter = await readFile(path.join(directory, "starter.md"), "utf8");
   if (!starter.trim()) throw new Error("The bundled BrainDrive Starter is empty.");
-  return { starter, packages };
+  const skillGuidance = await readFile(path.join(directory, path.basename(EXPERT_SKILL_GUIDANCE_PATH)), "utf8");
+  if (!skillGuidance.trim()) throw new Error("The bundled Expert skill guidance is empty.");
+  return { starter, skillGuidance, packages };
+}
+
+async function seedStarterFile(memoryRoot: string, relativePath: string, content: string): Promise<void> {
+  const target = resolveMemoryPath(memoryRoot, relativePath);
+  const directory = path.dirname(target);
+  await mkdir(directory, { recursive: true });
+  if (await realpath(directory) !== path.join(await realpath(memoryRoot), "starter")) {
+    throw new Error("The Starter folder must be inside Your Memory.");
+  }
+  try {
+    if (!(await lstat(target)).isFile()) throw new Error("The Starter instructions must be a file.");
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  await writeMemoryFileAtomically(target, content, { exclusive: true }).catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EEXIST" || !(await lstat(target)).isFile()) throw error;
+  });
 }
 
 function packageTitle(packageName: string): string {
@@ -112,43 +132,28 @@ export class GatewayExpertService {
   }
 
   async provisionBundled(bundled: BundledExperts, fresh: boolean): Promise<void> {
-    await this.change(() => provisionDefaultExperts(this.memoryRoot, {
-      fresh,
-      prepare: async () => {
-        const starterPath = resolveMemoryPath(this.memoryRoot, EXPERT_STARTER_PATH);
-        await mkdir(path.dirname(starterPath), { recursive: true });
-        const expectedDirectory = path.join(await realpath(this.memoryRoot), "starter");
-        if (await realpath(path.dirname(starterPath)) !== expectedDirectory) {
-          throw new Error("The Starter folder must be inside Your Memory.");
-        }
-        const existing = await lstat(starterPath).catch((error: unknown) => {
-          if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-            return null;
+    await this.change(async () => {
+      await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance);
+      await provisionDefaultExperts(this.memoryRoot, {
+        fresh,
+        prepare: () => seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter),
+        provision: async (name, identity) => {
+          const page = await this.projects.createBlankExpertPage(identity.page_id);
+          if (page.expert_instance_id === identity.instance_id) {
+            return;
           }
-          throw error;
-        });
-        if (!existing) {
-          await writeMemoryFileAtomically(starterPath, bundled.starter);
-        } else if (!existing.isFile()) {
-          throw new Error("The Starter instructions must be a file.");
-        }
-      },
-      provision: async (name, identity) => {
-        const page = await this.projects.createBlankExpertPage(identity.page_id);
-        if (page.expert_instance_id === identity.instance_id) {
-          return;
-        }
-        if (page.expert_instance_id !== null) {
-          throw new Error(`The reserved page for ${name} was already assigned.`);
-        }
-        const expert = bundled.packages.get(name);
-        if (!expert) {
-          throw new Error(`BrainDrive is missing its bundled ${name} Expert.`);
-        }
-        const label = name === "start-a-business" ? "Start a Business" : packageTitle(name);
-        await this.finish(page.id, label, expert.files, "included", identity.instance_id, expert.pageFiles);
-      },
-    }));
+          if (page.expert_instance_id !== null) {
+            throw new Error(`The reserved page for ${name} was already assigned.`);
+          }
+          const expert = bundled.packages.get(name);
+          if (!expert) {
+            throw new Error(`BrainDrive is missing its bundled ${name} Expert.`);
+          }
+          const label = name === "start-a-business" ? "Start a Business" : packageTitle(name);
+          await this.finish(page.id, label, expert.files, "included", identity.instance_id, expert.pageFiles);
+        },
+      });
+    });
   }
 
   async reviewInstall(pageId: string, archive: Buffer, source: InstallSource) {
@@ -199,7 +204,7 @@ export class GatewayExpertService {
     return [
       instructions,
       "## Files in this Expert's package",
-      "Use memory_read with the paths below to read a skill the owner requests or to consult relevant references or templates.",
+      "Use memory_read with the paths below for skills that match the task description and for relevant references or templates.",
       ...supportingFiles.map((file) => `- ${packageRoot}/${file.path}`),
     ].join("\n\n");
   }
