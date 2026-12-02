@@ -25,6 +25,7 @@ type ConversationFrontmatter = {
   updated_at: string;
   message_count: number;
   active_skill_ids: string[];
+  page_id?: string;
 };
 
 type ConversationDocument = {
@@ -50,7 +51,7 @@ export class MarkdownConversationStore implements ConversationRepository {
     this.ensureIndex();
   }
 
-  createConversation(id: string, initialMessage: ConversationMessage): string {
+  createConversation(id: string, initialMessage: ConversationMessage, pageId?: string): string {
     const now = initialMessage.timestamp;
     const record: ConversationRecord = {
       id,
@@ -66,7 +67,7 @@ export class MarkdownConversationStore implements ConversationRepository {
     }
 
     const document = renderConversationDocument({
-      frontmatter: toFrontmatter(record, []),
+      frontmatter: toFrontmatter(record, [], pageId),
       messages: [initialMessage],
     });
 
@@ -75,7 +76,7 @@ export class MarkdownConversationStore implements ConversationRepository {
     return id;
   }
 
-  appendMessage(conversationId: string, message: ConversationMessage): void {
+  appendMessage(conversationId: string, message: ConversationMessage, pageId?: string): void {
     const filePath = this.conversationPath(conversationId);
     if (!existsSync(filePath)) {
       throw new Error("Conversation not found");
@@ -93,7 +94,7 @@ export class MarkdownConversationStore implements ConversationRepository {
     };
 
     const updatedDocument = renderConversationDocument({
-      frontmatter: toFrontmatter(updatedRecord, parsed.frontmatter.active_skill_ids),
+      frontmatter: toFrontmatter(updatedRecord, parsed.frontmatter.active_skill_ids, parsed.frontmatter.page_id ?? pageId),
       messages: [...parsed.messages, message],
     });
 
@@ -146,6 +147,22 @@ export class MarkdownConversationStore implements ConversationRepository {
     return [...parsed.frontmatter.active_skill_ids];
   }
 
+  getConversationPage(conversationId: string): string | null | undefined {
+    const filePath = this.conversationPath(conversationId);
+    if (!existsSync(filePath)) return null;
+    return parseConversationDocument(readFileSync(filePath, "utf8")).frontmatter.page_id;
+  }
+
+  rememberConversationPage(conversationId: string, pageId: string): void {
+    const filePath = this.conversationPath(conversationId);
+    if (!existsSync(filePath)) return;
+    const document = parseConversationDocument(readFileSync(filePath, "utf8"));
+    if (document.frontmatter.page_id === undefined) {
+      document.frontmatter.page_id = pageId;
+      writeFileAtomic(filePath, renderConversationDocument(document));
+    }
+  }
+
   setConversationSkills(conversationId: string, skillIds: string[]): boolean {
     const filePath = this.conversationPath(conversationId);
     if (!existsSync(filePath)) {
@@ -165,7 +182,7 @@ export class MarkdownConversationStore implements ConversationRepository {
     };
 
     const updatedDocument = renderConversationDocument({
-      frontmatter: toFrontmatter(updatedRecord, deduped),
+      frontmatter: toFrontmatter(updatedRecord, deduped, parsed.frontmatter.page_id),
       messages: parsed.messages,
     });
     writeFileAtomic(filePath, updatedDocument);
@@ -281,6 +298,7 @@ function renderFrontmatter(frontmatter: ConversationFrontmatter): string {
     `updated_at: ${JSON.stringify(frontmatter.updated_at)}`,
     `message_count: ${frontmatter.message_count}`,
     `active_skill_ids: ${JSON.stringify(frontmatter.active_skill_ids)}`,
+    ...(frontmatter.page_id === undefined ? [] : [`page_id: ${JSON.stringify(frontmatter.page_id)}`]),
     "---",
   ].join("\n");
 }
@@ -341,6 +359,7 @@ function parseFrontmatter(rawFrontmatter: string): ConversationFrontmatter {
   const updated_at = parseStringFrontmatterValue(values.get("updated_at"), "updated_at");
   const message_count = parseNumberFrontmatterValue(values.get("message_count"), "message_count");
   const active_skill_ids = parseArrayOfStringsFrontmatterValue(values.get("active_skill_ids"));
+  const page_id = values.has("page_id") ? parseStringFrontmatterValue(values.get("page_id"), "page_id") : undefined;
 
   return {
     id,
@@ -349,6 +368,7 @@ function parseFrontmatter(rawFrontmatter: string): ConversationFrontmatter {
     updated_at,
     message_count,
     active_skill_ids,
+    page_id,
   };
 }
 
@@ -533,7 +553,7 @@ function deriveTitle(content: string): string | null {
   return trimmed.length <= 80 ? trimmed : `${trimmed.slice(0, 77)}...`;
 }
 
-function toFrontmatter(record: ConversationRecord, activeSkillIds: string[]): ConversationFrontmatter {
+function toFrontmatter(record: ConversationRecord, activeSkillIds: string[], pageId?: string): ConversationFrontmatter {
   return {
     id: record.id,
     title: record.title,
@@ -541,6 +561,7 @@ function toFrontmatter(record: ConversationRecord, activeSkillIds: string[]): Co
     updated_at: record.updated_at,
     message_count: record.message_count,
     active_skill_ids: dedupeStringArray(activeSkillIds),
+    page_id: pageId,
   };
 }
 

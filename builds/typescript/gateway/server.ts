@@ -5,10 +5,11 @@ import { mkdtemp, open as openFile, readFile, rm, stat, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
-import type { FastifyReply, RouteHandlerMethod } from "fastify";
+import type { FastifyReply, FastifyRequest, RouteHandlerMethod } from "fastify";
 import { z } from "zod";
 
 import { createGatewayAdapter } from "../adapters/gateway.js";
+import { canonicalizeRootAgentProjectId, ROOT_AGENT_CANONICAL_ID } from "../memory/root-agent.js";
 import {
   createModelAdapter,
   resolveAdapterConfigForPreferences,
@@ -499,7 +500,10 @@ export async function buildServer(rootDir = process.cwd()) {
   });
   const approvalStore = new ApprovalStore();
   const conversations = new GatewayConversationService(createConversationRepository(runtimeConfig));
-  const projects = new GatewayProjectService(runtimeConfig.memory_root, { rootDir });
+  const projects = new GatewayProjectService(runtimeConfig.memory_root, {
+    rootDir,
+    rememberConversationPage: (conversationId, pageId) => conversations.rememberPage(conversationId, pageId),
+  });
   const experts = new GatewayExpertService(runtimeConfig.memory_root, projects);
   await experts.recoverInterruptedInstalls();
   if (bundledExperts) {
@@ -852,17 +856,49 @@ export async function buildServer(rootDir = process.cwd()) {
       ...(normalizedRequest.request.metadata ? { metadata: normalizedRequest.request.metadata } : {}),
     };
     const requestedConversationId = normalizedRequest.request.requestedConversationId;
+    const conversationId = requestedConversationId ?? randomUUID();
+    return conversations.runTurn(conversationId, async () => {
+      if (reply.raw.destroyed) return;
+      return runMessageTurn(request, reply, body, conversationId, !requestedConversationId, messageRouteStartedAt);
+    });
+  }));
 
-    if (requestedConversationId && !conversations.hasConversation(requestedConversationId)) {
+  async function runMessageTurn(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    body: ClientMessageRequest,
+    conversationId: string,
+    isNew: boolean,
+    messageRouteStartedAt: number,
+  ) {
+    const requestedPageId = isProjectMetadata(body.metadata)
+      ? canonicalizeRootAgentProjectId(body.metadata.project)
+      : null;
+    let storedPageId = isNew ? undefined : conversations.getPage(conversationId);
+    if (storedPageId === null) {
       auditLog("contract.error", {
         route: "/message",
         status: 404,
         reason: "conversation_not_found",
-        conversation_id: requestedConversationId,
+        conversation_id: conversationId,
       });
       reply.code(404).send({ error: "Conversation not found" });
       return;
     }
+    if (!isNew && storedPageId === undefined) {
+      const { projects: activePages } = await projects.listProjects();
+      // A legacy transcript has no page recorded in its frontmatter.
+      const links = activePages.filter((page) => page.conversation_id === conversationId);
+      if (links.length > 1) {
+        return reply.code(409).send({ error: "This older conversation is linked to multiple pages. Start a new chat." });
+      }
+      storedPageId = links[0]?.id ?? ROOT_AGENT_CANONICAL_ID;
+    }
+    if (requestedPageId && storedPageId && requestedPageId !== storedPageId) {
+      return reply.code(409).send({ error: "Open this conversation on its original page, or start a new chat here." });
+    }
+    const pageId = storedPageId ?? requestedPageId ?? ROOT_AGENT_CANONICAL_ID;
+    const projectId = requestedPageId ?? (pageId === ROOT_AGENT_CANONICAL_ID ? null : pageId);
 
     const correlationId = request.paaAuthContext?.correlation_id ?? crypto.randomUUID();
     const chatTimingEnabled = process.env.BRAINDRIVE_CHAT_TIMING === "1";
@@ -878,13 +914,12 @@ export async function buildServer(rootDir = process.cwd()) {
       });
     }
 
-    const projectId = isProjectMetadata(body.metadata) ? body.metadata.project.trim() : null;
     const activePage = projectId ? await projects.getProject(projectId) : null;
     if (projectId && !activePage) {
       reply.code(404).send({ error: "Page not found" });
       return;
     }
-    const { conversationId, message: currentUserMessage } = conversations.persistUserMessage(requestedConversationId, body);
+    const currentUserMessage = conversations.persistUserMessage(conversationId, body, pageId, isNew);
     if (activePage) {
       await projects.attachConversation(activePage.id, conversationId);
     }
@@ -1015,7 +1050,7 @@ export async function buildServer(rootDir = process.cwd()) {
     await promptAuditRecorder?.append("prompt_audit.trace_started", {
       route: "/message",
       project_id: projectId,
-      requested_conversation_id: requestedConversationId ?? null,
+      requested_conversation_id: isNew ? null : conversationId,
       enabled_detail: promptAuditRecorder.detail,
     });
     await promptAuditRecorder?.append("prompt_audit.assembly", await buildPromptAuditAssembly({
@@ -1212,7 +1247,7 @@ export async function buildServer(rootDir = process.cwd()) {
     }
 
     return reply;
-  }));
+  }
 
   const submitApproval: RouteHandlerMethod = async (request, reply) => {
     const params = request.params as { requestId: string };

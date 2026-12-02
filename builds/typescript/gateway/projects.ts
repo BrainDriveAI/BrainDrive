@@ -74,13 +74,18 @@ export class GatewayProjectService {
   private readonly memoryRoot: string;
   private readonly documentsRoot: string;
   private readonly manifestPath: string;
+  private readonly rememberConversationPage?: (conversationId: string, pageId: string) => void;
   private pendingChange: Promise<void> = Promise.resolve();
 
-  constructor(memoryRoot: string, options: { rootDir?: string } = {}) {
+  constructor(memoryRoot: string, options: {
+    rootDir?: string;
+    rememberConversationPage?: (conversationId: string, pageId: string) => void;
+  } = {}) {
     this.rootDir = path.resolve(options.rootDir ?? process.cwd());
     this.memoryRoot = path.resolve(memoryRoot);
     this.documentsRoot = resolveMemoryPath(this.memoryRoot, "documents");
     this.manifestPath = resolveMemoryPath(this.memoryRoot, PROJECTS_MANIFEST_RELATIVE_PATH);
+    this.rememberConversationPage = options.rememberConversationPage;
   }
 
   async listProjects(): Promise<ProjectListEnvelope> {
@@ -165,6 +170,7 @@ export class GatewayProjectService {
         return false;
       }
 
+      this.rememberCurrentConversation(projects, projects[index]!);
       const nextProjects = projects.filter((project) => project.id !== projectId);
       await this.writeProjects(nextProjects);
       return true;
@@ -306,6 +312,9 @@ export class GatewayProjectService {
         return;
       }
 
+      const currentPage = projects[index]!;
+      if (currentPage.conversation_id === conversationId) return;
+      this.rememberCurrentConversation(projects, currentPage);
       projects[index] = {
         ...projects[index],
         conversation_id: conversationId,
@@ -323,6 +332,7 @@ export class GatewayProjectService {
         return false;
       }
 
+      this.rememberCurrentConversation(projects, projects[index]!);
       projects[index] = {
         ...projects[index],
         conversation_id: null,
@@ -330,6 +340,14 @@ export class GatewayProjectService {
       await this.writeProjects(projects);
       return true;
     });
+  }
+
+  private rememberCurrentConversation(projects: GatewayProject[], page: GatewayProject): void {
+    const conversationId = page.conversation_id;
+    if (conversationId && !projects.some((other) =>
+      isActivePage(other) && other.id !== page.id && other.conversation_id === conversationId)) {
+      this.rememberConversationPage?.(conversationId, page.id);
+    }
   }
 
   async getProjectSkills(projectId: string): Promise<string[] | null> {

@@ -8,13 +8,31 @@ type StoredToolCall = {
 };
 
 export class GatewayConversationService {
+  private readonly pendingTurns = new Map<string, Promise<void>>();
+
   constructor(private readonly store: ConversationRepository) {}
 
-  hasConversation(conversationId: string): boolean {
-    return this.store.getConversation(conversationId) !== null;
+  getPage(conversationId: string): string | null | undefined {
+    return this.store.getConversationPage(conversationId);
   }
 
-  persistUserMessage(conversationId: string | undefined, request: ClientMessageRequest): { conversationId: string; message: ConversationMessage } {
+  rememberPage(conversationId: string, pageId: string): void {
+    this.store.rememberConversationPage(conversationId, pageId);
+  }
+
+  async runTurn<T>(conversationId: string, action: () => Promise<T>): Promise<T> {
+    const previous = this.pendingTurns.get(conversationId) ?? Promise.resolve();
+    const run = previous.then(action);
+    const tail = run.then(() => undefined, () => undefined);
+    this.pendingTurns.set(conversationId, tail);
+    try {
+      return await run;
+    } finally {
+      if (this.pendingTurns.get(conversationId) === tail) this.pendingTurns.delete(conversationId);
+    }
+  }
+
+  persistUserMessage(conversationId: string, request: ClientMessageRequest, pageId: string, isNew: boolean): ConversationMessage {
     const message: ConversationMessage = {
       id: crypto.randomUUID(),
       role: "user",
@@ -22,28 +40,23 @@ export class GatewayConversationService {
       timestamp: new Date().toISOString(),
     };
 
-    if (!conversationId) {
-      const createdId = crypto.randomUUID();
-      this.store.createConversation(createdId, message);
+    if (isNew) {
+      this.store.createConversation(conversationId, message, pageId);
       auditLog("memory.write", {
         action: "conversation.create",
-        conversation_id: createdId,
+        conversation_id: conversationId,
         message_id: message.id,
       });
-      return { conversationId: createdId, message };
+      return message;
     }
 
-    if (!this.hasConversation(conversationId)) {
-      throw new Error("Conversation not found");
-    }
-
-    this.store.appendMessage(conversationId, message);
+    this.store.appendMessage(conversationId, message, pageId);
     auditLog("memory.write", {
       action: "conversation.append.user",
       conversation_id: conversationId,
       message_id: message.id,
     });
-    return { conversationId, message };
+    return message;
   }
 
   appendAssistantMessage(conversationId: string, messageId: string, content: string): void {

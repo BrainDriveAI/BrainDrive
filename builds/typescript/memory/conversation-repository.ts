@@ -8,8 +8,10 @@ export type ConversationListResult = {
 };
 
 export interface ConversationRepository {
-  createConversation(id: string, initialMessage: ConversationMessage): string;
-  appendMessage(conversationId: string, message: ConversationMessage): void;
+  createConversation(id: string, initialMessage: ConversationMessage, pageId?: string): string;
+  appendMessage(conversationId: string, message: ConversationMessage, pageId?: string): void;
+  getConversationPage(conversationId: string): string | null | undefined;
+  rememberConversationPage(conversationId: string, pageId: string): void;
   listConversations(limit?: number, offset?: number): ConversationListResult;
   getConversation(conversationId: string): ConversationDetail | null;
   getConversationSkills(conversationId: string): string[] | null;
