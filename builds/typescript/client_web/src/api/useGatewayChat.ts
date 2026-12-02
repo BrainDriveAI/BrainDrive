@@ -71,6 +71,7 @@ type UseGatewayChatOptions = {
   projectId?: string | null;
   initialMessages?: Message[];
   draftKey?: string | null;
+  onExpertDraftSaved?: (pageId: string) => void;
 };
 
 type AppendOptions = {
@@ -97,6 +98,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
   const externalProjectId = options.projectId ?? null;
   const externalMessages = options.initialMessages ?? EMPTY_MESSAGES;
   const draftKey = options.draftKey ?? null;
+  const onExpertDraftSaved = options.onExpertDraftSaved;
 
   // Use a project-scoped key for draft chats so separate projects do not share the same draft.
   const cacheKey = externalConversationId ?? (draftKey ? `__draft__:${draftKey}` : "__draft__");
@@ -353,6 +355,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     requestTokenRef.current += 1;
     const requestToken = requestTokenRef.current;
     const activeCacheKey = cacheKeyRef.current;
+    const requestProjectId = projectIdRef.current;
 
     abortControllerRef.current?.abort();
 
@@ -446,6 +449,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       const pendingToolCalls = new Map<string, string>();
       let assistantResponseStarted = false;
       let confirmedSavedWork = false;
+      let confirmedExpertSave = false;
 
       function appendFailureRecoveryMessage() {
         const recoveryMessage: Message = {
@@ -609,17 +613,25 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                 message: `Requested ${humanizeToolName(event.name)}`,
               });
               break;
-            case "tool-result":
-              if (event.status === "ok" && ["memory_write", "memory_edit"].includes(pendingToolCalls.get(event.id) ?? "")) {
+            case "tool-result": {
+              const toolName = pendingToolCalls.get(event.id);
+              const { output } = event;
+              const savedExpert = event.status === "ok" && toolName === "expert_save_draft"
+                && requestProjectId !== null && typeof output === "object" && output !== null
+                && "saved" in output && output.saved === true
+                && "page_id" in output && output.page_id === requestProjectId;
+              if (savedExpert) confirmedExpertSave = true;
+              if (savedExpert || (event.status === "ok" && (toolName === "memory_write" || toolName === "memory_edit"))) {
                 confirmedSavedWork = true;
                 confirmedOwnerWorkRef.current = true;
               }
               recordActivity({
                 type: "tool-result",
-                message: `${humanizeToolName(pendingToolCalls.get(event.id) ?? event.id)}: ${event.status}`,
+                message: `${humanizeToolName(toolName ?? event.id)}: ${event.status}`,
                 status: event.status,
               });
               break;
+            }
             case "approval-request":
               addPendingApproval({
                 requestId: event.request_id,
@@ -701,6 +713,9 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           }
 
           setIsLoading(false);
+        }
+        if (confirmedExpertSave && requestProjectId) {
+          onExpertDraftSaved?.(requestProjectId);
         }
       }
     })();

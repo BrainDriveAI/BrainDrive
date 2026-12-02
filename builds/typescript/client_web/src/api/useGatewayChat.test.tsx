@@ -440,6 +440,24 @@ describe("useGatewayChat", () => {
     expect(submitApprovalDecisionMock).toHaveBeenCalledWith("expert-preview", "denied");
   });
 
+  it.each([
+    ["ok", "expert-page", true],
+    ["denied", "expert-page", false],
+    ["ok", "different-page", false],
+  ] as const)("uses the confirmed Expert save result (%s, %s)", async (status, resultPage, confirmed) => {
+    sendMessageMock.mockImplementation(() => streamEvents([
+      { type: "tool-call", id: "draft-save", name: "expert_save_draft", input: {} },
+      { type: "tool-result", id: "draft-save", status, output: { saved: true, page_id: resultPage } },
+      { type: "done", conversation_id: "expert-chat", finish_reason: "stop" },
+    ]));
+    const onExpertDraftSaved = vi.fn();
+    const { result } = renderHook(() => useGatewayChat({ projectId: "expert-page", onExpertDraftSaved }));
+    act(() => result.current.append("Draft my Expert."));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(onExpertDraftSaved).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+    if (confirmed) expect(onExpertDraftSaved).toHaveBeenCalledWith("expert-page");
+  });
+
   it("handles /skills slash command without invoking message streaming", async () => {
     listSkillsMock.mockResolvedValue([
       {

@@ -8,6 +8,7 @@ const refreshProjectsMock = vi.fn();
 const refreshSelectedProjectFilesMock = vi.fn<() => Promise<ProjectFile[]>>();
 const selectProjectMock = vi.fn();
 const getOnboardingStatusMock = vi.hoisted(() => vi.fn());
+const getExpertSettingsMock = vi.hoisted(() => vi.fn());
 const expertPageId = "dc32a787-d6ba-443e-ba37-51e3627c8edd";
 
 const projects: Project[] = [
@@ -35,6 +36,10 @@ const initialProjectFiles: ProjectFile[] = [
 
 vi.mock("@/api/gateway-adapter", () => ({
   getOnboardingStatus: getOnboardingStatusMock,
+}));
+
+vi.mock("@/api/expert-adapter", () => ({
+  getExpertSettings: getExpertSettingsMock,
 }));
 
 vi.mock("@/components/settings/SettingsModal", () => ({
@@ -74,12 +79,19 @@ vi.mock("@/components/chat/ChatPanel", () => ({
   default: (props: {
     onConversationComplete?: (conversationId: string) => void;
     messageMetadata?: Record<string, unknown>;
+    onExpertDraftSaved?: (pageId: string) => void;
+    hostContent?: React.ReactNode;
+    contentOverride?: React.ReactNode;
   }) => (
     <div>
       <div data-testid="message-metadata">{JSON.stringify(props.messageMetadata)}</div>
       <button type="button" onClick={() => props.onConversationComplete?.("conv-finance")}>
         Complete conversation
       </button>
+      <button type="button" onClick={() => props.onExpertDraftSaved?.(expertPageId)}>
+        Confirm Expert save result
+      </button>
+      {props.contentOverride ?? props.hostContent}
     </div>
   ),
 }));
@@ -153,6 +165,25 @@ describe("AppShell project file refresh", () => {
         },
       })
     );
+  });
+
+  it("shows the fixed Expert save confirmation and opens the saved instructions", async () => {
+    const user = userEvent.setup();
+    const instructionsPath = "skills/finance/SKILL.md";
+    getExpertSettingsMock.mockResolvedValueOnce({
+      record: { acquisition_source: "owner_created" },
+      manifest: { name: "finance" },
+      instructions_path: instructionsPath,
+      files: [{ path: instructionsPath, content: "Start every reply with Budget check." }],
+      skills: [],
+    });
+    render(<AppShell />);
+    expect(screen.queryByRole("heading", { name: "Your Expert is saved." })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Confirm Expert save result" }));
+    expect(screen.getByRole("heading", { name: "Your Expert is saved." })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Open instructions" }));
+    expect(await screen.findByRole("textbox", { name: "Edit Instructions" }))
+      .toHaveValue("Start every reply with Budget check.");
   });
 
   it("ignores stale legacy memory update notice state", () => {

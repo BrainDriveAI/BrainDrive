@@ -39,6 +39,7 @@ type ChatPanelProps = {
   draftKey?: string | null;
   isEmpty?: boolean;
   onConversationComplete?: (conversationId: string) => void;
+  onExpertDraftSaved?: (pageId: string) => void;
   messageMetadata?: Record<string, unknown>;
   contentOverride?: ReactNode;
   showCurrentPlace?: boolean;
@@ -68,6 +69,7 @@ export default function ChatPanel({
   draftKey = null,
   isEmpty = false,
   onConversationComplete,
+  onExpertDraftSaved,
   messageMetadata,
   contentOverride,
   showCurrentPlace = true,
@@ -105,6 +107,7 @@ export default function ChatPanel({
     conversationId: activeConversationId,
     projectId: activeProjectId ?? null,
     draftKey,
+    onExpertDraftSaved,
     initialMessages: historyMessages
   });
 

@@ -30,7 +30,7 @@ function errorText(error: unknown): string {
 
 export function ExpertPage({
   page, view, files, loadingFiles, filesError, openFile, onSaved, onDeleted, onCreate, onBack, onDirtyChange, onFilesChanged, onShare,
-  startInstall, onInstall, onCancelInstall,
+  startInstall, onInstall, onCancelInstall, openInstructions,
 }: {
   page: Project;
   view: ExpertPageView;
@@ -38,7 +38,7 @@ export function ExpertPage({
   loadingFiles: boolean;
   filesError: boolean;
   openFile: (file: ProjectFile) => void;
-  onSaved: () => void;
+  onSaved: (action: "created" | "installed") => void;
   onDeleted: () => void;
   onCreate: () => void;
   onBack: () => void;
@@ -48,6 +48,7 @@ export function ExpertPage({
   startInstall: boolean;
   onInstall: () => void;
   onCancelInstall: () => void;
+  openInstructions: boolean;
 }) {
   const blank = page.expertInstanceId === null;
   const title = view === "files" ? "Your Files" : view === "settings" ? "Page Settings" : "New page";
@@ -83,7 +84,8 @@ export function ExpertPage({
             <BlankExpertPage pageId={page.id} onSaved={onSaved} onCreate={onCreate} startInstall={startInstall}
               onCancelInstall={onCancelInstall} onDirtyChange={onDirtyChange} />
           ) : (
-            <ExpertPageSettings page={page} onDeleted={onDeleted} onDirtyChange={onDirtyChange} onShare={onShare} />
+            <ExpertPageSettings page={page} onDeleted={onDeleted} onDirtyChange={onDirtyChange}
+              onShare={onShare} openInstructions={openInstructions} />
           )}
         </div>
       </div>
@@ -245,7 +247,7 @@ function NewWorkFile({ pageId, onClose, onSaved, onDirtyChange }: {
 function BlankExpertPage({
   pageId, onSaved, onCreate, startInstall, onCancelInstall, onDirtyChange,
 }: {
-  pageId: string; onSaved: () => void; onCreate: () => void; startInstall: boolean; onCancelInstall: () => void;
+  pageId: string; onSaved: (action: "created" | "installed") => void; onCreate: () => void; startInstall: boolean; onCancelInstall: () => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const [mode, setMode] = useState<"choose" | "create" | "install">(startInstall ? "install" : "choose");
@@ -275,7 +277,7 @@ function BlankExpertPage({
     void perform(async () => {
       await createExpert(pageId, draft);
       onDirtyChange(false);
-      onSaved();
+      onSaved("created");
     });
   }
 
@@ -338,7 +340,7 @@ function BlankExpertPage({
           <ReviewFiles files={result.files} />
           <button className={primary} disabled={busy} onClick={() => void perform(async () => {
             await installExpert(pageId, review.archive, source.current, result.review_token);
-            onSaved();
+            onSaved("installed");
           })}>Install</button>
         </>
       ) : (
@@ -455,8 +457,9 @@ export function ExpertReviewCard({ label, children, tone = "review" }: { label: 
   </section>;
 }
 
-function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare }: {
+function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstructions }: {
   page: Project; onDeleted: () => void; onDirtyChange: (dirty: boolean) => void; onShare: (review: ExpertExportReview) => void;
+  openInstructions: boolean;
 }) {
   const [expert, setExpert] = useState<ExpertSettings | null>(null);
   const [activeFile, setActiveFile] = useState<ExpertFile | null>(null);
@@ -473,6 +476,13 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare }: {
     void getExpertSettings(page.id).then((result) => {
       if (current) {
         setExpert(result);
+        if (openInstructions) {
+          const instructions = result.files.find((file) => file.path === result.instructions_path);
+          if (instructions) {
+            setActiveFile(instructions);
+            setDraftContent(instructions.content);
+          }
+        }
       }
     }).catch((failure) => {
       if (current) {
@@ -483,7 +493,7 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare }: {
       current = false;
       displayedPage.current = null;
     };
-  }, [page.id]);
+  }, [page.id, openInstructions]);
 
   async function perform(action: () => Promise<void>) {
     setError(null);

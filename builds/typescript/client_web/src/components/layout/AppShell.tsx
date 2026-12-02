@@ -27,7 +27,7 @@ type AppShellProps = {
 type PendingDocumentNavigation =
   | { kind: "back" }
   | { kind: "file"; file: ProjectFile }
-  | { kind: "expert-view"; view: ExpertPageView }
+  | { kind: "expert-view"; view: ExpertPageView; openInstructions: boolean }
   | { kind: "new-page" }
   | { kind: "select-page"; pageId: string }
   | null;
@@ -44,6 +44,8 @@ export default function AppShell({
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [expertView, setExpertView] = useState<ExpertPageView>("chat");
+  const [openExpertInstructions, setOpenExpertInstructions] = useState(false);
+  const [savedExpertPages, setSavedExpertPages] = useState<ReadonlySet<string>>(() => new Set());
   const [showExpertInterview, setShowExpertInterview] = useState(false);
   const [startExpertInstall, setStartExpertInstall] = useState(false);
   const [shareReview, setShareReview] = useState<ExpertExportReview | null>(null);
@@ -133,6 +135,7 @@ export default function AppShell({
     setHasUnsavedDocumentChanges(false);
     setPendingDocumentNavigation(null);
     setExpertView("chat");
+    setOpenExpertInstructions(false);
     setShowExpertInterview(false);
     setStartExpertInstall(false);
     setShareReview(null);
@@ -235,16 +238,17 @@ export default function AppShell({
     setHasUnsavedDocumentChanges(false);
   }
 
-  function navigateExpertView(view: ExpertPageView) {
+  function navigateExpertView(view: ExpertPageView, openInstructions = false) {
     if (view === expertView && !activeFile) {
       return;
     }
     if (hasUnsavedDocumentChanges) {
-      setPendingDocumentNavigation({ kind: "expert-view", view });
+      setPendingDocumentNavigation({ kind: "expert-view", view, openInstructions });
       return;
     }
 
     setExpertView(view);
+    setOpenExpertInstructions(openInstructions);
     handleReturnToChat();
   }
 
@@ -268,6 +272,7 @@ export default function AppShell({
     setActiveDocumentState("viewing");
     if (pending?.kind === "expert-view") {
       setExpertView(pending.view);
+      setOpenExpertInstructions(pending.openInstructions);
     }
     if (pending?.kind === "new-page") {
       void handleNewPage();
@@ -296,8 +301,17 @@ export default function AppShell({
     }
   }
 
-  function handleExpertSaved() {
+  function confirmExpertSave(pageId: string) {
     refreshProjects();
+    setSavedExpertPages((pages) => new Set([...pages, pageId]));
+  }
+
+  function handleExpertSaved(action: "created" | "installed") {
+    if (action === "created" && selectedProjectId) {
+      confirmExpertSave(selectedProjectId);
+    } else {
+      refreshProjects();
+    }
     void refreshSelectedProjectFiles().catch(() => {});
     setStartExpertInstall(false);
     setExpertView("chat");
@@ -356,6 +370,7 @@ export default function AppShell({
       onBack={() => navigateExpertView("chat")}
       onDirtyChange={setHasUnsavedDocumentChanges}
       onSaved={handleExpertSaved}
+      openInstructions={openExpertInstructions}
       onFilesChanged={refreshSelectedProjectFiles}
       startInstall={startExpertInstall}
       onInstall={() => {
@@ -506,12 +521,22 @@ export default function AppShell({
               draftKey={chatDraftKey}
               isEmpty={activeConversationId === null}
               onConversationComplete={handleConversationComplete}
+              onExpertDraftSaved={confirmExpertSave}
               messageMetadata={messageMetadata}
               contentOverride={documentContent ?? expertContent}
               showCurrentPlace={!isExpertPage}
               showComposer={!isExpertPage || !hasUnsavedDocumentChanges}
               hostContent={shareReview && selectedProject ? (
                 <ShareExpertCard page={selectedProject} review={shareReview} onCancel={() => setShareReview(null)} />
+              ) : selectedProject?.expertInstanceId && savedExpertPages.has(selectedProject.id) ? (
+                <ExpertReviewCard label="From BrainDrive" tone="plain">
+                  <h2 className="font-heading text-base text-bd-text-heading">Your Expert is saved.</h2>
+                  <p>Its instructions are in Settings, where you can read and change them. Give it a real task to try it out.</p>
+                  <button type="button" onClick={() => navigateExpertView("settings", true)}
+                    className="min-h-11 rounded-md border border-bd-border px-3 py-2 text-sm text-bd-text-primary">
+                    Open instructions
+                  </button>
+                </ExpertReviewCard>
               ) : undefined}
               emptyContent={selectedProject?.expertInstanceId === null && showExpertInterview ? (
                 <div className="mx-auto max-w-[844px] px-4 py-6 sm:px-8 sm:py-8">
