@@ -11,8 +11,8 @@ export type ExpertInstallReview = {
   files: ExpertFile[];
   sha256: string;
   page_name: string;
-  review_token: string;
-};
+  source: InstallSource;
+} & ({ install_blocked: true; review_token: null } | { install_blocked: false; review_token: string });
 export type ExpertSettings = {
   manifest: { name: string; description?: string; author?: { name?: string }; license?: string };
   instructions_path: string;

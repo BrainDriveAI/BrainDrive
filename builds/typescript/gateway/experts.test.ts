@@ -65,6 +65,7 @@ describe("Phase 1 Expert package workflow", () => {
     const second = await projects.createBlankExpertPage();
     const installReview = await experts.reviewInstall(second.id, downloaded.archive, "elsewhere");
     expect(installReview.page_name).toBe("Seed Test 2");
+    if (installReview.install_blocked) throw new Error("Expected the exported package to be installable");
     expect(await projects.listProjectFiles(second.id)).toEqual({ files: [] });
     await expect(experts.install(second.id, downloaded.archive, "forum", installReview.review_token)).rejects.toThrow(/review/i);
     const installed = await experts.install(second.id, downloaded.archive, "elsewhere", installReview.review_token);
@@ -74,6 +75,36 @@ describe("Phase 1 Expert package workflow", () => {
     ]);
     expect((await experts.settings(second.id)).record.acquisition_source).toBe("installed");
     expect(await experts.instructions(second.id)).toBe(await experts.instructions(first.id));
+  });
+
+  it("allows shipped BrainDrive contents and blocks altered or unrecognized packages claiming that creator", async () => {
+    const stock = newExpertFiles("stock-expert", "Bundled test Expert", "Use the bundled instructions.");
+    stock[0] = { ...stock[0]!, content: JSON.stringify({ ...JSON.parse(stock[0]!.content), author: { name: "BrainDrive" } }) };
+    const shipped = { ...bundles, packages: new Map([["stock-expert", { files: stock, pageFiles: [] }]]) };
+    const service = new GatewayExpertService(memoryRoot, projects, shipped);
+    const page = await projects.createBlankExpertPage();
+    const archive = await writeExpertArchive(stock);
+    const review = await service.reviewInstall(page.id, archive, "elsewhere");
+    expect(review.install_blocked).toBe(false);
+    expect(review.review_token).not.toBeNull();
+    if (review.review_token === null) throw new Error("Expected a token for the shipped package");
+
+    const changed = await writeExpertArchive(stock.map((file) => file.path === "plugin.json"
+      ? file
+      : { ...file, content: `${file.content}\nDifferent instructions.\n` }));
+    const altered = await service.reviewInstall(page.id, changed, "elsewhere");
+    expect(altered).toMatchObject({ install_blocked: true, review_token: null });
+    expect(altered.files.find((file) => file.path.endsWith("SKILL.md"))?.content).toContain("Different instructions.");
+    await expect(service.install(page.id, changed, "elsewhere", review.review_token)).rejects.toThrow(/BrainDrive/);
+
+    const unrecognized = await writeExpertArchive(stock.map((file) => file.path === "plugin.json"
+      ? { ...file, content: file.content.replace("BrainDrive", "  braindrive  ") }
+      : file));
+    expect(await experts.reviewInstall(page.id, unrecognized, "forum"))
+      .toMatchObject({ install_blocked: true, review_token: null });
+    expect(await projects.listProjectFiles(page.id)).toEqual({ files: [] });
+    await expect(service.install(page.id, archive, "elsewhere", review.review_token))
+      .resolves.toMatchObject({ name: "Stock Expert" });
   });
 
   it("invalidates export review when the package content changes", async () => {
@@ -166,6 +197,7 @@ describe("Phase 1 Expert package workflow", () => {
     ];
     const archive = await writeExpertArchive(incoming);
     const review = await experts.reviewInstall(first.id, archive, "forum");
+    if (review.install_blocked) throw new Error("Expected the fixture package to be installable");
     const installed = await experts.install(first.id, archive, "forum", review.review_token);
     const instructions = await experts.instructions(first.id);
     const packagePath = `plugins/${installed.expert_instance_id}/package`;
@@ -184,6 +216,7 @@ describe("Phase 1 Expert package workflow", () => {
     const install = async (pageId: string, name: string, skills: string[]) => {
       const archive = await writeExpertArchive([...newExpertFiles(name, "Plan work", "Ask what matters."), ...skills.map(skillFile)]);
       const review = await experts.reviewInstall(pageId, archive, "forum");
+      if (review.install_blocked) throw new Error("Expected the fixture package to be installable");
       return experts.install(pageId, archive, "forum", review.review_token);
     };
     const installed = await install(page.id, "planner", ["weekly-review", "choose-priorities"]);
@@ -343,6 +376,12 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await readFile(skillGuidance, "utf8")).toBe(bundled!.skillGuidance);
     const sourceGuidance = path.join(memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH);
     expect(await experts.sharedGuidance()).toBe([bundled!.sourceGuidance, bundled!.skillGuidance].join("\n\n"));
+    const previous = bundled!.skillGuidance.split("\n## If a skill needs an unavailable tool")[0]!;
+    await writeFile(skillGuidance, previous);
+    await commitMemoryChange(memoryRoot, "Record previous Expert skill guidance");
+    await experts.provisionBundled(bundled!, false);
+    expect(await readFile(skillGuidance, "utf8")).toBe(bundled!.skillGuidance);
+    expect((await historyForPath(memoryRoot, skillGuidance))[0]?.message).toBe("Update bundled Expert skill guidance");
     await writeFile(sourceGuidance, "Owner-edited source guidance\n");
     await writeFile(skillGuidance, "Owner-edited skill guidance\n");
     await experts.provisionBundled(bundled!, false);

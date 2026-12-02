@@ -18,6 +18,7 @@ import { resolveMemoryPath } from "../memory/paths.js";
 import type { GatewayProject, GatewayProjectService } from "./projects.js";
 
 const transactionFolder = "preferences/expert-transactions";
+const previousSkillGuidanceDigest = "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31";
 const transactionSchema = z.object({ page_id: z.uuid(), instance_id: z.uuid() }).strict();
 const installRecordSchema = z.object({
   instance_id: z.uuid(),
@@ -71,7 +72,7 @@ export async function loadBundledExperts(rootDir: string): Promise<BundledExpert
   return { starter, skillGuidance, sourceGuidance, packages };
 }
 
-async function seedStarterFile(memoryRoot: string, relativePath: string, content: string): Promise<void> {
+async function seedStarterFile(memoryRoot: string, relativePath: string, content: string, priorDigest?: string): Promise<void> {
   const target = resolveMemoryPath(memoryRoot, relativePath);
   const directory = path.dirname(target);
   await mkdir(directory, { recursive: true });
@@ -79,7 +80,16 @@ async function seedStarterFile(memoryRoot: string, relativePath: string, content
     throw new Error("The Starter folder must be inside Your Memory.");
   }
   try {
-    if (!(await lstat(target)).isFile()) throw new Error("The Starter instructions must be a file.");
+    const existing = await lstat(target);
+    if (!existing.isFile()) throw new Error("The Starter instructions must be a file.");
+    if (priorDigest && existing.nlink === 1 && existing.size <= 64 * 1024) {
+      const previous = await readFile(target, "utf8");
+      const digest = createHash("sha256").update(previous.replace(/\r\n/gu, "\n")).digest("hex");
+      if (digest === priorDigest) {
+        await writeMemoryFileAtomically(target, content);
+        await commitMemoryChange(memoryRoot, "Update bundled Expert skill guidance", relativePath).catch(() => {});
+      }
+    }
     return;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -115,6 +125,7 @@ export class GatewayExpertService {
   constructor(
     private readonly memoryRoot: string,
     private readonly projects: GatewayProjectService,
+    private readonly bundledExperts: BundledExperts | null = null,
   ) {}
 
   invalidateReviews(): void {
@@ -145,7 +156,7 @@ export class GatewayExpertService {
 
   async provisionBundled(bundled: BundledExperts, fresh: boolean): Promise<void> {
     await this.change(async () => {
-      await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance);
+      await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance, previousSkillGuidanceDigest);
       await seedStarterFile(this.memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH, bundled.sourceGuidance);
       await provisionDefaultExperts(this.memoryRoot, {
         fresh,
@@ -173,17 +184,24 @@ export class GatewayExpertService {
     await this.requireBlankPage(pageId);
     const expert = await readExpertArchive(archive);
     const name = await this.availableName(packageTitle(expert.manifest.name));
-    return {
-      ...expert,
-      page_name: name,
-      source,
-      review_token: this.token(["install", pageId, source, name, expert.sha256]),
-    };
+    const review = { ...expert, page_name: name, source };
+    if (expert.manifest.author?.name?.normalize("NFKC").trim().toLowerCase() === "braindrive") {
+      const shipped = this.bundledExperts?.packages.get(expert.manifest.name)?.files;
+      if (shipped?.length !== expert.files.length || !expert.files.every((file, index) =>
+        file.path === shipped[index]?.path && file.content === shipped[index]?.content
+      )) {
+        return { ...review, install_blocked: true, review_token: null } as const;
+      }
+    }
+    return { ...review, install_blocked: false, review_token: this.token(["install", pageId, source, name, expert.sha256]) } as const;
   }
 
   async install(pageId: string, archive: Buffer, source: InstallSource, token: string) {
     return this.change(async () => {
       const review = await this.reviewInstall(pageId, archive, source);
+      if (review.install_blocked) {
+        throw new ExpertPackageError("This file claims BrainDrive as its creator but does not match a bundled Expert.");
+      }
       this.verifyToken(token, review.review_token);
       return this.finish(pageId, review.page_name, review.files, "installed");
     });

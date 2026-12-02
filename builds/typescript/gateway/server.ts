@@ -503,7 +503,7 @@ export async function buildServer(rootDir = process.cwd()) {
     rootDir,
     rememberConversationPage: (conversationId, pageId) => conversations.rememberPage(conversationId, pageId),
   });
-  const experts = new GatewayExpertService(runtimeConfig.memory_root, projects);
+  const experts = new GatewayExpertService(runtimeConfig.memory_root, projects, bundledExperts);
   await experts.recoverInterruptedInstalls();
   if (bundledExperts) {
     await experts.provisionBundled(bundledExperts, false);

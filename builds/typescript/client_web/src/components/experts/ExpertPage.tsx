@@ -259,6 +259,7 @@ function BlankExpertPage({
   const [review, setReview] = useState<{ archive: string; result: ExpertInstallReview } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fingerprintCopied, setFingerprintCopied] = useState(false);
 
   async function perform(action: () => Promise<void>) {
     setError(null);
@@ -284,6 +285,15 @@ function BlankExpertPage({
   function updateDraft(next: ExpertDraft) {
     setDraft(next);
     onDirtyChange(Boolean(next.name || next.description || next.instructions));
+  }
+
+  async function copyFingerprint(fingerprint: string) {
+    try {
+      await navigator.clipboard.writeText(fingerprint);
+      setFingerprintCopied(true);
+    } catch {
+      setError("BrainDrive couldn’t copy the fingerprint. Select it and copy it manually.");
+    }
   }
 
   const result = review?.result;
@@ -331,17 +341,32 @@ function BlankExpertPage({
           <FactList rows={[
             ["Creator", result.manifest.author?.name ? `The file says it’s by ${result.manifest.author.name}. BrainDrive can’t check this.` : "The file doesn't say who made it."],
             ["License", result.manifest.license ?? "None supplied"],
-            ["Fingerprint", result.sha256],
             ["Skills", result.skills.map((skill) => humanize(skill.name)).join(", ")],
-            ["Source", source.current === "forum" ? "You said you got this from the BrainDrive forum. BrainDrive can’t check that." : "Somewhere else. Not reviewed by BrainDrive."],
+            ["Source", result.source === "forum" ? "You said you got this from the BrainDrive forum. BrainDrive can’t check that." : "Somewhere else. Not reviewed by BrainDrive."],
           ]} />
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>Fingerprint</span>
+            <code className="min-w-0 break-all">{result.sha256}</code>
+            <button type="button" className={button} aria-label="Copy fingerprint"
+              onClick={() => void copyFingerprint(result.sha256)}>{fingerprintCopied ? "Copied" : "Copy"}</button>
+          </div>
           <p>{memoryNotice}</p>
-          <p>Installing sets up this page as {result.page_name}. Review the package before continuing.</p>
-          <ReviewFiles files={result.files} />
-          <button className={primary} disabled={busy} onClick={() => void perform(async () => {
-            await installExpert(pageId, review.archive, source.current, result.review_token);
-            onSaved("installed");
-          })}>Install</button>
+          {result.install_blocked ? (
+            <ErrorNotice error="Warning: this file says it’s by BrainDrive, but it isn’t one of the Experts BrainDrive made. Someone may be using BrainDrive’s name. Don’t install it." />
+          ) : (
+            <p>Installing sets up this page as {result.page_name}. Review the package before continuing.</p>
+          )}
+          <details className="space-y-2">
+            <summary className="cursor-pointer">See every file</summary>
+            <ReviewFiles files={result.files} />
+          </details>
+          <button className={primary} disabled={busy || result.install_blocked} onClick={() => {
+            if (result.install_blocked) return;
+            void perform(async () => {
+              await installExpert(pageId, review.archive, result.source, result.review_token);
+              onSaved("installed");
+            });
+          }}>Install</button>
         </>
       ) : (
         <>
@@ -393,6 +418,7 @@ function BlankExpertPage({
         <button className={button} disabled={busy} onClick={() => {
           setMode("choose");
           setReview(null);
+          setFingerprintCopied(false);
           setUnderstood(false);
           setElsewhere(false);
           setError(null);
