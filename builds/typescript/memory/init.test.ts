@@ -33,7 +33,7 @@ async function readLatestRootAgentMigrationReport(memoryRoot: string): Promise<s
 }
 
 describe("memory init project scaffolding", () => {
-  it("scaffolds Draft 3 layouts, routes grounded profile facts, and explains Agent behavior to owners", async () => {
+  it("starts with only Your Agent and keeps archived page templates usable as explicit source material", async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), "memory-init-index-test-"));
     const rootDir = path.resolve(".");
     const memoryRoot = path.join(tempRoot, "memory");
@@ -56,14 +56,8 @@ describe("memory init project scaffolding", () => {
         id: "your-agent",
         name: "Your Agent",
       });
-      expect(projectsManifest.map((project) => project.id)).toEqual([
-        "your-agent",
-        "finance",
-        "fitness",
-        "career",
-        "relationships",
-        "new-project",
-      ]);
+      expect(projectsManifest.map((project) => project.id)).toEqual(["your-agent"]);
+      expect((await readdir(path.join(memoryRoot, "documents"))).sort()).toEqual(["projects.json", "your-agent"]);
       await expect(readFile(path.join(memoryRoot, "documents", "your-agent", "AGENT.md"), "utf8"))
         .resolves.toContain("# Your Agent - Agent Context");
       const yourAgent = await readFile(path.join(memoryRoot, "documents", "your-agent", "AGENT.md"), "utf8");
@@ -79,6 +73,9 @@ describe("memory init project scaffolding", () => {
         .rejects.toThrow();
       await expect(readFile(path.join(memoryRoot, "documents", "braindrive-plus-one", "AGENT.md"), "utf8"))
         .rejects.toThrow();
+      for (const id of ["career", "finance", "fitness", "new-project", "relationships"]) {
+        await scaffoldProjectFiles(rootDir, memoryRoot, id, id, { templateId: id });
+      }
       await expect(readFile(path.join(memoryRoot, "documents", "finance", "index.md"), "utf8"))
         .rejects.toThrow();
       await expect(readFile(path.join(memoryRoot, "documents", "career", "index.md"), "utf8"))
@@ -187,6 +184,21 @@ describe("memory init project scaffolding", () => {
         .rejects.toThrow();
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves Expert page identities when repairing the Your Agent entry", async () => {
+    const memoryRoot = await mkdtemp(path.join(os.tmpdir(), "memory-init-expert-pages-"));
+    try {
+      const documents = path.join(memoryRoot, "documents");
+      await mkdir(documents);
+      const draft = { id: "c84999eb-b602-4d5b-ab86-997c7053fc63", name: "New page", icon: "folder", expert_instance_id: null };
+      const installed = { id: "7acecdd6-24a0-491f-8058-4a82eb853cae", name: "Fitness", icon: "folder", expert_instance_id: "9851cdfc-f1ba-430c-8d9b-6567592d93e6" };
+      await writeFile(path.join(documents, "projects.json"), JSON.stringify([draft, installed]));
+      await initializeMemoryLayout(path.resolve("."), memoryRoot, { seedStarterSkills: false });
+      expect(await readProjectsManifest(memoryRoot)).toMatchObject([{ id: "your-agent" }, draft, installed]);
+    } finally {
+      await rm(memoryRoot, { recursive: true, force: true });
     }
   });
 

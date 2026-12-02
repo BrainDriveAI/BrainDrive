@@ -22,7 +22,13 @@ Public routes are explicitly enumerated. In managed deployment, `PAA_MANAGED_PUB
 
 Protected routes now cross the PAA v1 Auth boundary after authentication. The gateway maps each request to a resource/action pair and denies when the Auth service denies or cannot answer. It creates a permission-free `paaAuthContext` for the Agent Loop containing the verified actor, authentication ID, timestamps, and correlation ID. The loop validates that context and requires its correlation ID to match the request metadata; credentials and permission lists are not handed to the model loop. Tool execution asks Auth again immediately before execution, and the durable audit record must be written before the tool starts. Auth outage, revocation, or audit-sink failure is fail-closed and returns a non-permitted tool result without invoking the tool.
 
-The engine can wait for approval and the gateway enforces approval authority, but the current web `ask-on-write` path immediately submits an approved decision when it receives `approval-request`. Do not describe the current web behavior as a human confirmation dialog.
+The engine waits for approval of an Expert draft before it is saved. The web client displays the draft in a host-rendered card and submits the owner's decision. Existing chat tools outside the Expert draft flow still use the web client's automatic response in `ask-on-write` mode.
+
+The Expert routes under `/experts/pages` open a blank page and manage its package. Install and export confirmations require a token bound to the reviewed contents and destination. Package review and download run without a model. Model turns on Expert pages use local BrainDrive Memory tools, with protected writes routed through explicit host actions.
+
+On an installed Expert page, `POST /experts/pages/:id/work-file` creates a text file under `added/` without overwriting existing work. `DELETE /experts/pages/:id/work-file` removes an eligible work file. `GET /experts/pages/:id/work-file-history` lists Git versions of the requested page file and reads the selected version when given a commit. `POST /experts/pages/:id/copy-reference` copies the reviewed contents of a work file into the Expert's references and leaves the page file in place.
+
+`GET /projects` returns Your Agent and Expert pages, including blank pages ready for installation or creation. Other saved documents remain in Memory. Use `POST /experts/pages` to open a new page.
 
 ## Safe validation
 

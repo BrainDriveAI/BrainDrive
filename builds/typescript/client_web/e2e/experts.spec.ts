@@ -1,0 +1,147 @@
+import { expect, test } from "@playwright/test";
+
+import { loginAsLocalUser, visibleComposer } from "./helpers";
+
+test("opens all five included Experts on first sign-in", async ({ page, isMobile }) => {
+  await loginAsLocalUser(page);
+  async function openNavigation() {
+    if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  }
+  async function visit(destination: "Your Files" | "Settings") {
+    await openNavigation();
+    await page.getByRole("navigation", { name: "Page navigation" }).getByRole("button", { name: destination, exact: true }).click();
+  }
+  for (const name of ["Finance", "Fitness", "Career", "Relationships", "Start a Business"]) {
+    await openNavigation();
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(page.getByLabel("Current place")).toHaveText(name);
+    await visit("Your Files");
+    const shortcuts = page.getByRole("region", { name: "Goals, Plan and Journal" });
+    for (const document of ["Your Goals", "Your Plan", "Your Journal"]) {
+      await expect(shortcuts.getByRole("button", { name: document, exact: true })).toBeVisible();
+    }
+    await visit("Settings");
+    await expect(page.getByRole("region", { name: "About this Expert" }).getByText("Included with BrainDrive", { exact: true })).toBeVisible();
+    await openNavigation();
+    await page.getByRole("button", { name: "Home", exact: true }).click();
+  }
+});
+
+test("creates, exports, and installs an Expert without an external model", async ({ page, isMobile }, testInfo) => {
+  const browser = testInfo.project.name.split("-").map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");
+  const expertName = `Planning Fixture ${browser} Run ${testInfo.retry + 1}`;
+  const installedName = `${expertName} 2`;
+  await loginAsLocalUser(page);
+  async function openNavigation() {
+    if (isMobile) {
+      await page.getByRole("button", { name: "Open navigation menu" }).click();
+    }
+  }
+  async function openPage(fromExpert = false) {
+    if (fromExpert) {
+      await openNavigation();
+      await page.getByRole("button", { name: "Home", exact: true }).click();
+    }
+    await openNavigation();
+    await page.getByRole("button", { name: "New page", exact: true }).click();
+  }
+  async function visit(destination: "Your Files" | "Settings") {
+    await openNavigation();
+    await page.getByRole("navigation", { name: "Page navigation" })
+      .getByRole("button", { name: destination, exact: true }).click();
+  }
+
+  await openPage();
+  await expect(page.getByRole("button", { name: "Create an Expert" })).toBeVisible();
+  await page.getByRole("button", { name: "Enter a draft" }).click();
+  await page.getByLabel("Expert name").fill(expertName);
+  await page.getByLabel("What it helps with").fill("Helps check an Expert package round trip.");
+  await page.getByLabel("Instructions", { exact: true }).fill("Help the owner make a short plan.");
+  await page.getByRole("button", { name: "Save Expert", exact: true }).click();
+  await expect(page.getByLabel("Current place")).toContainText(expertName);
+
+  await visit("Your Files");
+  await expect(page.getByRole("region", { name: "Goals, Plan and Journal" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Your work" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Your Goals/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Your Plan/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Your Journal/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "New file", exact: true }).click();
+  await page.getByLabel("File name", { exact: true }).fill("Workshop notes");
+  await page.getByLabel("Paste or type your text").fill("A reliable checkpoint.");
+  await page.getByRole("button", { name: "Save file", exact: true }).click();
+  await page.getByRole("button", { name: "Workshop Notes", exact: true }).click();
+  await expect(page.getByRole("article", { name: "Document content" })).toHaveText("A reliable checkpoint.");
+  await page.getByRole("button", { name: "Put inside the Expert", exact: true }).click();
+  await expect(page.getByRole("alertdialog", { name: "Put this file inside the Expert?" })).toContainText("A reliable checkpoint.");
+  await page.getByRole("button", { name: "Put inside", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "A copy is now inside this Expert" })).toBeVisible();
+  await page.getByRole("button", { name: "Delete file", exact: true }).click();
+  await page.getByRole("alertdialog", { name: "Delete this file?" }).getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("article", { name: "Document content" })).toHaveText("A reliable checkpoint.");
+
+  await visit("Settings");
+  await expect(page.getByRole("region", { name: "About this Expert" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Instructions", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Workshop notes", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Share this Expert" }).click();
+  await expect(page.getByRole("region", { name: "From BrainDrive: share this Expert" })).toBeVisible();
+  await expect(page.locator("main summary").filter({ hasText: /^plugin.json$/ })).toBeVisible();
+  const downloadEvent = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save as a plugin" }).click();
+  const download = await downloadEvent;
+  const artifact = await download.path();
+
+  await openPage(true);
+  await visit("Settings");
+  await expect(page.getByText("This page has no Expert yet.")).toBeVisible();
+  await page.getByRole("button", { name: "Install an Expert" }).click();
+  await page.getByRole("button", { name: "Install from somewhere else", exact: true }).click();
+  await page.getByLabel("I understand. Install at my own risk.").check();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Choose plugin file", exact: true }).click();
+  await (await chooser).setFiles(artifact);
+  await expect(page.getByRole("heading", { name: `Review ${installedName}` })).toBeVisible();
+  await page.getByRole("button", { name: "Install", exact: true }).click();
+  await expect(page.getByLabel("Current place")).toContainText(installedName);
+
+  await visit("Settings");
+  await expect(page.getByRole("region", { name: "About this Expert" })
+    .getByText("Installed from a plugin file", { exact: true })).toBeVisible();
+
+  await visit("Your Files");
+  await page.getByRole("button", { name: /Your Plan/ }).click();
+  await expect(page.getByRole("article", { name: "Document content" })).toHaveText("Your Plan");
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Document content" });
+  await editor.press("ControlOrMeta+End");
+  await editor.press("Enter");
+  await editor.pressSequentially("Temporary test plan.");
+  await expect(editor).toHaveValue(/Temporary test plan\./);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByLabel("Document content")).toContainText("Temporary test plan.");
+  await page.getByRole("button", { name: "Earlier versions", exact: true }).click();
+  await page.getByRole("region", { name: "Earlier versions", exact: true }).getByRole("button", { name: /^Saved / }).first().click();
+  await expect(page.getByRole("region", { name: "Earlier version", exact: true })).toBeVisible();
+  await expect(page.getByRole("article", { name: "Document content" })).toHaveText("Your Plan");
+  await page.getByRole("button", { name: "Make this the current version", exact: true }).click();
+  await expect(page.getByRole("article", { name: "Document content" })).toHaveText("Your Plan");
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await editor.press("ControlOrMeta+End");
+  await editor.press("Enter");
+  await editor.pressSequentially("Temporary test plan.");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByLabel("Document content")).toContainText("Temporary test plan.");
+
+  await page.getByRole("button", { name: "Back to Your Files" }).click();
+  await expect(page.getByRole("region", { name: "Goals, Plan and Journal" })).toBeVisible();
+  await page.getByRole("button", { name: "Back to Your Expert" }).click();
+  const composer = visibleComposer(page);
+  await composer.pressSequentially("Restore the previous version of Your Plan");
+  await composer.press("Enter");
+  await expect(page.getByText("Restored the previous saved version of plan.md.")).toBeVisible();
+  await visit("Your Files");
+  await page.getByRole("button", { name: /Your Plan/ }).click();
+  await expect(page.getByLabel("Document content")).toHaveText("Your Plan");
+});

@@ -425,6 +425,21 @@ describe("useGatewayChat", () => {
     expect(result.current.activity.some((item) => item.type === "approval-result")).toBe(true);
   });
 
+  it("waits for the owner's decision before saving an Expert draft", async () => {
+    sendMessageMock.mockImplementation(() => streamEvents([{
+      type: "approval-request",
+      request_id: "expert-preview",
+      tool_name: "expert_save_draft",
+      summary: "Read the exact draft before saving.",
+    }]));
+    const { result } = renderHook(() => useGatewayChat());
+    act(() => result.current.append("Write my Expert now."));
+    await waitFor(() => expect(result.current.pendingApprovals).toHaveLength(1));
+    expect(submitApprovalDecisionMock).not.toHaveBeenCalled();
+    await act(() => result.current.resolveApproval("expert-preview", "denied"));
+    expect(submitApprovalDecisionMock).toHaveBeenCalledWith("expert-preview", "denied");
+  });
+
   it("handles /skills slash command without invoking message streaming", async () => {
     listSkillsMock.mockResolvedValue([
       {

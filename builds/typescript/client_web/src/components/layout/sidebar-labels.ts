@@ -19,6 +19,8 @@ const PROJECT_SHORT_LABELS: Record<string, string> = {
   fitness: "Fitness",
   career: "Career",
   relationships: "Relationships",
+  "start-a-business": "Start a Business",
+  "start a business": "Start a Business",
   [ROOT_AGENT_PROJECT_ID]: ROOT_AGENT_SHORT_LABEL,
 };
 
@@ -112,6 +114,10 @@ export function projectRelativePath(filePath: string, projectId: string): string
   }
 
   return normalized;
+}
+
+export function formatFileSavedAt(savedAt: string) {
+  return new Date(savedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 function normalizePath(pathValue: string): string {

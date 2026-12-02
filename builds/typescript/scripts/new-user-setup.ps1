@@ -170,9 +170,9 @@ Write-Host "Paste your OpenRouter API key when prompted."
 Write-Step "Initializing memory layout (secret_ref profile)"
 $initMemoryRoot = Resolve-AbsolutePath -PathValue $MemoryRoot
 $initLibraryRoot = Resolve-AbsolutePath -PathValue $LibraryPath
-& npm run memory:init -- --memory-root $initMemoryRoot --profile openrouter-secret-ref --seed-default-projects
+& npm run memory:init -- --memory-root $initMemoryRoot --profile openrouter-secret-ref
 if ($initLibraryRoot -ne $initMemoryRoot) {
-  & npm run memory:init -- --memory-root $initLibraryRoot --profile openrouter-secret-ref --seed-default-projects
+  & npm run memory:init -- --memory-root $initLibraryRoot --profile openrouter-secret-ref
 }
 
 Write-Step "Checking secrets status"

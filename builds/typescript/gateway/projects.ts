@@ -1,9 +1,11 @@
 import path from "node:path";
-import { cp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { cp, lstat, mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 
-import { commitMemoryChange } from "../git.js";
-import { isProtectedProjectId, scaffoldProjectFiles } from "../memory/init.js";
+import { commitMemoryChange, historyForPath, readFileAtCommit } from "../git.js";
+import { writeMemoryFileAtomically } from "../memory/expert-setup.js";
+import { scaffoldProjectFiles } from "../memory/init.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../memory/paths.js";
 import {
   ROOT_AGENT_CANONICAL_ID,
@@ -21,11 +23,19 @@ export type GatewayProject = {
   icon: string;
   conversation_id: string | null;
   default_skill_ids: string[];
+  expert_instance_id?: string | null;
 };
+
+export class ExpertPageFileError extends Error {
+  constructor(readonly statusCode: number, message: string) {
+    super(message);
+  }
+}
 
 export type GatewayProjectFile = {
   name: string;
   path: string;
+  last_saved_at?: string;
 };
 
 type ProjectListEnvelope = {
@@ -46,6 +56,10 @@ const ROOT_AGENT_PROJECT: GatewayProject = {
   default_skill_ids: [],
 };
 
+function isActivePage(page: GatewayProject): boolean {
+  return page.id === ROOT_AGENT_CANONICAL_ID || page.expert_instance_id !== undefined;
+}
+
 export class ProtectedProjectError extends Error {
   readonly code = "project_protected";
 
@@ -60,6 +74,7 @@ export class GatewayProjectService {
   private readonly memoryRoot: string;
   private readonly documentsRoot: string;
   private readonly manifestPath: string;
+  private pendingChange: Promise<void> = Promise.resolve();
 
   constructor(memoryRoot: string, options: { rootDir?: string } = {}) {
     this.rootDir = path.resolve(options.rootDir ?? process.cwd());
@@ -69,78 +84,91 @@ export class GatewayProjectService {
   }
 
   async listProjects(): Promise<ProjectListEnvelope> {
-    const projects = await this.readProjects();
-    return {
-      projects,
-    };
+    return { projects: (await this.readProjects()).filter(isActivePage) };
   }
 
-  async createProject(name: string, icon = DEFAULT_PROJECT_ICON): Promise<GatewayProject> {
-    const projectName = name.trim();
-    if (projectName.length === 0) {
-      throw new Error("Project name is required");
-    }
-
-    const projects = await this.readProjects();
-    const desiredId = slugifyProjectName(projectName);
-    const existingIds = new Set(projects.map((project) => project.id.toLowerCase()));
-    const projectId = nextAvailableProjectId(desiredId, existingIds);
-
-    const nextProject: GatewayProject = {
-      id: projectId,
-      name: projectName,
-      icon: icon.trim().length > 0 ? icon.trim() : DEFAULT_PROJECT_ICON,
-      conversation_id: null,
-      default_skill_ids: [],
-    };
-
-    projects.push(nextProject);
-    await this.writeProjects(projects);
-    await scaffoldProjectFiles(this.rootDir, this.memoryRoot, projectId, projectName, {
-      templateId: projectId,
-      force: false,
-      dryRun: false,
+  async createBlankExpertPage(reservedId: string = randomUUID()): Promise<GatewayProject> {
+    return this.changeProjects(async () => {
+      const projects = await this.readProjects();
+      const reserved = projects.find((project) => project.id === reservedId);
+      if (reserved) {
+        if (reserved.expert_instance_id === undefined) {
+          throw new Error("The reserved Expert page ID is already in use.");
+        }
+        return reserved;
+      }
+      const page: GatewayProject = {
+        id: reservedId,
+        name: "New page",
+        icon: DEFAULT_PROJECT_ICON,
+        conversation_id: null,
+        default_skill_ids: [],
+        expert_instance_id: null,
+      };
+      await this.writeProjects([...projects, page]);
+      return page;
     });
-    return nextProject;
+  }
+
+  async completeExpertPage(pageId: string, instanceId: string, reviewedName: string): Promise<GatewayProject> {
+    return this.changeProjects(async () => {
+      const projects = await this.readProjects();
+      const index = projects.findIndex((project) => project.id === pageId);
+      const page = projects[index];
+      if (page?.expert_instance_id !== null) {
+        throw new Error("Choose a blank page to install or create an Expert.");
+      }
+      if (projects.some((project) => isActivePage(project) && project.id !== pageId && project.name.toLowerCase() === reviewedName.toLowerCase())) {
+        throw new Error("That page name is now in use. Review the Expert again.");
+      }
+      const completed = { ...page, name: reviewedName, expert_instance_id: instanceId };
+      projects[index] = completed;
+      await this.writeProjects(projects);
+      return completed;
+    });
   }
 
   async renameProject(projectId: string, name: string): Promise<void> {
-    if (isProtectedProjectId(projectId)) {
-      throw new ProtectedProjectError(projectId);
-    }
+    return this.changeProjects(async () => {
+      if (isRootAgentProjectId(projectId)) {
+        throw new ProtectedProjectError(projectId);
+      }
 
-    const projectName = name.trim();
-    if (projectName.length === 0) {
-      throw new Error("Project name is required");
-    }
+      const projectName = name.trim();
+      if (projectName.length === 0) {
+        throw new Error("Project name is required");
+      }
 
-    const projects = await this.readProjects();
-    const index = projects.findIndex((project) => project.id === projectId);
-    if (index === -1) {
-      throw new Error("Project not found");
-    }
+      const projects = await this.readProjects();
+      const index = projects.findIndex((project) => project.id === projectId && isActivePage(project));
+      if (index === -1) {
+        throw new Error("Project not found");
+      }
 
-    projects[index] = {
-      ...projects[index],
-      name: projectName,
-    };
-    await this.writeProjects(projects);
+      projects[index] = {
+        ...projects[index],
+        name: projectName,
+      };
+      await this.writeProjects(projects);
+    });
   }
 
   async deleteProject(projectId: string): Promise<boolean> {
-    if (isProtectedProjectId(projectId)) {
-      throw new ProtectedProjectError(projectId);
-    }
+    return this.changeProjects(async () => {
+      if (isRootAgentProjectId(projectId)) {
+        throw new ProtectedProjectError(projectId);
+      }
 
-    const projects = await this.readProjects();
-    const index = projects.findIndex((project) => project.id === projectId);
-    if (index === -1) {
-      return false;
-    }
+      const projects = await this.readProjects();
+      const index = projects.findIndex((project) => project.id === projectId && isActivePage(project));
+      if (index === -1) {
+        return false;
+      }
 
-    const nextProjects = projects.filter((project) => project.id !== projectId);
-    await this.writeProjects(nextProjects);
-    return true;
+      const nextProjects = projects.filter((project) => project.id !== projectId);
+      await this.writeProjects(nextProjects);
+      return true;
+    });
   }
 
   async listProjectFiles(projectId: string): Promise<ProjectFileListEnvelope | null> {
@@ -155,7 +183,7 @@ export class GatewayProjectService {
       return { files: [] };
     }
 
-    const files = await this.listProjectFilesRecursive(effectiveProjectId, root);
+    const files = await this.listProjectFilesRecursive(effectiveProjectId, root, Boolean(project.expert_instance_id));
 
     return { files };
   }
@@ -194,35 +222,114 @@ export class GatewayProjectService {
     return true;
   }
 
-  async attachConversation(projectId: string, conversationId: string): Promise<void> {
-    const effectiveProjectId = canonicalizeRootAgentProjectId(projectId);
-    const projects = await this.readProjects();
-    const index = projects.findIndex((project) => project.id === effectiveProjectId);
-    if (index === -1) {
-      return;
+  async createExpertWorkFile(projectId: string, name: string, content: string): Promise<void> {
+    if (!/^[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*\.md$/u.test(name) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\.md$/iu.test(name)) {
+      throw new ExpertPageFileError(400, "Choose a different file name.");
     }
+    const root = await this.expertPageRoot(projectId);
+    const directory = path.join(root, "added");
+    await mkdir(directory, { recursive: true });
+    if (await realpath(directory) !== directory) {
+      throw new ExpertPageFileError(400, "Your work points outside the page.");
+    }
+    const file = path.join(directory, name);
+    try {
+      await writeMemoryFileAtomically(file, content, { exclusive: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        throw new ExpertPageFileError(409, "A file with this name already exists. Choose another name.");
+      }
+      throw error;
+    }
+    await commitMemoryChange(this.memoryRoot, `Add page file ${name}`).catch(() => {});
+  }
 
-    projects[index] = {
-      ...projects[index],
-      conversation_id: conversationId,
-    };
-    await this.writeProjects(projects);
+  async deleteExpertWorkFile(projectId: string, requestedPath: string): Promise<void> {
+    const file = await this.expertPageFile(projectId, requestedPath, true);
+    await unlink(file);
+    await commitMemoryChange(this.memoryRoot, `Delete page file ${path.basename(file)}`).catch(() => {});
+  }
+
+  async readExpertWorkFile(projectId: string, requestedPath: string): Promise<string> {
+    return readFile(await this.expertPageFile(projectId, requestedPath, true), "utf8");
+  }
+
+  async expertPageFileHistory(projectId: string, requestedPath: string, version?: string) {
+    const file = await this.expertPageFile(projectId, requestedPath);
+    const physicalRoot = await realpath(this.memoryRoot);
+    const logicalFile = path.join(this.memoryRoot, path.relative(physicalRoot, file));
+    const history = await historyForPath(this.memoryRoot, logicalFile);
+    if (version) {
+      const entry = history.find(({ commit }) => commit === version);
+      const content = entry ? await readFileAtCommit(this.memoryRoot, logicalFile, entry.commit).catch(() => null) : null;
+      if (content === null) throw new ExpertPageFileError(404, "This saved version is unavailable.");
+      return { content };
+    }
+    const latest = history[0];
+    const current = await readFile(file, "utf8");
+    const latestSaved = latest ? await readFileAtCommit(this.memoryRoot, logicalFile, latest.commit).catch(() => null) : null;
+    return { versions: history.slice(latestSaved === current ? 1 : 0).map(({ commit, timestamp }) => ({ commit, date: timestamp })) };
+  }
+
+  private async expertPageRoot(projectId: string): Promise<string> {
+    if (!(await this.getProject(projectId))?.expert_instance_id) {
+      throw new ExpertPageFileError(404, "This Expert page does not exist.");
+    }
+    const root = path.join(await realpath(this.memoryRoot), "documents", projectId);
+    if (await realpath(root) !== root) throw new ExpertPageFileError(400, "The page points outside its expected location.");
+    return root;
+  }
+
+  private async expertPageFile(projectId: string, requestedPath: string, workOnly = false): Promise<string> {
+    const root = await this.expertPageRoot(projectId);
+    const candidate = this.resolveProjectScopedPath(projectId, requestedPath);
+    if (!candidate) throw new ExpertPageFileError(400, "This file is outside the page.");
+    const relative = path.relative(this.projectRootPath(projectId), candidate).split(path.sep).join("/");
+    const steeringFile = /(^|\/)(?:AGENT(?:-user)?\.md|[^/]+-rules(?:-user)?\.md|run-[^/]+\.md)$/iu;
+    if (workOnly && (/^(?:spec|plan|journal)\.md$/iu.test(relative) || steeringFile.test(relative))) {
+      throw new ExpertPageFileError(400, "This page file is protected.");
+    }
+    const file = path.join(root, relative);
+    const info = await lstat(file).catch(() => null);
+    if (!info?.isFile() || info.nlink !== 1 || await realpath(file) !== file) {
+      throw new ExpertPageFileError(404, "This page file is unavailable.");
+    }
+    return file;
+  }
+
+  async attachConversation(projectId: string, conversationId: string): Promise<void> {
+    return this.changeProjects(async () => {
+      const effectiveProjectId = canonicalizeRootAgentProjectId(projectId);
+      const projects = await this.readProjects();
+      const index = projects.findIndex((project) => project.id === effectiveProjectId && isActivePage(project));
+      if (index === -1) {
+        return;
+      }
+
+      projects[index] = {
+        ...projects[index],
+        conversation_id: conversationId,
+      };
+      await this.writeProjects(projects);
+    });
   }
 
   async detachConversation(projectId: string): Promise<boolean> {
-    const effectiveProjectId = canonicalizeRootAgentProjectId(projectId);
-    const projects = await this.readProjects();
-    const index = projects.findIndex((project) => project.id === effectiveProjectId);
-    if (index === -1) {
-      return false;
-    }
+    return this.changeProjects(async () => {
+      const effectiveProjectId = canonicalizeRootAgentProjectId(projectId);
+      const projects = await this.readProjects();
+      const index = projects.findIndex((project) => project.id === effectiveProjectId && isActivePage(project));
+      if (index === -1) {
+        return false;
+      }
 
-    projects[index] = {
-      ...projects[index],
-      conversation_id: null,
-    };
-    await this.writeProjects(projects);
-    return true;
+      projects[index] = {
+        ...projects[index],
+        conversation_id: null,
+      };
+      await this.writeProjects(projects);
+      return true;
+    });
   }
 
   async getProjectSkills(projectId: string): Promise<string[] | null> {
@@ -234,25 +341,27 @@ export class GatewayProjectService {
   }
 
   async setProjectSkills(projectId: string, skillIds: string[]): Promise<boolean> {
-    const effectiveProjectId = canonicalizeRootAgentProjectId(projectId);
-    const projects = await this.readProjects();
-    const index = projects.findIndex((project) => project.id === effectiveProjectId);
-    if (index === -1) {
-      return false;
-    }
+    return this.changeProjects(async () => {
+      const effectiveProjectId = canonicalizeRootAgentProjectId(projectId);
+      const projects = await this.readProjects();
+      const index = projects.findIndex((project) => project.id === effectiveProjectId && isActivePage(project));
+      if (index === -1) {
+        return false;
+      }
 
-    projects[index] = {
-      ...projects[index],
-      default_skill_ids: dedupeStrings(skillIds),
-    };
-    await this.writeProjects(projects);
-    return true;
+      projects[index] = {
+        ...projects[index],
+        default_skill_ids: dedupeStrings(skillIds),
+      };
+      await this.writeProjects(projects);
+      return true;
+    });
   }
 
   async getProject(projectId: string): Promise<GatewayProject | null> {
     const effectiveProjectId = canonicalizeRootAgentProjectId(projectId);
     const projects = await this.readProjects();
-    return projects.find((project) => project.id === effectiveProjectId) ?? null;
+    return projects.find((project) => project.id === effectiveProjectId && isActivePage(project)) ?? null;
   }
 
   private projectRootPath(projectId: string): string {
@@ -319,9 +428,15 @@ export class GatewayProjectService {
     return this.ensureRootAgentProject(projects);
   }
 
+  private changeProjects<T>(operation: () => Promise<T>): Promise<T> {
+    const change = this.pendingChange.then(operation);
+    this.pendingChange = change.then(() => undefined, () => undefined);
+    return change;
+  }
+
   private async writeProjects(projects: GatewayProject[]): Promise<void> {
     await this.ensureManifest();
-    await writeFile(this.manifestPath, `${JSON.stringify(projects, null, 2)}\n`, "utf8");
+    await writeMemoryFileAtomically(this.manifestPath, JSON.stringify(projects, null, 2) + "\n");
   }
 
   private async ensureRootAgentProject(projects: GatewayProject[]): Promise<GatewayProject[]> {
@@ -371,7 +486,7 @@ export class GatewayProjectService {
     }
   }
 
-  private async listProjectFilesRecursive(projectId: string, root: string): Promise<GatewayProjectFile[]> {
+  private async listProjectFilesRecursive(projectId: string, root: string, includeSavedTime: boolean): Promise<GatewayProjectFile[]> {
     const files: GatewayProjectFile[] = [];
     const visit = async (directory: string, relativeDirectory = ""): Promise<void> => {
       const entries = await readdir(directory, { withFileTypes: true });
@@ -389,6 +504,7 @@ export class GatewayProjectService {
           files.push({
             name: relativePath,
             path: `documents/${projectId}/${relativePath}`,
+            ...(includeSavedTime ? { last_saved_at: (await stat(absolutePath)).mtime.toISOString() } : {}),
           });
         }
       }
@@ -474,31 +590,14 @@ function parseProjectRecord(value: unknown): GatewayProject | null {
     name: name.trim(),
     icon: icon.trim(),
     conversation_id: typeof conversationId === "string" ? conversationId : null,
+    ...(record.expert_instance_id === null || (typeof record.expert_instance_id === "string" &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(record.expert_instance_id))
+      ? { expert_instance_id: record.expert_instance_id }
+      : {}),
     default_skill_ids: Array.isArray(defaultSkillIds)
       ? dedupeStrings(defaultSkillIds.filter((entry): entry is string => typeof entry === "string"))
       : [],
   };
-}
-
-function slugifyProjectName(name: string): string {
-  const value = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return value.length > 0 ? value : "project";
-}
-
-function nextAvailableProjectId(baseId: string, existingIds: Set<string>): string {
-  if (!existingIds.has(baseId)) {
-    return baseId;
-  }
-
-  let index = 2;
-  while (existingIds.has(`${baseId}-${index}`)) {
-    index += 1;
-  }
-
-  return `${baseId}-${index}`;
 }
 
 function dedupeStrings(values: string[]): string[] {

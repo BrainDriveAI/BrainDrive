@@ -9,11 +9,13 @@ export interface Project {
   name: string;
   icon: string;
   conversationId: string | null;
+  expertInstanceId?: string | null;
 }
 
 export interface ProjectFile {
   name: string;
   path: string;
+  last_saved_at?: string;
   ownerLabel?: string;
   statementMonth?: string | null;
   destinationLabel?: string;

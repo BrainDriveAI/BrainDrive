@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, existsSync, lstatSync } from "node:fs";
 import { mkdtemp, open as openFile, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -64,6 +64,7 @@ import { exportMemory } from "../memory/export.js";
 import { createPromptAuditRecorder } from "../memory/prompt-audit-store.js";
 import { restoreMemoryBackup } from "../memory/backup-restore.js";
 import { importMigrationArchive } from "../memory/migration.js";
+import { resolveMemoryPath, toMemoryRelativePath } from "../memory/paths.js";
 import {
   createSupportBundle,
   listSupportBundles,
@@ -90,16 +91,15 @@ import {
   normalizeProviderActivationRevision,
 } from "./provider-activation.js";
 import { GatewayProjectService, isProjectMetadata, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
+import { GatewayExpertService, loadBundledExperts } from "./experts.js";
+import { EXPERT_SETUP_PATH, EXPERT_STARTER_PATH, requireExpertSetup } from "../memory/expert-setup.js";
+import { expertDraftTool, registerExpertRoutes } from "./expert-routes.js";
+import { pageRollbackRequest, restorePreviousPageVersion } from "./page-rollback.js";
 import { GatewaySkillService } from "./skills.js";
 import { prepareContextWindow, type PreparedContextWindow } from "./context-window.js";
 
 const approvalDecisionSchema = z.object({
   decision: z.enum(["approved", "denied"]),
-});
-
-const projectCreateSchema = z.object({
-  name: z.string().trim().min(1),
-  icon: z.string().trim().min(1).optional(),
 });
 
 const projectRenameSchema = z.object({
@@ -367,6 +367,7 @@ export async function buildServer(rootDir = process.cwd()) {
   const tools = await discoverTools(rootDir, runtimeConfig.memory_root, runtimeConfig.tool_sources);
 
   auditLog("startup.phase", { phase: "memory" });
+  const bundledExperts = await loadBundledExperts(rootDir);
   await ensureMemoryLayout(rootDir, runtimeConfig.memory_root);
   await ensureGitReady(runtimeConfig.memory_root);
   const appConfigSync = await ensureSystemAppConfig(
@@ -497,6 +498,11 @@ export async function buildServer(rootDir = process.cwd()) {
   const approvalStore = new ApprovalStore();
   const conversations = new GatewayConversationService(createConversationRepository(runtimeConfig));
   const projects = new GatewayProjectService(runtimeConfig.memory_root, { rootDir });
+  const experts = new GatewayExpertService(runtimeConfig.memory_root, projects);
+  await experts.recoverInterruptedInstalls();
+  if (bundledExperts) {
+    await experts.provisionBundled(bundledExperts, false);
+  }
   const skills = new GatewaySkillService(runtimeConfig.memory_root);
   const signupRateLimiter = new FixedWindowRateLimiter(5, 5 * 60 * 1000);
   const loginRateLimiter = new FixedWindowRateLimiter(10, 5 * 60 * 1000);
@@ -517,6 +523,13 @@ export async function buildServer(rootDir = process.cwd()) {
       : null;
   const authService = createLocalPaaAuthService(() => authState, runtimeConfig.memory_root);
   const toolExecutor = new ToolExecutor(tools, { authService, requireDurableAudit: true });
+  const localExpertTools = await discoverTools(rootDir, runtimeConfig.memory_root, [
+    "memory-tools/file-ops/server.ts",
+    "builtin/memory-tools",
+  ]);
+  const expertToolExecutor = new ToolExecutor(localExpertTools.filter((tool) => tool.name !== "memory_export"), {
+    authService, requireDurableAudit: true,
+  });
   let migrationInProgress = false;
   // Use an atomic OS lock as well as the in-process flag so a second worker
   // cannot enter memory replacement while another worker is importing.
@@ -842,15 +855,70 @@ export async function buildServer(rootDir = process.cwd()) {
       });
     }
 
-    const { conversationId, message: currentUserMessage } = conversations.persistUserMessage(requestedConversationId, body);
     const projectId = isProjectMetadata(body.metadata) ? body.metadata.project.trim() : null;
-    if (isProjectMetadata(body.metadata)) {
-      await projects.attachConversation(body.metadata.project.trim(), conversationId);
+    const activePage = projectId ? await projects.getProject(projectId) : null;
+    if (projectId && !activePage) {
+      reply.code(404).send({ error: "Page not found" });
+      return;
+    }
+    const { conversationId, message: currentUserMessage } = conversations.persistUserMessage(requestedConversationId, body);
+    if (activePage) {
+      await projects.attachConversation(activePage.id, conversationId);
+    }
+    const rollbackTarget = projectId && pageRollbackRequest(body.content);
+    if (projectId && rollbackTarget) {
+      authorize(request.authContext, "memory_access");
+      let message: string;
+      try {
+        const files = (await projects.listProjectFiles(projectId))?.files ?? [];
+        message = await restorePreviousPageVersion(runtimeConfig.memory_root, files, rollbackTarget);
+      } catch {
+        message = "I couldn't restore the earlier version. Try again.";
+      }
+      const messageId = crypto.randomUUID();
+      conversations.appendAssistantMessage(conversationId, messageId, message);
+      reply.header("content-type", "text/event-stream");
+      reply.header("cache-control", "no-cache");
+      reply.header("x-conversation-id", conversationId);
+      const ids = { conversationId, messageId };
+      return reply.send(
+        formatSseEvent(gatewayAdapter.toClientStreamEvent({ type: "text-delta", delta: message }, ids)) +
+        formatSseEvent(gatewayAdapter.toClientStreamEvent({ type: "done", conversation_id: conversationId, message_id: messageId, finish_reason: "stop" }, ids))
+      );
+    }
+    const isExpertTurn = activePage?.expert_instance_id !== undefined;
+    const isStarterTurn = activePage?.expert_instance_id === null;
+    const turnExecutor = isStarterTurn
+      ? new ToolExecutor([
+          ...localExpertTools.filter((tool) => tool.readOnly && tool.name !== "memory_export"),
+          expertDraftTool(experts, activePage.id),
+        ], { authService, requireDurableAudit: true })
+      : isExpertTurn ? expertToolExecutor : toolExecutor;
+    let expertInstructions = "";
+    if (activePage?.expert_instance_id) {
+      try {
+        expertInstructions = await experts.instructions(activePage.id);
+      } catch {
+        reply.code(409).send({ error: "This Expert's package is damaged. Open Page Settings to review it." });
+        return;
+      }
+    }
+    const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);
+    if (isStarterTurn) {
+      const starter = await readFile(starterFile, "utf8").catch(() => "");
+      expertInstructions = [
+        "You are helping the owner create an Expert for this blank page.",
+        "Use what the owner has already told you or saved in Memory. Ask one necessary question at a time.",
+        "Offer a draft where possible. If the owner asks to write it now, draft from the information available.",
+        "Use expert_save_draft to propose the exact name, purpose, and instructions. The owner must approve before anything is saved.",
+        starter,
+      ].join("\n");
     }
     const conversationSkillIds = conversations.getConversationSkills(conversationId) ?? [];
     const projectSkillIds = projectId ? (await projects.getProjectSkills(projectId)) ?? [] : [];
     const systemPrompt = await readBootstrapPrompt(runtimeConfig.memory_root);
-    const promptWithSkills = await skills.composePromptWithSkills(systemPrompt, [...projectSkillIds, ...conversationSkillIds]);
+    const skillIds = isExpertTurn ? [] : [...projectSkillIds, ...conversationSkillIds];
+    const promptWithSkills = await skills.composePromptWithSkills(systemPrompt, skillIds);
 
     auditLog("skills.apply", {
       conversation_id: conversationId,
@@ -867,14 +935,18 @@ export async function buildServer(rootDir = process.cwd()) {
     const projectContext = projectId
       ? buildProjectChatContext(projectId, projectFiles)
       : "";
-    const finalPrompt = promptWithSkills.prompt + projectContext;
+    const starterGuidance = !isStarterTurn && existsSync(starterFile)
+      ? `\n\nWhen the owner asks to create or change an Expert, use memory_read on ${EXPERT_STARTER_PATH} for the shared BrainDrive Starter guidance. Follow the host's available actions and approval rules.`
+      : "";
+    const finalPrompt = promptWithSkills.prompt + projectContext + starterGuidance +
+      (expertInstructions ? `\n\n# This Expert's instructions\n${expertInstructions}` : "");
 
     const contextWindow = await prepareContextWindow({
       memoryRoot: runtimeConfig.memory_root,
       conversationId,
       correlationId,
       messages: conversations.buildConversationMessages(conversationId, finalPrompt),
-      tools: toolExecutor.listTools(request.authContext),
+      tools: turnExecutor.listTools(request.authContext),
     });
 
     auditLog("context.window", {
@@ -994,15 +1066,15 @@ export async function buildServer(rootDir = process.cwd()) {
 
       for await (const event of runAgentLoop(
         modelAdapter,
-        toolExecutor,
+        turnExecutor,
         approvalStore,
         engineRequest,
         request.authContext,
         {
           memoryRoot: runtimeConfig.memory_root,
-          approvalMode: livePreferences.approval_mode,
+          approvalMode: isStarterTurn ? "ask-on-write" : livePreferences.approval_mode,
           safetyIterationLimit: runtimeConfig.safety_iteration_limit,
-          toolExecutionGuard: createBrainDriveMemorySafetyGuard(projectId, conversations.detail(conversationId)),
+          toolExecutionGuard: createExpertMemoryGuard(runtimeConfig.memory_root, isExpertTurn),
           authService,
           ...(promptAuditRecorder
             ? {
@@ -3442,8 +3514,13 @@ export async function buildServer(rootDir = process.cwd()) {
       const importResult = await importMigrationArchive(tempArchivePath, {
         memoryRoot: runtimeConfig.memory_root,
         secretsPaths: resolveSecretsPaths(),
+        ...(bundledExperts ? { validateMemory: requireExpertSetup } : {}),
       });
       await ensureMemoryLayout(rootDir, runtimeConfig.memory_root);
+      await experts.recoverInterruptedInstalls();
+      if (bundledExperts) {
+        await experts.provisionBundled(bundledExperts, false);
+      }
       await ensureGitReady(runtimeConfig.memory_root);
       authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });
       localJwtAuthService?.resetCache();
@@ -3582,6 +3659,8 @@ export async function buildServer(rootDir = process.cwd()) {
     return reply.send(createReadStream(absolutePath));
   });
 
+  await app.register(async (scope) => registerExpertRoutes(scope, { experts, projects }), { prefix: "/experts" });
+
   app.get("/projects", async () => projects.listProjects());
 
   app.get("/projects/:id/skills", async (request, reply) => {
@@ -3632,17 +3711,6 @@ export async function buildServer(rootDir = process.cwd()) {
       skill_ids: validated.valid,
       source,
     });
-  });
-
-  app.post("/projects", async (request, reply) => {
-    const parsed = projectCreateSchema.safeParse(request.body);
-    if (!parsed.success) {
-      sendInvalidRequest(reply, "/projects", parsed.error.issues.length);
-      return;
-    }
-
-    const created = await projects.createProject(parsed.data.name, parsed.data.icon);
-    reply.code(201).send(created);
   });
 
   app.patch("/projects/:id", async (request, reply) => {
@@ -4955,6 +5023,42 @@ async function fetchCreditsStatus(url: string, init: RequestInit): Promise<Respo
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function createExpertMemoryGuard(memoryRoot: string, expertTurn: boolean): ToolExecutionGuard {
+  return (tool, input) => {
+    if (tool !== "memory_write" && tool !== "memory_edit" && tool !== "memory_delete") {
+      return null;
+    }
+    let target = "";
+    let linkedAncestor = false;
+    try {
+      const absolute = resolveMemoryPath(memoryRoot, String(input.path ?? ""));
+      target = toMemoryRelativePath(memoryRoot, absolute).toLowerCase();
+      const root = path.resolve(memoryRoot);
+      for (let current = absolute; current !== root; current = path.dirname(current)) {
+        if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
+          linkedAncestor = true;
+          break;
+        }
+      }
+    } catch {
+      target = "";
+    }
+    const lifecyclePath = target === EXPERT_SETUP_PATH ||
+      /^(?:plugins|starter|preferences\/expert-transactions)(?:\/|$)/u.test(target) ||
+      /^(?:preferences|documents(?:\/projects\.json)?|me\/pages\.md)$/u.test(target);
+    const steeringPath = /^(?:preferences\/|safety-rules\.md$|agent(?:-user)?\.md$|me$)/u.test(target) ||
+      /^documents\/[^/]+(?:$|\/agent(?:-user)?\.md$)/u.test(target);
+    if (!target || linkedAncestor || lifecyclePath || (expertTurn && steeringPath)) {
+      return {
+        status: "denied",
+        recoverable: false,
+        output: { code: "owner_action_required", message: "Only an owner action can change protected BrainDrive files." },
+      };
+    }
+    return null;
+  };
 }
 
 export function createBrainDriveMemorySafetyGuard(

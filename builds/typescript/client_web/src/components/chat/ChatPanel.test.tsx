@@ -162,15 +162,21 @@ describe("ChatPanel typing indicator behavior", () => {
   });
 
   it.each([
-    "finance", "fitness", "career", "relationships", "new-project", "custom-page",
-  ])("keeps the composer available on %s without the old interview shortcut", (projectId) => {
-    useGatewayChatMock.mockReturnValue(makeHookState());
+    ["finance", "Let's get your finances organized"],
+    ["fitness", "Let's build a plan for your health"],
+    ["career", "Let's map out your career"],
+    ["relationships", "Let's invest in the people who matter"],
+    ["custom-page", "What would you like to work on?"],
+  ])("shows the %s introduction and starts a real conversation", (projectId, heading) => {
+    const hookState = makeHookState();
+    useGatewayChatMock.mockReturnValue(hookState);
 
     render(<ChatPanel activeConversationId={null} activeProjectId={projectId} isEmpty />);
 
-    expect(screen.getByRole("heading", { name: "What would you like to work on?" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: heading })).toBeInTheDocument();
     expect(screen.getAllByPlaceholderText("Message your BrainDrive...").length).toBeGreaterThan(0);
-    expect(screen.queryByRole("button", { name: /let's get started|let's figure it out/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Let's get started" }));
+    expect(hookState.append).toHaveBeenCalledWith("Let's get started", { metadata: undefined });
   });
 
   it("does not expose retired document upload controls", () => {

@@ -2,6 +2,7 @@ import path from "node:path";
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 
 import { bootstrapSkillsFromStarterPack, MemorySkillStore } from "./skills.js";
+import { bundledExpertsDirectory, reserveExpertSetup } from "./expert-setup.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "./paths.js";
 import {
   ROOT_AGENT_CANONICAL_ID,
@@ -18,7 +19,6 @@ export type MemoryInitProfile = "local-dev" | "openrouter-secret-ref" | "braindr
 
 export type MemoryInitOptions = {
   profile?: MemoryInitProfile;
-  seedDefaultProjects?: boolean;
   seedStarterSkills?: boolean;
   force?: boolean;
   dryRun?: boolean;
@@ -43,6 +43,7 @@ export type ProjectManifestEntry = {
   icon: string;
   conversation_id: string | null;
   default_skill_ids: string[];
+  expert_instance_id?: string | null;
 };
 
 const STARTER_PACK_ENV = "PAA_STARTER_PACK_DIR";
@@ -54,27 +55,16 @@ const PREFERENCES_RELATIVE_PATH = "preferences/default.json";
 const PROFILE_RELATIVE_PATH = "me/profile.md";
 const CONVERSATIONS_INDEX_RELATIVE_PATH = "conversations/index.json";
 const PROJECTS_MANIFEST_RELATIVE_PATH = "documents/projects.json";
-const PROJECTS_SEEDED_MARKER_RELATIVE_PATH = "preferences/projects-seeded-v1.json";
 const ROOT_AGENT_IDENTITY_MIGRATION_RELATIVE_PATH = "system/migrations/your-agent-identity-cleanup";
 
 const PROJECT_TEMPLATE_FILES = ["AGENT.md", "spec.md", "run-interview.md", "plan.md", "run-planning.md"] as const;
 const JOURNAL_PROJECT_TEMPLATE_FILES = ["run-journal.md", "journal.md"] as const;
 const PAGE_JOURNAL_PROJECT_IDS = new Set(["finance", "fitness", "career", "relationships", "new-project"]);
-const PROJECTS_SEED_RELATIVE_PATH = "projects/projects.seed.json";
 const PROJECT_TEMPLATES_ROOT_RELATIVE_PATH = "projects/templates";
 
 const PROJECT_TEMPLATE_ALIASES: Record<string, string> = Object.fromEntries(
   ROOT_AGENT_LEGACY_IDS.map((projectId) => [projectId, ROOT_AGENT_TEMPLATE_ID])
 );
-
-const FALLBACK_PROJECT_SEEDS: Array<{ id: string; name: string; icon: string }> = [
-  rootAgentProjectSeed(),
-  { id: "finance", name: "Finance", icon: "dollar-sign" },
-  { id: "fitness", name: "Fitness", icon: "dumbbell" },
-  { id: "career", name: "Career", icon: "briefcase" },
-  { id: "relationships", name: "Relationships", icon: "users" },
-  { id: "new-project", name: "Your New Project", icon: "folder-plus" },
-];
 
 const FALLBACK_CONVERSATIONS_INDEX = {
   conversations: [],
@@ -150,10 +140,6 @@ const FALLBACK_BRAINDRIVE_MANAGED_SECRET_REF_PREFERENCES = {
   },
 };
 
-export function isProtectedProjectId(projectId: string): boolean {
-  return isRootAgentProjectId(projectId);
-}
-
 export async function initializeMemoryLayout(
   rootDir: string,
   memoryRoot: string,
@@ -162,7 +148,6 @@ export async function initializeMemoryLayout(
   const profile = normalizeProfile(options.profile);
   const force = options.force ?? false;
   const dryRun = options.dryRun ?? false;
-  const seedDefaultProjects = options.seedDefaultProjects ?? true;
   const seedStarterSkills = options.seedStarterSkills ?? true;
   const absoluteMemoryRoot = path.resolve(memoryRoot);
   const starterPackDir = await resolveStarterPackDir(rootDir);
@@ -181,6 +166,16 @@ export async function initializeMemoryLayout(
   };
 
   await ensureDirectory(absoluteMemoryRoot, absoluteMemoryRoot, summary, dryRun);
+  if (!dryRun && await bundledExpertsDirectory(starterPackDir)) {
+    const existingMemoryFiles = [
+      PROJECTS_MANIFEST_RELATIVE_PATH, ROOT_AGENT_RELATIVE_PATH, PROFILE_RELATIVE_PATH,
+      PREFERENCES_RELATIVE_PATH, CONVERSATIONS_INDEX_RELATIVE_PATH,
+    ];
+    const existingMemory = (await Promise.all(existingMemoryFiles.map((file) =>
+      pathExists(resolveMemoryPath(absoluteMemoryRoot, file))
+    ))).some(Boolean);
+    await reserveExpertSetup(absoluteMemoryRoot, !existingMemory && !await hasRegisteredOwner(absoluteMemoryRoot));
+  }
   for (const directory of ROOT_DIRECTORIES) {
     await ensureDirectory(path.join(absoluteMemoryRoot, directory), absoluteMemoryRoot, summary, dryRun);
   }
@@ -225,15 +220,7 @@ export async function initializeMemoryLayout(
     summary
   );
 
-  await ensureProjectsManifestAndDefaults(
-    rootDir,
-    absoluteMemoryRoot,
-    starterPackDir,
-    seedDefaultProjects,
-    force,
-    dryRun,
-    summary
-  );
+  await ensureProjectsManifest(rootDir, absoluteMemoryRoot, dryRun, summary);
 
   if (!seedStarterSkills) {
     summary.skipped.push("skills/bootstrap (disabled)");
@@ -251,6 +238,19 @@ export async function initializeMemoryLayout(
   }
 
   return summary;
+}
+
+async function hasRegisteredOwner(memoryRoot: string): Promise<boolean> {
+  const authPath = resolveMemoryPath(memoryRoot, "preferences/auth-state.json");
+  try {
+    // The MCP auth sidecar can create an unregistered state before the gateway starts.
+    const state = JSON.parse(await readFile(authPath, "utf8")) as { account_initialized?: unknown } | null;
+    return state?.account_initialized === true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if (error instanceof SyntaxError) return true;
+    throw error;
+  }
 }
 
 export async function scaffoldProjectFiles(
@@ -351,117 +351,39 @@ function createDetachedSummary(): MemoryInitSummary {
   };
 }
 
-async function ensureProjectsManifestAndDefaults(
+async function ensureProjectsManifest(
   rootDir: string,
   memoryRoot: string,
-  starterPackDir: string | null,
-  seedDefaultProjects: boolean,
-  force: boolean,
   dryRun: boolean,
   summary: MemoryInitSummary
 ): Promise<void> {
-  const manifestAbsolutePath = resolveMemoryPath(memoryRoot, PROJECTS_MANIFEST_RELATIVE_PATH);
-  const markerAbsolutePath = resolveMemoryPath(memoryRoot, PROJECTS_SEEDED_MARKER_RELATIVE_PATH);
-  const manifestExisted = await pathExists(manifestAbsolutePath);
-  let projects = manifestExisted ? await readProjectManifest(manifestAbsolutePath, summary) : [];
-
-  if (!manifestExisted) {
-    if (dryRun) {
-      summary.created.push(PROJECTS_MANIFEST_RELATIVE_PATH);
-    } else {
-      await writeFile(manifestAbsolutePath, "[]\n", "utf8");
-      summary.created.push(PROJECTS_MANIFEST_RELATIVE_PATH);
-    }
-  }
-
-  const markerExists = await pathExists(markerAbsolutePath);
-  const shouldAttemptSeed = seedDefaultProjects && (!markerExists || force);
-  let manifestChanged = false;
-
-  const initialRootAgentRepair = repairRootAgentProjectEntries(projects, summary);
-  if (initialRootAgentRepair.changed) {
-    projects = initialRootAgentRepair.projects;
-    manifestChanged = true;
-  }
-
-  if (shouldAttemptSeed) {
-    const defaultProjects = await loadDefaultProjectsSeed(starterPackDir, summary);
-    if (projects.length === 0 || force) {
-      const byId = new Map(projects.map((project) => [project.id, project]));
-      for (const project of defaultProjects) {
-        if (byId.has(project.id)) {
-          continue;
-        }
-
-        const entry: ProjectManifestEntry = {
-          id: project.id,
-          name: project.name,
-          icon: project.icon,
-          conversation_id: null,
-          default_skill_ids: [],
-        };
-        projects.push(entry);
-        byId.set(project.id, entry);
-        summary.seeded_projects.push(project.id);
-        manifestChanged = true;
-
-        await scaffoldProjectFiles(rootDir, memoryRoot, project.id, project.name, {
-          templateId: project.id,
-          force: false,
-          dryRun,
-          summary,
-        });
-      }
-    }
-
-    if (!markerExists) {
-      const markerPayload = {
-        seeded_at: new Date().toISOString(),
-        seeded_count: summary.seeded_projects.length,
-      };
-      if (dryRun) {
-        summary.created.push(PROJECTS_SEEDED_MARKER_RELATIVE_PATH);
-      } else {
-        await writeFile(markerAbsolutePath, `${JSON.stringify(markerPayload, null, 2)}\n`, "utf8");
-        summary.created.push(PROJECTS_SEEDED_MARKER_RELATIVE_PATH);
-      }
-    }
-  }
-
-  const finalRootAgentRepair = repairRootAgentProjectEntries(projects, summary);
-  if (finalRootAgentRepair.changed) {
-    projects = finalRootAgentRepair.projects;
-    manifestChanged = true;
+  const manifestPath = resolveMemoryPath(memoryRoot, PROJECTS_MANIFEST_RELATIVE_PATH);
+  const manifestExisted = await pathExists(manifestPath);
+  const projects = manifestExisted ? await readProjectManifest(manifestPath, summary) : [];
+  const repaired = repairRootAgentProjectEntries(projects, summary);
+  if (!repaired.projects.some((project) => project.id === ROOT_AGENT_CANONICAL_ID)) {
+    repaired.projects.unshift({ ...rootAgentProjectSeed(), conversation_id: null, default_skill_ids: [] });
+    repaired.changed = true;
+    summary.seeded_projects.push(ROOT_AGENT_CANONICAL_ID);
   }
 
   await ensureRootAgentFolderCompatibility(memoryRoot, dryRun, summary);
-  if (projects.some((project) => project.id === ROOT_AGENT_CANONICAL_ID)) {
-    await scaffoldProjectFiles(rootDir, memoryRoot, ROOT_AGENT_CANONICAL_ID, ROOT_AGENT_DISPLAY_NAME, {
-      templateId: ROOT_AGENT_TEMPLATE_ID,
-      force: false,
-      dryRun,
-      summary,
-    });
-  }
+  await scaffoldProjectFiles(rootDir, memoryRoot, ROOT_AGENT_CANONICAL_ID, ROOT_AGENT_DISPLAY_NAME, {
+    templateId: ROOT_AGENT_TEMPLATE_ID,
+    force: false,
+    dryRun,
+    summary,
+  });
 
-  if (manifestChanged || !manifestExisted) {
-    const normalized = sortProjects(projects);
-    if (dryRun) {
-      if (!manifestExisted) {
-        summary.skipped.push(`${PROJECTS_MANIFEST_RELATIVE_PATH} (dry-run write skipped)`);
-      } else {
-        summary.updated.push(PROJECTS_MANIFEST_RELATIVE_PATH);
-      }
-      return;
-    }
-
-    await writeFile(manifestAbsolutePath, `${JSON.stringify(normalized, null, 2)}\n`, "utf8");
-    if (manifestExisted) {
-      summary.updated.push(PROJECTS_MANIFEST_RELATIVE_PATH);
-    }
-  } else {
+  if (!repaired.changed) {
     summary.skipped.push(PROJECTS_MANIFEST_RELATIVE_PATH);
+    return;
   }
+  if (!dryRun) {
+    await writeFile(manifestPath, `${JSON.stringify(repaired.projects, null, 2)}\n`, "utf8");
+  }
+  const changes = manifestExisted ? summary.updated : summary.created;
+  changes.push(PROJECTS_MANIFEST_RELATIVE_PATH);
 }
 
 async function ensureDirectory(
@@ -541,7 +463,7 @@ function normalizeFileContent(content: string): string {
   return content.endsWith("\n") ? content : `${content}\n`;
 }
 
-async function resolveStarterPackDir(rootDir: string): Promise<string | null> {
+export async function resolveStarterPackDir(rootDir: string): Promise<string | null> {
   const envOverride = process.env[STARTER_PACK_ENV]?.trim();
   const candidates = [
     envOverride,
@@ -573,59 +495,6 @@ async function resolveTemplateId(starterPackDir: string | null, requestedTemplat
   }
 
   return "new-project";
-}
-
-async function loadDefaultProjectsSeed(
-  starterPackDir: string | null,
-  summary: MemoryInitSummary
-): Promise<Array<{ id: string; name: string; icon: string }>> {
-  if (!starterPackDir) {
-    return FALLBACK_PROJECT_SEEDS;
-  }
-
-  const seedPath = path.join(starterPackDir, PROJECTS_SEED_RELATIVE_PATH);
-  try {
-    const raw = await readFile(seedPath, "utf8");
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) {
-      summary.warnings.push(`Invalid projects seed format: ${seedPath}`);
-      return FALLBACK_PROJECT_SEEDS;
-    }
-
-    const normalized = parsed
-      .map(parseProjectSeedEntry)
-      .filter((entry): entry is { id: string; name: string; icon: string } => entry !== null);
-    if (normalized.length === 0) {
-      summary.warnings.push(`Projects seed has no valid entries: ${seedPath}`);
-      return FALLBACK_PROJECT_SEEDS;
-    }
-    return normalized;
-  } catch {
-    summary.warnings.push(`Projects seed not found or unreadable: ${seedPath}`);
-    return FALLBACK_PROJECT_SEEDS;
-  }
-}
-
-function parseProjectSeedEntry(value: unknown): { id: string; name: string; icon: string } | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return null;
-  }
-  const entry = value as Record<string, unknown>;
-  const id = typeof entry.id === "string" ? entry.id.trim() : "";
-  const name = typeof entry.name === "string" ? entry.name.trim() : "";
-  const icon = typeof entry.icon === "string" ? entry.icon.trim() : "";
-  if (!id || !name || !icon) {
-    return null;
-  }
-  if (isRootAgentProjectId(id)) {
-    return rootAgentProjectSeed();
-  }
-
-  return {
-    id: id.toLowerCase(),
-    name,
-    icon,
-  };
 }
 
 async function readProjectManifest(manifestPath: string, summary: MemoryInitSummary): Promise<ProjectManifestEntry[]> {
@@ -673,15 +542,14 @@ function parseProjectManifestEntry(value: unknown): ProjectManifestEntry | null 
     id: id.toLowerCase(),
     name,
     icon,
+    ...(record.expert_instance_id === null || typeof record.expert_instance_id === "string"
+      ? { expert_instance_id: record.expert_instance_id }
+      : {}),
     conversation_id: typeof conversationId === "string" ? conversationId : null,
     default_skill_ids: Array.isArray(defaultSkillIds)
       ? dedupeStrings(defaultSkillIds.filter((entry): entry is string => typeof entry === "string"))
       : [],
   };
-}
-
-function sortProjects(projects: ProjectManifestEntry[]): ProjectManifestEntry[] {
-  return [...projects];
 }
 
 function repairRootAgentProjectEntries(

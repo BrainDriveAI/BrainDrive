@@ -1,0 +1,402 @@
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { lstat, mkdir, readFile, readdir, realpath, rm, rmdir } from "node:fs/promises";
+import path from "node:path";
+
+import { z } from "zod";
+
+import { commitMemoryChange } from "../git.js";
+import {
+  ExpertPackageError, newExpertFiles, readExpertArchive, validateExpertFiles, writeExpertArchive,
+  type ExpertFile,
+} from "../memory/expert-package.js";
+import {
+  bundledExpertsDirectory, DEFAULT_EXPERTS, EXPERT_STARTER_PATH, provisionDefaultExperts, writeMemoryFileAtomically,
+} from "../memory/expert-setup.js";
+import { resolveStarterPackDir } from "../memory/init.js";
+import { resolveMemoryPath } from "../memory/paths.js";
+import type { GatewayProject, GatewayProjectService } from "./projects.js";
+
+const transactionFolder = "preferences/expert-transactions";
+const transactionSchema = z.object({ page_id: z.uuid(), instance_id: z.uuid() }).strict();
+const installRecordSchema = z.object({
+  instance_id: z.uuid(),
+  type: z.literal("expert"),
+  package_name: z.string(),
+  acquisition_source: z.enum(["owner_created", "installed", "included"]),
+  installed_at: z.string(),
+  installed_version_label: z.string(),
+}).strict();
+type InstallRecord = z.infer<typeof installRecordSchema>;
+export type InstallSource = "forum" | "elsewhere";
+const blankPageFiles = [
+  ["spec.md", "# Your Goals\n"],
+  ["plan.md", "# Your Plan\n"],
+  ["journal.md", "# Your Journal\n"],
+] as const;
+type PageFiles = ReadonlyArray<readonly [typeof blankPageFiles[number][0], string]>;
+type BundledExperts = { starter: string; packages: Map<string, { files: ExpertFile[]; pageFiles: PageFiles }> };
+
+export async function loadBundledExperts(rootDir: string): Promise<BundledExperts | null> {
+  const directory = await bundledExpertsDirectory(await resolveStarterPackDir(rootDir));
+  if (!directory) return null;
+  const packages: BundledExperts["packages"] = new Map();
+  for (const name of DEFAULT_EXPERTS) {
+    const archive = await readExpertArchive(await readFile(path.join(directory, `${name}.zip`)));
+    if (archive.manifest.name !== name) {
+      throw new Error(`The bundled file ${name}.zip must contain the ${name} Expert.`);
+    }
+    if (archive.manifest.license !== "MIT" || archive.manifest.author?.name !== "BrainDrive") {
+      throw new Error(`The bundled Expert ${name} needs BrainDrive attribution and the MIT license.`);
+    }
+    const pageFiles: PageFiles = blankPageFiles.map(([fileName]) => {
+      const templatePath = `skills/${name}/assets/${fileName}`;
+      const template = archive.files.find((file) => file.path === templatePath);
+      if (!template?.content.trim()) throw new Error(`The bundled Expert ${name} needs ${templatePath}.`);
+      return [fileName, template.content];
+    });
+    packages.set(name, { files: archive.files, pageFiles });
+  }
+  const starter = await readFile(path.join(directory, "starter.md"), "utf8");
+  if (!starter.trim()) throw new Error("The bundled BrainDrive Starter is empty.");
+  return { starter, packages };
+}
+
+function packageTitle(packageName: string): string {
+  return packageName.split("-").map((word) => word[0]?.toUpperCase() + word.slice(1)).join(" ");
+}
+
+function requireUuid(value: string): void {
+  if (!z.uuid().safeParse(value).success) {
+    throw new ExpertPackageError("This is not an Expert page.");
+  }
+}
+
+function slug(name: string): string {
+  const id = name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/gu, "-")
+    .slice(0, 64).replace(/^-+|-+$/gu, "");
+  if (!id) {
+    throw new ExpertPackageError("Give your Expert a name with a letter or number.");
+  }
+  return id;
+}
+
+export class GatewayExpertService {
+  private readonly tokenKey = randomBytes(32);
+  private pendingChange: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly memoryRoot: string,
+    private readonly projects: GatewayProjectService,
+  ) {}
+
+  async recoverInterruptedInstalls(): Promise<void> {
+    const directory = resolveMemoryPath(this.memoryRoot, transactionFolder);
+    const entries = await readdir(directory).catch((error: unknown) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        return [];
+      }
+      throw error;
+    });
+    for (const entry of entries) {
+      if (!/^[a-f0-9-]+\.json$/u.test(entry)) {
+        continue;
+      }
+      const transactionPath = path.join(directory, entry);
+      const transaction = transactionSchema.parse(JSON.parse(await readFile(transactionPath, "utf8")));
+      const page = await this.projects.getProject(transaction.page_id);
+      if (page?.expert_instance_id !== transaction.instance_id) {
+        await this.removeUncommittedInstall(transaction.page_id, transaction.instance_id);
+      }
+      await rm(transactionPath);
+    }
+  }
+
+  async provisionBundled(bundled: BundledExperts, fresh: boolean): Promise<void> {
+    await this.change(() => provisionDefaultExperts(this.memoryRoot, {
+      fresh,
+      prepare: async () => {
+        const starterPath = resolveMemoryPath(this.memoryRoot, EXPERT_STARTER_PATH);
+        await mkdir(path.dirname(starterPath), { recursive: true });
+        const expectedDirectory = path.join(await realpath(this.memoryRoot), "starter");
+        if (await realpath(path.dirname(starterPath)) !== expectedDirectory) {
+          throw new Error("The Starter folder must be inside Your Memory.");
+        }
+        const existing = await lstat(starterPath).catch((error: unknown) => {
+          if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+            return null;
+          }
+          throw error;
+        });
+        if (!existing) {
+          await writeMemoryFileAtomically(starterPath, bundled.starter);
+        } else if (!existing.isFile()) {
+          throw new Error("The Starter instructions must be a file.");
+        }
+      },
+      provision: async (name, identity) => {
+        const page = await this.projects.createBlankExpertPage(identity.page_id);
+        if (page.expert_instance_id === identity.instance_id) {
+          return;
+        }
+        if (page.expert_instance_id !== null) {
+          throw new Error(`The reserved page for ${name} was already assigned.`);
+        }
+        const expert = bundled.packages.get(name);
+        if (!expert) {
+          throw new Error(`BrainDrive is missing its bundled ${name} Expert.`);
+        }
+        const label = name === "start-a-business" ? "Start a Business" : packageTitle(name);
+        await this.finish(page.id, label, expert.files, "included", identity.instance_id, expert.pageFiles);
+      },
+    }));
+  }
+
+  async reviewInstall(pageId: string, archive: Buffer, source: InstallSource) {
+    await this.requireBlankPage(pageId);
+    const expert = await readExpertArchive(archive);
+    const name = await this.availableName(packageTitle(expert.manifest.name));
+    return {
+      ...expert,
+      page_name: name,
+      source,
+      review_token: this.token(["install", pageId, source, name, expert.sha256]),
+    };
+  }
+
+  async install(pageId: string, archive: Buffer, source: InstallSource, token: string) {
+    return this.change(async () => {
+      const review = await this.reviewInstall(pageId, archive, source);
+      this.verifyToken(token, review.review_token);
+      return this.finish(pageId, review.page_name, review.files, "installed");
+    });
+  }
+
+  async create(pageId: string, name: string, description: string, instructions: string) {
+    return this.change(async () => {
+      await this.requireBlankPage(pageId);
+      return this.finish(pageId, await this.availableName(name), newExpertFiles(slug(name), description, instructions), "owner_created");
+    });
+  }
+
+  async settings(pageId: string) {
+    const instanceId = await this.instanceId(pageId);
+    const root = await this.packageRoot(instanceId);
+    const record = installRecordSchema.parse(JSON.parse(await readFile(path.join(root, "..", "install-record.json"), "utf8")));
+    if (record.instance_id !== instanceId) {
+      throw new ExpertPackageError("This Expert's install record is invalid.");
+    }
+    return { ...validateExpertFiles(await this.readFiles(root)), record };
+  }
+
+  async instructions(pageId: string): Promise<string> {
+    const expert = await this.settings(pageId);
+    const instructions = expert.files.find((file) => file.path === expert.instructions_path)?.content ?? "";
+    const supportingFiles = expert.files.filter((file) => file.path !== "plugin.json" && file.path !== expert.instructions_path);
+    if (supportingFiles.length === 0) {
+      return instructions;
+    }
+    const packageRoot = `plugins/${expert.record.instance_id}/package`;
+    return [
+      instructions,
+      "## Files in this Expert's package",
+      "Use memory_read with the paths below to read a skill the owner requests or to consult relevant references or templates.",
+      ...supportingFiles.map((file) => `- ${packageRoot}/${file.path}`),
+    ].join("\n\n");
+  }
+
+  async saveFile(pageId: string, fileName: string, content: string) {
+    return this.change(async () => {
+      const expert = await this.settings(pageId);
+      if (!expert.files.some((file) => file.path === fileName)) {
+        throw new ExpertPackageError("This file is not part of the Expert.");
+      }
+      const files = expert.files.map((file) => file.path === fileName ? { path: fileName, content } : file);
+      validateExpertFiles(files);
+      const root = await this.packageRoot(expert.record.instance_id);
+      await writeMemoryFileAtomically(path.join(root, fileName), content);
+      await commitMemoryChange(this.memoryRoot, `Update Expert file ${fileName}`);
+    });
+  }
+
+  async copyWorkFileAsReference(pageId: string, source: string, reviewedContent: string): Promise<void> {
+    return this.change(async () => {
+      const expert = await this.settings(pageId);
+      const content = await this.projects.readExpertWorkFile(pageId, source);
+      if (content !== reviewedContent) {
+        throw new ExpertPackageError("This file changed. Reopen it in Your Files and review the current text.");
+      }
+      const filename = path.posix.basename(source.trim().replace(/\\/gu, "/"));
+      const reference = path.posix.join(path.posix.dirname(expert.instructions_path), "references", filename);
+      if (expert.files.some((file) => file.path === reference)) {
+        throw new ExpertPackageError("This Expert already has a reference file with that name.");
+      }
+      validateExpertFiles([...expert.files, { path: reference, content }]);
+      const root = await this.packageRoot(expert.record.instance_id);
+      await writeMemoryFileAtomically(path.join(root, reference), content, { exclusive: true });
+      await commitMemoryChange(this.memoryRoot, `Copy ${filename} into Expert reference files`).catch(() => {});
+    });
+  }
+
+  async reviewExport(pageId: string) {
+    const expert = await this.settings(pageId);
+    const archive = await writeExpertArchive(expert.files);
+    const digest = createHash("sha256").update(archive).digest("hex");
+    return {
+      expert,
+      digest,
+      archive,
+      review_token: this.token(["export", pageId, expert.record.instance_id, digest]),
+    };
+  }
+
+  async export(pageId: string, token: string) {
+    const review = await this.reviewExport(pageId);
+    this.verifyToken(token, review.review_token);
+    return { name: review.expert.manifest.name, archive: review.archive };
+  }
+
+  private async finish(
+    pageId: string,
+    pageName: string,
+    files: ExpertFile[],
+    acquisitionSource: InstallRecord["acquisition_source"],
+    instanceId: string = randomUUID(),
+    pageFiles: PageFiles = blankPageFiles,
+  ): Promise<GatewayProject> {
+    const expert = validateExpertFiles(files);
+    const instancePath = resolveMemoryPath(this.memoryRoot, `plugins/${instanceId}`);
+    const pagePath = resolveMemoryPath(this.memoryRoot, `documents/${pageId}`);
+    const before = await lstat(pagePath).catch((error: unknown) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        return null;
+      }
+      throw error;
+    });
+    if (before) {
+      throw new ExpertPackageError("This page already has files. Choose a new blank page.");
+    }
+    const transactionPath = resolveMemoryPath(this.memoryRoot, `${transactionFolder}/${pageId}.json`);
+    await writeMemoryFileAtomically(transactionPath, JSON.stringify({ page_id: pageId, instance_id: instanceId }) + "\n");
+    let completed: GatewayProject;
+    try {
+      await mkdir(instancePath, { recursive: true });
+      for (const file of expert.files) {
+        await writeMemoryFileAtomically(path.join(instancePath, "package", file.path), file.content);
+      }
+      const record: InstallRecord = {
+        instance_id: instanceId,
+        type: "expert",
+        package_name: expert.manifest.name,
+        acquisition_source: acquisitionSource,
+        installed_at: new Date().toISOString(),
+        installed_version_label: expert.manifest.version ?? "unversioned",
+      };
+      await writeMemoryFileAtomically(path.join(instancePath, "install-record.json"), JSON.stringify(record, null, 2) + "\n");
+      await writeMemoryFileAtomically(path.join(pagePath, "AGENT.md"), `# ${pageName}\n\nExpert instructions: plugins/${instanceId}/package/${expert.instructions_path}\n`);
+      for (const [fileName, content] of pageFiles) {
+        await writeMemoryFileAtomically(path.join(pagePath, fileName), content);
+      }
+      completed = await this.projects.completeExpertPage(pageId, instanceId, pageName);
+    } catch (error) {
+      await this.removeUncommittedInstall(pageId, instanceId);
+      await rm(transactionPath, { force: true });
+      throw error;
+    }
+    await rm(transactionPath, { force: true }).catch(() => {});
+    await commitMemoryChange(this.memoryRoot, `Save Expert ${expert.manifest.name}`).catch(() => {});
+    return completed;
+  }
+
+  private async removeUncommittedInstall(pageId: string, instanceId: string): Promise<void> {
+    await rm(resolveMemoryPath(this.memoryRoot, `plugins/${instanceId}`), { recursive: true, force: true });
+    const directory = resolveMemoryPath(this.memoryRoot, `documents/${pageId}`);
+    const files = new Set<string>(["AGENT.md", ...blankPageFiles.map(([fileName]) => fileName)]);
+    const entries = await readdir(directory).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      // A process can stop before an atomic write renames its temporary file.
+      const temporaryWrite = /^\.(.+)\.[0-9a-f-]{36}\.tmp$/u.exec(entry);
+      if (files.has(entry) || (temporaryWrite && files.has(temporaryWrite[1]!))) {
+        await rm(path.join(directory, entry), { force: true });
+      }
+    }
+    await rmdir(directory).catch((error: unknown) => {
+      if (!(error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTEMPTY"))) {
+        throw error;
+      }
+    });
+  }
+
+  private async availableName(desiredName: string): Promise<string> {
+    const { projects } = await this.projects.listProjects();
+    const existing = new Set(projects.map((page) => page.name.toLowerCase()));
+    let name = desiredName;
+    for (let number = 2; existing.has(name.toLowerCase()); number += 1) {
+      name = `${desiredName} ${number}`;
+    }
+    return name;
+  }
+
+  private async requireBlankPage(id: string): Promise<void> {
+    requireUuid(id);
+    if ((await this.projects.getProject(id))?.expert_instance_id !== null) {
+      throw new ExpertPackageError("Choose a blank page to install or create an Expert.");
+    }
+  }
+
+  private async instanceId(pageId: string): Promise<string> {
+    const project = await this.projects.getProject(pageId);
+    if (!project?.expert_instance_id) {
+      throw new ExpertPackageError("This page does not have an Expert.");
+    }
+    return project.expert_instance_id;
+  }
+
+  private async packageRoot(instanceId: string): Promise<string> {
+    const expected = path.join(await realpath(this.memoryRoot), "plugins", instanceId, "package");
+    if (await realpath(expected) !== expected) {
+      throw new ExpertPackageError("The Expert package points outside its expected location.");
+    }
+    return expected;
+  }
+
+  private async readFiles(root: string, relative = ""): Promise<ExpertFile[]> {
+    const files: ExpertFile[] = [];
+    for (const entry of await readdir(path.join(root, relative), { withFileTypes: true })) {
+      const file = relative ? `${relative}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        files.push(...await this.readFiles(root, file));
+      } else if (entry.isFile()) {
+        const location = path.join(root, file);
+        const details = await lstat(location);
+        if (details.nlink !== 1 || (details.mode & 0o111) !== 0 || details.size > 256 * 1024) {
+          throw new ExpertPackageError("The Expert contains a linked, executable, or oversized file.");
+        }
+        const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readFile(location));
+        files.push({ path: file, content });
+      } else {
+        throw new ExpertPackageError("The Expert contains a link or special file.");
+      }
+    }
+    return files;
+  }
+
+  private token(details: string[]): string {
+    return createHmac("sha256", this.tokenKey).update(JSON.stringify(details)).digest("hex");
+  }
+
+  private verifyToken(received: string, expected: string): void {
+    if (!/^[a-f0-9]{64}$/u.test(received) ||
+        !timingSafeEqual(Buffer.from(received, "hex"), Buffer.from(expected, "hex"))) {
+      throw new ExpertPackageError("The Expert changed or the review expired. Review it again.");
+    }
+  }
+
+  private change<T>(operation: () => Promise<T>): Promise<T> {
+    const pending = this.pendingChange.then(operation);
+    this.pendingChange = pending.then(() => undefined, () => undefined);
+    return pending;
+  }
+}

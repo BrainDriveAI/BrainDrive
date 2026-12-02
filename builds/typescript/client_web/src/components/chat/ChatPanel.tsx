@@ -41,6 +41,10 @@ type ChatPanelProps = {
   onConversationComplete?: (conversationId: string) => void;
   messageMetadata?: Record<string, unknown>;
   contentOverride?: ReactNode;
+  showCurrentPlace?: boolean;
+  showComposer?: boolean;
+  emptyContent?: ReactNode;
+  hostContent?: ReactNode;
   onSendMessage?: () => void;
   onOpenSettings?: () => void;
 };
@@ -66,6 +70,10 @@ export default function ChatPanel({
   onConversationComplete,
   messageMetadata,
   contentOverride,
+  showCurrentPlace = true,
+  showComposer = true,
+  emptyContent,
+  hostContent,
   onSendMessage,
   onOpenSettings
 }: ChatPanelProps) {
@@ -76,6 +84,7 @@ export default function ChatPanel({
   const [historyMessages, setHistoryMessages] = useState<Message[]>([]);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
   const wasLoadingRef = useRef(false);
   const completedConversationIdRef = useRef<string | null>(null);
   const hasUsedToolRef = useRef(false);
@@ -88,6 +97,7 @@ export default function ChatPanel({
     conversationId,
     toolStatus,
     pendingApprovals,
+    resolveApproval,
     contextWindowWarning,
     append,
     stop,
@@ -195,7 +205,7 @@ export default function ChatPanel({
   const visibleRecoveryMessage = isProviderError
     ? "The model connection was interrupted. Try again, or open settings if this keeps happening."
     : visibleChatError;
-  const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading;
+  const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading && !hostContent;
   const shouldShowConversation = contentOverride === undefined;
 
   function resetErrorPresentation() {
@@ -244,7 +254,7 @@ export default function ChatPanel({
     ? null
     : createPortal(
         <div
-          className="pointer-events-none fixed inset-x-0 z-40 md:hidden"
+          className={`pointer-events-none fixed inset-x-0 z-40 md:hidden ${showComposer ? "" : "hidden"}`}
           style={{ bottom: "var(--keyboard-inset)" }}
         >
           <Composer
@@ -257,7 +267,7 @@ export default function ChatPanel({
       );
 
   const mobileComposerVar = {
-    "--mobile-composer-height": `${mobileComposerHeight}px`
+    "--mobile-composer-height": `${showComposer ? mobileComposerHeight : 0}px`
   } as CSSProperties;
 
   const isYourAgent = !activeProjectId || isRootAgentProjectId(activeProjectId);
@@ -279,7 +289,7 @@ export default function ChatPanel({
         />
       )}
 
-      {contentOverride === undefined ? (
+      {showCurrentPlace && contentOverride === undefined ? (
         <div
           aria-label="Current place"
           className="flex shrink-0 items-center gap-3 border-b border-bd-border/70 bg-bd-bg-chat/80 px-4 py-2.5 sm:px-6"
@@ -294,8 +304,9 @@ export default function ChatPanel({
       <div style={{ flex: '1 1 0%', minHeight: 0, position: 'relative' }}>
         <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
           {shouldShowConversation ? (shouldShowEmptyState ? (
-            <EmptyState
+            emptyContent ?? <EmptyState
               projectId={activeProjectId}
+              projectName={activeProjectName}
               onSuggestionClick={(suggestion) => append(suggestion, { metadata: messageMetadata })}
             />
           ) : (
@@ -304,6 +315,31 @@ export default function ChatPanel({
               isTyping={showTypingFeedback}
               typingStatus={typingStatus}
             >
+              {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
+              {pendingApprovals.filter((approval) => approval.toolName === "expert_save_draft").map((approval) => (
+                <section key={approval.requestId} aria-label="Review Expert draft"
+                  className="mx-auto max-w-[780px] space-y-3 rounded-xl border border-bd-border bg-bd-bg-secondary p-4">
+                  <h2 className="font-heading">Save this Expert?</h2>
+                  <pre className="whitespace-pre-wrap break-words text-sm">{approval.summary}</pre>
+                  <div className="flex flex-wrap gap-3">
+                    <button type="button" className="min-h-11 rounded-md bg-bd-amber px-3 py-2 text-bd-bg-primary"
+                      onClick={() => {
+                        setApprovalError(null);
+                        void resolveApproval(approval.requestId, "approved").catch(() => {
+                          setApprovalError("BrainDrive couldn't save the Expert. Try again.");
+                        });
+                      }}>Save Expert</button>
+                    <button type="button" className="min-h-11 rounded-md border border-bd-border px-3 py-2"
+                      onClick={() => {
+                        setApprovalError(null);
+                        void resolveApproval(approval.requestId, "denied").catch(() => {
+                          setApprovalError("BrainDrive couldn't dismiss the draft. Try again.");
+                        });
+                      }}>Keep talking</button>
+                  </div>
+                  {approvalError ? <p role="alert">{approvalError}</p> : null}
+                </section>
+              ))}
               {contextWindowWarning && !visibleChatError && (
                 <div className="mx-auto w-full max-w-[780px] py-2">
                   <div className="rounded-xl border border-bd-amber/40 bg-bd-amber/10 px-4 py-3 text-sm text-bd-text-primary">
@@ -337,7 +373,7 @@ export default function ChatPanel({
           )) : contentOverride}
         </div>
       </div>
-      <div className="hidden md:block">
+      <div className={showComposer ? "hidden md:block" : "hidden"}>
         <Composer {...composerProps} />
       </div>
       {mobileComposer}

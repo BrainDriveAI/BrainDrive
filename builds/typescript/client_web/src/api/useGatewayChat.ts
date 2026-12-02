@@ -629,12 +629,15 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               });
               recordActivity({
                 type: "approval-request",
-                message: `Auto-approving ${humanizeToolName(event.tool_name)}`,
+                message: event.tool_name === "expert_save_draft" ? "Review your Expert before saving" : `Auto-approving ${humanizeToolName(event.tool_name)}`,
               });
               if (isActive()) {
                 setToolStatus(event.tool_name);
               } else {
                 updateBackground(() => ({ toolStatus: event.tool_name }));
+              }
+              if (event.tool_name === "expert_save_draft") {
+                break;
               }
               try {
                 await submitApprovalDecision(event.request_id, "approved");

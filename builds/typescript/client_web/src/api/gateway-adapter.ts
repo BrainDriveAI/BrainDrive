@@ -71,6 +71,7 @@ type GatewayProject = {
   name: string;
   icon: string;
   conversation_id: string | null;
+  expert_instance_id?: string | null;
 };
 
 type ProjectListResponse = {
@@ -369,7 +370,8 @@ export async function listProjects(): Promise<Project[]> {
     id: project.id,
     name: project.name,
     icon: project.icon,
-    conversationId: project.conversation_id
+    conversationId: project.conversation_id,
+    ...(project.expert_instance_id !== undefined ? { expertInstanceId: project.expert_instance_id } : {}),
   }));
 }
 
@@ -512,27 +514,6 @@ export async function writeFileContent(
   if (!response.ok) {
     throw await toGatewayError(response);
   }
-}
-
-export async function createProject(name: string, icon = "folder"): Promise<Project> {
-  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/projects`, {
-    method: "POST",
-    headers: withLocalOwnerHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ name, icon })
-  });
-
-  if (!response.ok) {
-    throw await toGatewayError(response);
-  }
-
-  const project = (await response.json()) as GatewayProject;
-
-  return {
-    id: project.id,
-    name: project.name,
-    icon: project.icon,
-    conversationId: project.conversation_id
-  };
 }
 
 export async function renameProject(id: string, name: string): Promise<void> {

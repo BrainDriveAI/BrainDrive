@@ -142,6 +142,7 @@ export async function importMigrationArchive(
   options: {
     memoryRoot: string;
     secretsPaths?: SecretsPaths;
+    validateMemory?: (stagedMemoryRoot: string) => Promise<void>;
   }
 ): Promise<MigrationImportResult> {
   const workspace = await mkdtemp(path.join(tmpdir(), "paa-migration-import-"));
@@ -162,6 +163,7 @@ export async function importMigrationArchive(
 
     const layout = await resolveImportLayout(extractedRoot);
     await copyDirectoryContents(layout.memoryRoot, stagedMemoryRoot, { skipGit: true });
+    await options.validateMemory?.(stagedMemoryRoot);
     await mkdir(options.memoryRoot, { recursive: true });
     await copyDirectoryContents(options.memoryRoot, rollbackMemoryRoot, { skipGit: true });
 

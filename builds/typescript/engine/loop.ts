@@ -407,11 +407,13 @@ export async function* runAgentLoop(
 
       if (tool.requiresApproval && options.approvalMode !== "auto-approve") {
         const requestId = crypto.randomUUID();
+        const summary = tool.approvalSummary?.(toolCall.input) ??
+          `${toolCall.name} on ${String(toolCall.input.path ?? "requested path")}`;
         yield {
           type: "approval-request",
           request_id: requestId,
           tool_name: toolCall.name,
-          summary: `${toolCall.name} on ${String(toolCall.input.path ?? "requested path")}`,
+          summary,
         };
         auditLog("approval.request", { request_id: requestId, tool: toolCall.name });
         const decision = await approvalStore.create({
@@ -419,7 +421,7 @@ export async function* runAgentLoop(
           toolCallId: toolCall.id,
           conversationId: request.metadata.conversation_id ?? "",
           toolName: toolCall.name,
-          summary: `${toolCall.name} on ${String(toolCall.input.path ?? "requested path")}`,
+          summary,
           createdAt: new Date().toISOString(),
         });
         yield {

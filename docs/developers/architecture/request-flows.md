@@ -45,6 +45,9 @@ For the PAA v1 boundary, the gateway also asks the Auth service to authorize eac
 - Memory tools may write/delete owner memory and create Git commits. Their declarations and auth context determine approval and permission behavior.
 - Provider credentials are resolved from environment references or the encrypted vault and are passed to the adapter in memory; they are not conversation content.
 
+An Expert turn uses the page's validated instructions and the local Memory tool set. The Starter can propose a draft on a blank page. The host saves it only after the owner selects Save Expert in the draft card. An explicit chat request to restore a named page file uses its saved Memory history.
+
+
 ## Trace B — public `/config` mode discovery bypasses auth and the engine
 
 ### Participants

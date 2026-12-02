@@ -1,0 +1,678 @@
+import { ArrowLeft, ArrowUpRight, FilePlus, FileText, ShieldCheck, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+
+import {
+  createExpert, createExpertWorkFile, downloadExpertExport, getExpertSettings, installExpert,
+  readExpertFile, reviewExpertExport, reviewExpertInstall, saveExpertFile,
+  type ExpertDraft, type ExpertExportReview, type ExpertFile, type ExpertInstallReview,
+  type ExpertSettings, type InstallSource,
+} from "@/api/expert-adapter";
+import { deleteProject } from "@/api/gateway-adapter";
+import { formatFileSavedAt, sidebarFileLabel } from "@/components/layout/sidebar-labels";
+import type { Project, ProjectFile } from "@/types/ui";
+
+export type ExpertPageView = "chat" | "files" | "settings";
+
+const focus = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-bd-amber";
+const button = `min-h-11 rounded-lg border border-bd-border px-4 py-2 text-sm hover:bg-bd-bg-hover disabled:opacity-50 ${focus}`;
+const primary = `min-h-11 rounded-lg bg-bd-amber px-4 py-2 text-sm font-medium text-bd-bg-primary hover:bg-bd-amber-hover disabled:opacity-50 ${focus}`;
+const field = `mt-1 block w-full rounded-lg border border-bd-border bg-bd-bg-primary px-3 py-2 text-sm ${focus}`;
+const maxWorkFileLength = 200_000;
+const memoryNotice = "Like every Expert, this one can read all of your Memory through Your Agent, and the AI model you chose sees whatever is sent to it. It has no web search or other outside tools. It can add notes, plans and what it learns. It cannot change your preferences, instructions or other Experts without your approval.";
+
+function ErrorNotice({ error }: { error: string | null }) {
+  return error ? <p role="alert" className="text-sm text-red-400">{error}</p> : null;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : "That action couldn't be completed.";
+}
+
+export function ExpertPage({
+  page, view, files, loadingFiles, filesError, openFile, onSaved, onDeleted, onCreate, onBack, onDirtyChange, onFilesChanged, onShare,
+  startInstall, onInstall, onCancelInstall,
+}: {
+  page: Project;
+  view: ExpertPageView;
+  files: ProjectFile[];
+  loadingFiles: boolean;
+  filesError: boolean;
+  openFile: (file: ProjectFile) => void;
+  onSaved: () => void;
+  onDeleted: () => void;
+  onCreate: () => void;
+  onBack: () => void;
+  onDirtyChange: (dirty: boolean) => void;
+  onFilesChanged: () => Promise<ProjectFile[]>;
+  onShare: (review: ExpertExportReview) => void;
+  startInstall: boolean;
+  onInstall: () => void;
+  onCancelInstall: () => void;
+}) {
+  const blank = page.expertInstanceId === null;
+  const title = view === "files" ? "Your Files" : view === "settings" ? "Page Settings" : "New page";
+  return (
+    <section aria-label={title} className="flex h-full min-h-0 flex-col bg-bd-bg-chat pb-[var(--mobile-composer-height,0px)] md:pb-0">
+      {view !== "chat" ? <header className="shrink-0 border-b border-bd-border px-4 py-4 sm:px-8">
+        <div className="mx-auto flex max-w-[780px] flex-wrap items-center justify-between gap-2">
+          <h1 className="font-heading text-xl text-bd-text-heading">{title}</h1>
+            <button type="button" onClick={onBack}
+              className={`flex items-center gap-2 rounded-md p-2 text-sm text-bd-text-secondary hover:bg-bd-bg-hover ${focus}`}>
+              <ArrowLeft size={16} aria-hidden="true" /> Back to Your Expert
+            </button>
+        </div>
+      </header> : null}
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8 sm:py-8">
+        <div className="mx-auto max-w-[780px] space-y-7">
+          {view === "files" ? (
+            <ExpertFiles page={page} files={files} loading={loadingFiles} failed={filesError} openFile={openFile} onFilesChanged={onFilesChanged} onDirtyChange={onDirtyChange} />
+          ) : blank && view === "settings" ? (
+            <>
+              <p className="text-sm text-bd-text-secondary">What shapes this page.</p>
+              <ContentSection title="What this Expert comes with">
+                <div className="rounded-lg border border-dashed border-bd-border p-5 text-sm text-bd-text-secondary">
+                  <p>This page has no Expert yet.</p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button type="button" className={primary} onClick={onCreate}>Create an Expert</button>
+                    <button type="button" className={button} onClick={onInstall}>Install an Expert</button>
+                  </div>
+                </div>
+              </ContentSection>
+            </>
+          ) : blank ? (
+            <BlankExpertPage pageId={page.id} onSaved={onSaved} onCreate={onCreate} startInstall={startInstall}
+              onCancelInstall={onCancelInstall} onDirtyChange={onDirtyChange} />
+          ) : (
+            <ExpertPageSettings page={page} onDeleted={onDeleted} onDirtyChange={onDirtyChange} onShare={onShare} />
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ContentSection({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+  return <section aria-label={title}>
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+      <h2 className="font-heading text-base text-bd-text-heading">{title}</h2>
+      {action}
+    </div>
+    {children}
+  </section>;
+}
+
+type FileRow = {
+  path: string;
+  label: string;
+  description?: string;
+  savedAt?: string;
+  open: () => void;
+};
+
+function FileList({ rows, empty, disabled }: { rows: FileRow[]; empty?: string; disabled?: boolean }) {
+  if (rows.length === 0) {
+    return empty ? <p className="rounded-lg border border-dashed border-bd-border p-5 text-sm leading-relaxed text-bd-text-secondary">{empty}</p> : null;
+  }
+  return <ul className="divide-y divide-bd-border rounded-lg border border-bd-border">
+    {rows.map((row) => (
+      <li key={row.path}>
+        <button type="button" onClick={row.open} title={row.path} disabled={disabled}
+          aria-label={row.label}
+          className={`flex w-full items-center gap-3 rounded-lg px-3 py-4 text-left hover:bg-bd-bg-secondary disabled:opacity-60 ${focus}`}>
+          <FileText size={18} className="shrink-0 text-bd-text-secondary" aria-hidden="true" />
+          <span className="min-w-0 flex-1">
+            <span className="block break-words text-sm text-bd-text-primary">{row.label}</span>
+            {row.description ? <span className="mt-1 block break-words text-xs text-bd-text-secondary">{row.description}</span> : null}
+            {row.savedAt ? <time dateTime={row.savedAt} className="mt-0.5 block text-xs text-bd-text-secondary">
+              Saved {formatFileSavedAt(row.savedAt)}
+            </time> : null}
+          </span>
+          <ArrowUpRight size={16} className="shrink-0 text-bd-text-secondary" aria-hidden="true" />
+        </button>
+      </li>
+    ))}
+  </ul>;
+}
+
+function ExpertFiles({ page, files, loading, failed, openFile, onFilesChanged, onDirtyChange }: {
+  page: Project; files: ProjectFile[]; loading: boolean; failed: boolean; openFile: (file: ProjectFile) => void;
+  onFilesChanged: () => Promise<ProjectFile[]>; onDirtyChange: (dirty: boolean) => void;
+}) {
+  const [addingFile, setAddingFile] = useState(false);
+  if (loading) return <p role="status">Loading your files…</p>;
+  if (failed) return <p role="alert">Your files couldn’t be loaded. Reopen this page to try again.</p>;
+
+  const shortcuts = new Map([
+    ["spec.md", "What you want to achieve"],
+    ["plan.md", "Your approach and next steps"],
+    ["journal.md", "Notes and progress over time"],
+  ]);
+  const shortcutFiles = [...shortcuts.keys()].flatMap((name) => files.filter((file) => file.name === name));
+  const work = files.filter((file) => !shortcuts.has(file.name) && file.name !== "AGENT.md");
+  function fileRow(file: ProjectFile): FileRow {
+    return {
+      path: file.path, label: sidebarFileLabel(file, page.id), description: shortcuts.get(file.name), savedAt: file.last_saved_at,
+      open: () => openFile(file),
+    };
+  }
+  return <>
+    {shortcutFiles.length ? <section aria-label="Goals, Plan and Journal">
+      <FileList rows={shortcutFiles.map(fileRow)} />
+    </section> : null}
+    <ContentSection title="Your work" action={page.expertInstanceId && !addingFile ? (
+      <button type="button" onClick={() => setAddingFile(true)} className={`flex items-center gap-2 ${button}`}>
+        <FilePlus size={16} aria-hidden="true" />New file
+      </button>
+    ) : undefined}>
+      {addingFile ? <NewWorkFile pageId={page.id} onDirtyChange={onDirtyChange} onClose={() => setAddingFile(false)}
+        onSaved={() => { void onFilesChanged().catch(() => {}); }} /> : null}
+      <FileList rows={work.map(fileRow)} empty="No outputs saved yet. Briefs, documents, and other work saved for this page will appear here." />
+    </ContentSection>
+  </>;
+}
+
+function NewWorkFile({ pageId, onClose, onSaved, onDirtyChange }: {
+  pageId: string; onClose: () => void; onSaved: () => void; onDirtyChange: (dirty: boolean) => void;
+}) {
+  const [name, setName] = useState("");
+  const [text, setText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  function close() {
+    onDirtyChange(false);
+    onClose();
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const slug = name.normalize("NFKC").trim().toLowerCase().replace(/\.md$/u, "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/gu, "");
+    if (!slug) {
+      setError("Enter a file name that contains a letter or number.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await createExpertWorkFile(pageId, `${slug}.md`, text);
+      onSaved();
+      close();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <form onSubmit={(event) => void save(event)} className="mb-3 space-y-3 rounded-lg border border-bd-border p-4">
+    <p className="text-sm text-bd-text-secondary">Text is saved as written. Pasted spreadsheet cells are kept as a table. This file stays in Your Memory when you share the Expert.</p>
+    <label className="block text-sm">File name
+      <input required maxLength={120} className={field} value={name} onChange={(event) => {
+        setName(event.target.value);
+        onDirtyChange(Boolean(event.target.value || text));
+      }} />
+    </label>
+    <label className="block text-sm">Paste or type your text
+      <textarea required rows={6} maxLength={maxWorkFileLength} value={text} className={field} onChange={(event) => {
+        setText(event.target.value);
+        onDirtyChange(Boolean(name || event.target.value));
+      }} onPaste={(event) => {
+        const pasted = event.clipboardData.getData("text/plain");
+        if (pasted.length > maxWorkFileLength) return;
+        const rows = pasted.replace(/\r\n?/gu, "\n").replace(/\n+$/u, "").split("\n");
+        if (rows.length < 2 || !rows.every((row) => row.includes("\t"))) return;
+        const cells = rows.map((row) => row.split("\t").map((cell) => cell.trim().replace(/\|/gu, "\\|")));
+        const width = cells.reduce((largest, row) => Math.max(largest, row.length), 0);
+        if (cells.length * (width * 3 + 4) > maxWorkFileLength) return;
+        const table = cells.map((row) => `| ${Array.from({ length: width }, (_, index) => row[index] ?? "").join(" | ")} |`);
+        table.splice(1, 0, `|${" --- |".repeat(width)}`);
+        const input = event.currentTarget;
+        const next = text.slice(0, input.selectionStart) + table.join("\n") + text.slice(input.selectionEnd);
+        if (next.length > maxWorkFileLength) return;
+        event.preventDefault();
+        setText(next);
+        onDirtyChange(true);
+      }} />
+    </label>
+    <ErrorNotice error={error} />
+    <div className="flex flex-wrap gap-2">
+      <button type="submit" className={primary} disabled={saving}>Save file</button>
+      <button type="button" className={button} disabled={saving} onClick={close}>Cancel</button>
+    </div>
+  </form>;
+}
+
+function BlankExpertPage({
+  pageId, onSaved, onCreate, startInstall, onCancelInstall, onDirtyChange,
+}: {
+  pageId: string; onSaved: () => void; onCreate: () => void; startInstall: boolean; onCancelInstall: () => void;
+  onDirtyChange: (dirty: boolean) => void;
+}) {
+  const [mode, setMode] = useState<"choose" | "create" | "install">(startInstall ? "install" : "choose");
+  const [draft, setDraft] = useState<ExpertDraft>({ name: "", description: "", instructions: "" });
+  const fileInput = useRef<HTMLInputElement>(null);
+  const source = useRef<InstallSource>("forum");
+  const [elsewhere, setElsewhere] = useState(false);
+  const [understood, setUnderstood] = useState(false);
+  const [review, setReview] = useState<{ archive: string; result: ExpertInstallReview } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function perform(action: () => Promise<void>) {
+    setError(null);
+    setBusy(true);
+    try {
+      await action();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void perform(async () => {
+      await createExpert(pageId, draft);
+      onDirtyChange(false);
+      onSaved();
+    });
+  }
+
+  function updateDraft(next: ExpertDraft) {
+    setDraft(next);
+    onDirtyChange(Boolean(next.name || next.description || next.instructions));
+  }
+
+  const result = review?.result;
+  return (
+    <ExpertReviewCard label={result ? "From BrainDrive: review before installing" : "From BrainDrive"} tone={result ? "review" : "plain"}>
+      {mode === "choose" ? (
+        <>
+          <p>Do you want to create an Expert for this page, or install one?</p>
+          <div className="flex flex-wrap gap-2">
+            <button className={primary} onClick={onCreate}>Create an Expert</button>
+            <button className={button} onClick={() => setMode("install")}>Install an Expert</button>
+          </div>
+          <p className="text-xs text-bd-text-secondary">
+            Create builds a new Expert by talking it through, and can use what's already in your BrainDrive.
+          </p>
+          <button className="text-xs text-bd-text-secondary underline underline-offset-2 hover:text-bd-text-primary" onClick={() => setMode("create")}>Enter a draft</button>
+        </>
+      ) : mode === "create" ? (
+        <form onSubmit={save} className="space-y-4">
+          <p>Let’s create your Expert. What should it help with?</p>
+          <label className="block text-sm">
+            Expert name
+            <input required maxLength={120} className={field} value={draft.name}
+              onChange={(event) => updateDraft({ ...draft, name: event.target.value })} />
+          </label>
+          <label className="block text-sm">
+            What it helps with
+            <input required maxLength={1024} className={field} value={draft.description}
+              onChange={(event) => updateDraft({ ...draft, description: event.target.value })} />
+          </label>
+          <label className="block text-sm">
+            Instructions
+            <textarea required rows={6} className={field} value={draft.instructions}
+              onChange={(event) => updateDraft({ ...draft, instructions: event.target.value })} />
+          </label>
+          <button className={primary} disabled={busy}>Save Expert</button>
+        </form>
+      ) : result && review ? (
+        <>
+          <h2 className="font-heading text-lg text-bd-text-heading">Review {result.page_name}</h2>
+          <p className="font-semibold text-bd-text-heading">These instructions will guide this page’s Expert.</p>
+          <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-bd-bg-primary p-3 text-xs leading-relaxed">
+            {result.files.find((file) => file.path === result.instructions_path)?.content}
+          </pre>
+          <FactList rows={[
+            ["Creator", result.manifest.author?.name ? `The file says it’s by ${result.manifest.author.name}. BrainDrive can’t check this.` : "The file doesn't say who made it."],
+            ["License", result.manifest.license ?? "None supplied"],
+            ["Fingerprint", result.sha256],
+            ["Skills", result.skills.map((skill) => humanize(skill.name)).join(", ")],
+            ["Source", source.current === "forum" ? "You said you got this from the BrainDrive forum. BrainDrive can’t check that." : "Somewhere else. Not reviewed by BrainDrive."],
+          ]} />
+          <p>{memoryNotice}</p>
+          <p>Installing sets up this page as {result.page_name}. Review the package before continuing.</p>
+          <ReviewFiles files={result.files} />
+          <button className={primary} disabled={busy} onClick={() => void perform(async () => {
+            await installExpert(pageId, review.archive, source.current, result.review_token);
+            onSaved();
+          })}>Install</button>
+        </>
+      ) : (
+        <>
+          <p>Install an Expert from the BrainDrive community forum.</p>
+          <p className="text-sm text-bd-text-secondary">
+            Experts posted on the <a href="https://community.braindrive.ai" target="_blank" rel="noreferrer" className="text-bd-amber underline underline-offset-2">BrainDrive forum</a> have been reviewed by the BrainDrive team,
+            including an AI review. Download the file from the post, then choose it here.
+          </p>
+          <button className={primary} disabled={busy} onClick={() => {
+            source.current = "forum";
+            fileInput.current?.click();
+          }}>Choose the file you downloaded</button>
+          <p className="text-xs text-bd-text-secondary">BrainDrive checks the file first.</p>
+          <button type="button" aria-expanded={elsewhere} onClick={() => {
+            setElsewhere(!elsewhere);
+            setUnderstood(false);
+          }} className="text-xs text-bd-text-secondary underline underline-offset-2 hover:text-bd-text-primary">Install from somewhere else</button>
+          {elsewhere ? (
+            <div className="space-y-2 rounded-lg border border-bd-amber/60 p-3 text-sm">
+              <p className="text-bd-amber">BrainDrive has not reviewed files from anywhere else, including GitHub.</p>
+              <p>An Expert can read Your Memory and shape what the AI tells you. Only install it if you trust who made it.</p>
+              <label>
+                <input type="checkbox" checked={understood} onChange={(event) => setUnderstood(event.target.checked)} />
+                {" "}I understand. Install at my own risk.
+              </label>
+              <div>
+                <button className={button} disabled={busy || !understood} onClick={() => {
+                  source.current = "elsewhere";
+                  fileInput.current?.click();
+                }}>Choose plugin file</button>
+              </div>
+            </div>
+          ) : null}
+            <input ref={fileInput} type="file" accept=".zip,application/zip" aria-label="Choose a plugin file" className="sr-only" tabIndex={-1}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                const selectedSource = source.current;
+                if (file && (selectedSource === "forum" || understood)) {
+                  void perform(async () => {
+                    const archive = await readExpertFile(file);
+                    setReview({ archive, result: await reviewExpertInstall(pageId, archive, selectedSource) });
+                  });
+                }
+              }} />
+        </>
+      )}
+      {mode !== "choose" ? (
+        <button className={button} disabled={busy} onClick={() => {
+          setMode("choose");
+          setReview(null);
+          setUnderstood(false);
+          setElsewhere(false);
+          setError(null);
+          setDraft({ name: "", description: "", instructions: "" });
+          onDirtyChange(false);
+          onCancelInstall();
+        }}>Cancel</button>
+      ) : null}
+      <ErrorNotice error={error} />
+    </ExpertReviewCard>
+  );
+}
+
+function ReviewFiles({ files }: { files: ExpertFile[] }) {
+  return (
+    <div className="space-y-1">
+      {files.map((file) => (
+        <details key={file.path} className="rounded-md border border-bd-border p-2 text-sm">
+          <summary className="cursor-pointer break-words">{file.path}</summary>
+          <pre className="mt-2 whitespace-pre-wrap break-words">{file.content}</pre>
+        </details>
+      ))}
+    </div>
+  );
+}
+
+const sourceLabels = {
+  included: "Included with BrainDrive",
+  owner_created: "Made by you",
+  installed: "Installed from a plugin file",
+};
+
+function humanize(name: string): string {
+  return name.replace(/[-_]+/gu, " ").replace(/^./u, (first) => first.toUpperCase());
+}
+
+function packageFileLabel(path: string): string {
+  const fileName = path.split("/").at(-1) ?? path;
+  if (fileName === "spec.md") return "Goals template";
+  if (fileName === "plan.md") return "Plan template";
+  if (fileName === "journal.md") return "Journal template";
+  return humanize(fileName.replace(/\.md$/iu, ""));
+}
+
+function FactList({ rows, label }: { rows: [string, string][]; label?: string }) {
+  return <dl aria-label={label} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+    {rows.map(([key, value]) => (
+      <div key={key} className="contents">
+        <dt className="text-bd-text-secondary">{key}</dt>
+        <dd className="break-words text-bd-text-primary">{value}</dd>
+      </div>
+    ))}
+  </dl>;
+}
+
+export function ExpertReviewCard({ label, children, tone = "review" }: { label: string; children: ReactNode; tone?: "plain" | "review" }) {
+  return <section aria-label={label} className={`space-y-3 rounded-xl border bg-bd-bg-secondary p-4 text-sm leading-relaxed ${tone === "review" ? "border-bd-amber/60" : "border-bd-border"}`}>
+    <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-bd-amber">
+      <ShieldCheck size={14} aria-hidden="true" />{label}
+    </p>
+    {children}
+  </section>;
+}
+
+function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare }: {
+  page: Project; onDeleted: () => void; onDirtyChange: (dirty: boolean) => void; onShare: (review: ExpertExportReview) => void;
+}) {
+  const [expert, setExpert] = useState<ExpertSettings | null>(null);
+  const [activeFile, setActiveFile] = useState<ExpertFile | null>(null);
+  const [draftContent, setDraftContent] = useState("");
+  const [confirmInstructions, setConfirmInstructions] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const displayedPage = useRef<string | null>(null);
+
+  useEffect(() => {
+    displayedPage.current = page.id;
+    let current = true;
+    void getExpertSettings(page.id).then((result) => {
+      if (current) {
+        setExpert(result);
+      }
+    }).catch((failure) => {
+      if (current) {
+        setError(errorText(failure));
+      }
+    });
+    return () => {
+      current = false;
+      displayedPage.current = null;
+    };
+  }, [page.id]);
+
+  async function perform(action: () => Promise<void>) {
+    setError(null);
+    setBusy(true);
+    try {
+      await action();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!expert) {
+    return error ? <ErrorNotice error={error} /> : <p role="status">Loading the Expert…</p>;
+  }
+  const creator = expert.record.acquisition_source === "owner_created" ? "made by you" :
+    `by ${expert.manifest.author?.name ?? "unknown"}`;
+  function describeFile(file: ExpertFile, label = packageFileLabel(file.path), description?: string): FileRow {
+    return {
+      path: file.path, label, description,
+      open: () => {
+        setError(null);
+        setActiveFile(file);
+        setDraftContent(file.content);
+      },
+    };
+  }
+
+  function closeEditor() {
+    onDirtyChange(false);
+    setActiveFile(null);
+    setError(null);
+    setConfirmInstructions(false);
+  }
+
+  if (activeFile) {
+    const isInstructions = activeFile.path === expert.instructions_path;
+    const label = isInstructions ? "Instructions" : packageFileLabel(activeFile.path);
+    const save = () => void perform(async () => {
+      await saveExpertFile(page.id, { path: activeFile.path, content: draftContent });
+      closeEditor();
+      setExpert(await getExpertSettings(page.id));
+    });
+    return <div className="space-y-4">
+      <h2 className="font-heading text-lg text-bd-text-heading">{label}</h2>
+      <label className="block text-sm">
+        <span className="sr-only">Edit {label}</span>
+        <textarea rows={12} className={`${field} font-mono`} value={draftContent} disabled={busy || confirmInstructions}
+          onChange={(event) => {
+            setDraftContent(event.target.value);
+            onDirtyChange(activeFile.content !== event.target.value);
+          }} />
+      </label>
+      {confirmInstructions ? <ExpertReviewCard label="From BrainDrive: change this Expert’s instructions">
+        <h3 className="font-heading text-base text-bd-text-heading">Change this Expert’s instructions?</h3>
+        <p className="break-all text-bd-text-secondary">{activeFile.path}</p>
+        <details>
+          <summary className="cursor-pointer">Current instructions</summary>
+          <pre className="mt-2 whitespace-pre-wrap break-words rounded-md bg-bd-bg-primary p-3 text-xs">{activeFile.content}</pre>
+        </details>
+        <p className="font-semibold">Proposed instructions</p>
+        <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-bd-bg-primary p-3 text-xs">{draftContent}</pre>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={primary} disabled={busy} onClick={save}>Change it</button>
+          <button type="button" className={button} disabled={busy} onClick={() => setConfirmInstructions(false)}>Keep editing</button>
+        </div>
+      </ExpertReviewCard> : <div className="flex flex-wrap gap-2">
+        <button type="button" className={primary} disabled={busy || activeFile.content === draftContent}
+          onClick={() => { if (isInstructions) setConfirmInstructions(true); else save(); }}>Save changes</button>
+        <button type="button" className={button} disabled={busy} onClick={closeEditor}>Cancel edit</button>
+      </div>}
+      <ErrorNotice error={error} />
+    </div>;
+  }
+
+  const instruction = expert.files.find((file) => file.path === expert.instructions_path);
+  const skillFiles = new Map(expert.skills.map((skill) => [skill.path, skill]));
+  const skills = expert.files.filter((file) => file.path !== expert.instructions_path && skillFiles.has(file.path));
+  const templates = expert.files.filter((file) => file.path.split("/")[2] === "assets");
+  const references = expert.files.filter((file) => file.path.startsWith("references/") || file.path.split("/")[2] === "references");
+  const visiblePaths = new Set([expert.instructions_path, ...[...skills, ...templates, ...references].map((file) => file.path)]);
+  const supporting = expert.files.filter((file) => !visiblePaths.has(file.path));
+  const origin = sourceLabels[expert.record.acquisition_source];
+  const about: [string, string][] = [["Origin", origin], ["Creator", creator]];
+  if (expert.manifest.license) about.push(["License", expert.manifest.license]);
+  if (expert.record.acquisition_source === "installed") {
+    about.push(["Version", expert.record.installed_version_label], ["Installed", new Date(expert.record.installed_at).toLocaleDateString()]);
+  }
+  about.push(["Skills", skills.length ? skills.map((file) => humanize(skillFiles.get(file.path)!.name)).join(", ") : "None. It works from its instructions."]);
+  return (
+    <div className="space-y-7">
+      <p className="text-sm text-bd-text-secondary">What shapes this page.</p>
+      <section aria-label="About this Expert" className="rounded-lg border border-bd-border p-4">
+        <FactList rows={about} />
+      </section>
+      <ContentSection title={`What ${page.name} comes with`}>
+        <div className="space-y-3">
+          <FileList rows={instruction ? [describeFile(instruction, "Instructions", "How this Expert works with you")] : []}
+            empty="Instructions are unavailable." disabled={busy} />
+          <FileList rows={[
+            ...skills.map((file) => describeFile(file, humanize(skillFiles.get(file.path)!.name), "Method or reference file")),
+            ...references.map((file) => describeFile(file, undefined, "Reference file")),
+          ]} disabled={busy} />
+          <FileList rows={templates.map((file) => describeFile(file, undefined, "Template"))} disabled={busy} empty="No templates saved yet." />
+          <p className="text-xs text-bd-text-secondary">Templates stay separate from the work in Your Files.</p>
+        </div>
+      </ContentSection>
+      <details className="rounded-lg border border-bd-border p-4 text-sm">
+        <summary className={`cursor-pointer rounded text-bd-text-secondary ${focus}`}>Advanced</summary>
+        <div className="mt-4 space-y-3">
+          <p className="font-heading text-bd-text-heading">Install record</p>
+          <FactList rows={[
+            ["Expert ID", expert.record.instance_id],
+            ["Type", "Expert"],
+            ["Package", expert.record.package_name],
+            ["Source", origin],
+            ["Version", expert.record.installed_version_label],
+            ["Installed", new Date(expert.record.installed_at).toLocaleDateString()],
+          ]} />
+          <p className="text-xs text-bd-text-secondary">The install record stays with your BrainDrive when you share this Expert.</p>
+          <FileList rows={supporting.map((file) => describeFile(file, file.path))} disabled={busy} />
+        </div>
+      </details>
+      <ContentSection title="Share this Expert">
+          <div className="rounded-lg border border-bd-border p-5">
+            <p className="text-sm leading-relaxed text-bd-text-secondary">Save this Expert as one plugin file you can give to someone else or post on the BrainDrive forum. You see every file before saving. Only the files inside the Expert travel.</p>
+            <button className={`${button} mt-3`} disabled={busy} onClick={() => void perform(async () => {
+              const review = await reviewExpertExport(page.id);
+              if (displayedPage.current === page.id) onShare(review);
+            })}>Share this Expert</button>
+          </div>
+      </ContentSection>
+      <ContentSection title="Delete page">
+        <div className="space-y-3 rounded-lg border border-red-400/40 p-5">
+          <p className="text-sm leading-relaxed text-bd-text-secondary">Deleting this page removes it from the sidebar and stops its Expert. Your files stay in Memory.</p>
+          {deleteConfirm ? (
+            <div role="alertdialog" aria-label={`Delete ${page.name}?`} className="space-y-3">
+              <p className="font-medium">Delete {page.name}?</p>
+              <p className="text-sm text-bd-text-secondary">You’ll return Home. The page stops running its Expert and disappears from the sidebar. Your files and conversation stay in Your Memory.</p>
+              <div className="flex flex-wrap gap-2">
+              <button className={button} disabled={busy} onClick={() => void perform(async () => {
+                await deleteProject(page.id);
+                onDeleted();
+              })}>Confirm delete page</button>
+              <button className={button} disabled={busy} onClick={() => setDeleteConfirm(false)}>Keep page</button>
+              </div>
+            </div>
+          ) : <button className={`${button} ${focus} inline-flex items-center gap-2 border-red-400/60 text-red-400`}
+            disabled={busy} onClick={() => setDeleteConfirm(true)}>
+            <Trash2 size={16} aria-hidden="true" />Delete page
+          </button>}
+        </div>
+      </ContentSection>
+      <ErrorNotice error={error} />
+    </div>
+  );
+}
+
+export function ShareExpertCard({ page, review, onCancel }: { page: Project; review: ExpertExportReview; onCancel: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      await downloadExpertExport(page.id, review.review_token);
+      setSaved(true);
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <ExpertReviewCard label="From BrainDrive: share this Expert">
+    <h2 className="font-heading text-lg text-bd-text-heading">{page.name}</h2>
+    <p className="text-bd-amber">Everything inside this Expert goes with it. Review each file before you share.</p>
+    <p className="text-bd-text-secondary">BrainDrive pages, Your Memory and BrainDrive's tools stay in your BrainDrive.</p>
+    {saved ? <>
+      <p role="status">The plugin file was downloaded to your computer.</p>
+      <a className={`inline-flex items-center ${button}`} href="https://community.braindrive.ai" target="_blank" rel="noreferrer">Share on the forum</a>
+    </> : <>
+      <ReviewFiles files={review.files} />
+      <div className="flex flex-wrap gap-2">
+        <button className={primary} disabled={busy} onClick={() => void save()}>Save as a plugin</button>
+        <button className={button} disabled={busy} onClick={onCancel}>Cancel</button>
+      </div>
+    </>}
+    <ErrorNotice error={error} />
+  </ExpertReviewCard>;
+}

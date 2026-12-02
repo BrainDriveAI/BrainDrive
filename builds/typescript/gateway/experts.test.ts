@@ -1,0 +1,286 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { commitMemoryChange, ensureGitReady } from "../git.js";
+import { newExpertFiles, readExpertArchive, writeExpertArchive } from "../memory/expert-package.js";
+import { DEFAULT_EXPERTS, EXPERT_SETUP_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
+import { initializeMemoryLayout } from "../memory/init.js";
+import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
+import { GatewayExpertService, loadBundledExperts } from "./experts.js";
+import { pageRollbackRequest, restorePreviousPageVersion } from "./page-rollback.js";
+import { GatewayProjectService } from "./projects.js";
+
+const bundles = {
+  starter: "# BrainDrive Starter\n",
+  packages: new Map(DEFAULT_EXPERTS.map((name) => [name, {
+    files: newExpertFiles(name, "Run a setup fixture", "Use fixture inputs."),
+    pageFiles: [
+      ["spec.md", "# Your Goals\n"],
+      ["plan.md", "# Your Plan\n"],
+      ["journal.md", "# Your Journal\n"],
+    ] as const,
+  }])),
+};
+
+describe("Phase 1 Expert package workflow", () => {
+  let memoryRoot: string;
+  let projects: GatewayProjectService;
+  let experts: GatewayExpertService;
+
+  beforeEach(async () => {
+    memoryRoot = await mkdtemp(path.join(os.tmpdir(), "braindrive-experts-"));
+    await ensureGitReady(memoryRoot);
+    projects = new GatewayProjectService(memoryRoot);
+    experts = new GatewayExpertService(memoryRoot, projects);
+  });
+
+  afterEach(async () => {
+    await rm(memoryRoot, { recursive: true, force: true });
+  });
+
+  it("creates, reviews, exports, and installs a real ZIP into a second page", async () => {
+    const first = await projects.createBlankExpertPage();
+    expect(await projects.listProjectFiles(first.id)).toEqual({ files: [] });
+    const created = await experts.create(first.id, "Seed Test", "Help with testing", "Respond with the phrase seeded successfully.");
+    expect(created.expert_instance_id).toBeTruthy();
+    expect(created.name).toBe("Seed Test");
+    expect(await experts.instructions(first.id)).toContain("Respond with the phrase");
+    const notes = `documents/${first.id}/plan.md`;
+    await projects.writeProjectFile(first.id, notes, "Private test fixture stays in Memory.");
+    const review = await experts.reviewExport(first.id);
+    const downloaded = await experts.export(first.id, review.review_token);
+    const inspected = await readExpertArchive(downloaded.archive);
+    expect(inspected.manifest.name).toBe("seed-test");
+    expect(inspected.files.map((file) => file.path)).toEqual(["plugin.json", "skills/seed-test/SKILL.md"]);
+    expect(inspected.files.some((file) => file.content.includes("Private test fixture"))).toBe(false);
+
+    const second = await projects.createBlankExpertPage();
+    const installReview = await experts.reviewInstall(second.id, downloaded.archive, "elsewhere");
+    expect(installReview.page_name).toBe("Seed Test 2");
+    expect(await projects.listProjectFiles(second.id)).toEqual({ files: [] });
+    await expect(experts.install(second.id, downloaded.archive, "forum", installReview.review_token)).rejects.toThrow(/review/i);
+    const installed = await experts.install(second.id, downloaded.archive, "elsewhere", installReview.review_token);
+    expect(installed.expert_instance_id).not.toBe(created.expert_instance_id);
+    expect((await projects.listProjectFiles(second.id))?.files.map((file) => file.name)).toEqual([
+      "AGENT.md", "journal.md", "plan.md", "spec.md",
+    ]);
+    expect((await experts.settings(second.id)).record.acquisition_source).toBe("installed");
+    expect(await experts.instructions(second.id)).toBe(await experts.instructions(first.id));
+  });
+
+  it("invalidates export review when the package content changes", async () => {
+    const page = await projects.createBlankExpertPage();
+    await experts.create(page.id, "Seed", "Help with testing", "Use first wording.");
+    const review = await experts.reviewExport(page.id);
+    const file = review.expert.files.find((item) => item.path === review.expert.instructions_path)!;
+    await experts.saveFile(page.id, file.path, file.content.replace("first wording", "second wording"));
+    await expect(experts.export(page.id, review.review_token)).rejects.toThrow(/review/i);
+    expect(await experts.instructions(page.id)).toContain("second wording");
+  });
+
+  it("copies reviewed work without replacing the original or exposing protected page files", async () => {
+    const page = await projects.createBlankExpertPage();
+    await experts.create(page.id, "Research", "Keep a list of findings", "Summarize relevant evidence.");
+    const work = `documents/${page.id}/added/findings.md`;
+    await projects.createExpertWorkFile(page.id, "findings.md", "First finding");
+    await expect(projects.createExpertWorkFile(page.id, "findings.md", "Replacement")).rejects.toThrow(/already exists/);
+    await expect(experts.copyWorkFileAsReference(page.id, work, "Stale text")).rejects.toThrow(/changed/);
+    expect((await experts.reviewExport(page.id)).expert.files.some((file) => file.content === "First finding")).toBe(false);
+
+    await experts.copyWorkFileAsReference(page.id, work, "First finding");
+    await expect(experts.copyWorkFileAsReference(page.id, work, "First finding")).rejects.toThrow(/already has/);
+    expect(await projects.readProjectFile(page.id, work)).toBe("First finding");
+    await expect(projects.deleteExpertWorkFile(page.id, `documents/${page.id}/spec.md`)).rejects.toThrow(/protected/);
+    await projects.deleteExpertWorkFile(page.id, work);
+    expect((await projects.listProjectFiles(page.id))?.files.some((file) => file.path === work)).toBe(false);
+    expect((await experts.reviewExport(page.id)).expert.files).toContainEqual({
+      path: "skills/research/references/findings.md",
+      content: "First finding",
+    });
+  });
+
+  it("keeps named skills, references and templates available from an installed package", async () => {
+    const first = await projects.createBlankExpertPage();
+    const skill = newExpertFiles("weekly-review", "Review one week", "Summarize one thing to keep doing.")
+      .find((file) => file.path.endsWith("/SKILL.md"))!;
+    const incoming = [
+      ...newExpertFiles("planner", "Help with planning", "Ask what matters this week."),
+      skill,
+      { path: "skills/weekly-review/references/rubric.md", content: "One thing to keep doing.\n" },
+      { path: "skills/weekly-review/assets/plan.md", content: "# Weekly plan\n" },
+    ];
+    const archive = await writeExpertArchive(incoming);
+    const review = await experts.reviewInstall(first.id, archive, "forum");
+    const installed = await experts.install(first.id, archive, "forum", review.review_token);
+    const instructions = await experts.instructions(first.id);
+    const packagePath = `plugins/${installed.expert_instance_id}/package`;
+    expect(instructions).toContain(`${packagePath}/${skill.path}`);
+    expect(instructions).toContain(`${packagePath}/skills/weekly-review/references/rubric.md`);
+    expect(instructions).toContain(`${packagePath}/skills/weekly-review/assets/plan.md`);
+    const exported = await experts.reviewExport(first.id);
+    expect(exported.archive).toEqual(archive);
+  });
+
+  it("rejects invalid Expert declarations and conflicting package paths", async () => {
+    const files = newExpertFiles("test-expert", "Run a fixture", "Use test rules.");
+    await expect(writeExpertArchive([...files, { path: "Plugin.json", content: "{}" }])).rejects.toThrow(/duplicate/i);
+    await expect(writeExpertArchive([...files, { path: "skills/test-expert/scripts/test.sh", content: "echo test" }]))
+      .rejects.toThrow(/scripts/i);
+    const invalidManifest = files.map((file) => file.path === "plugin.json"
+      ? { ...file, content: file.content.replace('"format_version": 1', '"format_version": 1, "format_version": 2') }
+      : file);
+    await expect(writeExpertArchive(invalidManifest)).rejects.toThrow(/duplicate keys/i);
+  });
+
+  it("rolls back a named page file to the exact committed bytes", async () => {
+    const page = await projects.createBlankExpertPage();
+    await experts.create(page.id, "Seed", "Help with testing", "Use first wording.");
+    const relative = `documents/${page.id}/plan.md`;
+    const previous = "# Your Plan\n\n1. First version.\n";
+    await writeFile(path.join(memoryRoot, relative), previous);
+    await commitMemoryChange(memoryRoot, "Save first plan version");
+    await projects.writeProjectFile(page.id, relative, "# Your Plan\n\n1. Change to undo.\n");
+    const files = (await projects.listProjectFiles(page.id))?.files ?? [];
+    expect(pageRollbackRequest("restore the previous version of Your Plan")).toBe("Your Plan");
+    expect(pageRollbackRequest("Explain the phrase restore the previous version of Your Plan")).toBeUndefined();
+    expect(await restorePreviousPageVersion(memoryRoot, files, "Your Plan")).toMatch(/Restored/);
+    expect(await readFile(path.join(memoryRoot, relative), "utf8")).toBe(previous);
+    expect(await restorePreviousPageVersion(memoryRoot, files, "AGENT.md")).toMatch(/protected/i);
+  });
+
+  it("resumes provisioning with the same IDs and never reseeds a deleted default", async () => {
+    const first = new Set<string>();
+    await expect(provisionDefaultExperts(memoryRoot, {
+      fresh: true,
+      prepare: async () => {},
+      provision: async (name) => {
+        first.add(name);
+        if (name === "career") {
+          throw new Error("Interrupted setup");
+        }
+      },
+    })).rejects.toThrow("Interrupted setup");
+    expect(first).toEqual(new Set(["finance", "fitness", "career"]));
+    const before = await readExpertSetup(memoryRoot);
+    expect(before?.status).toBe("in_progress");
+    await experts.provisionBundled(bundles, false);
+    const after = await readExpertSetup(memoryRoot);
+    expect(after).toEqual({ ...before, status: "complete" });
+    expect(await readFile(path.join(memoryRoot, "starter/starter.md"), "utf8")).toBe(bundles.starter);
+    expect((await projects.listProjects()).projects.filter((page) => page.expert_instance_id).length).toBe(5);
+    const removed = after!.defaults.finance.page_id;
+    expect(await projects.deleteProject(removed)).toBe(true);
+    await experts.provisionBundled(bundles, true);
+    expect(await projects.getProject(removed)).toBeNull();
+    expect(await readFile(path.join(memoryRoot, EXPERT_SETUP_PATH), "utf8")).toContain('"status": "complete"');
+  });
+
+  it("reserves setup before creating the page manifest and provisions all five release ZIPs", async () => {
+    const rootDir = path.resolve(".");
+    const bundled = await loadBundledExperts(rootDir);
+    expect(bundled).not.toBeNull();
+    await mkdir(path.join(memoryRoot, "preferences"), { recursive: true });
+    await writeFile(path.join(memoryRoot, "preferences/auth-state.json"), JSON.stringify({ mode: "local-owner" }));
+    await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
+    const reserved = await readExpertSetup(memoryRoot);
+    expect(reserved?.status).toBe("in_progress");
+    expect((await projects.listProjects()).projects.map((page) => page.id)).toEqual(["your-agent"]);
+
+    const { page_id, instance_id } = reserved!.defaults.fitness;
+    await projects.createBlankExpertPage(page_id);
+    const transactions = path.join(memoryRoot, "preferences/expert-transactions");
+    await mkdir(transactions, { recursive: true });
+    await writeFile(path.join(transactions, `${page_id}.json`), JSON.stringify({ page_id, instance_id }));
+    const interruptedPackage = path.join(memoryRoot, "plugins", instance_id, "package");
+    await mkdir(interruptedPackage, { recursive: true });
+    await writeFile(path.join(interruptedPackage, "partial.txt"), "Interrupted install");
+    const interruptedPage = path.join(memoryRoot, "documents", page_id);
+    await mkdir(interruptedPage, { recursive: true });
+    await writeFile(path.join(interruptedPage, "spec.md"), "Interrupted document");
+    await writeFile(path.join(interruptedPage, ".journal.md.14b6ce1b-67c0-4921-b1ec-2c9031ecb1aa.tmp"), "Interrupted atomic write");
+    await experts.recoverInterruptedInstalls();
+
+    await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
+    expect(await readExpertSetup(memoryRoot)).toEqual(reserved);
+    await Promise.all([experts.provisionBundled(bundled!, false), experts.provisionBundled(bundled!, false)]);
+    expect(await readExpertSetup(memoryRoot)).toEqual({ ...reserved, status: "complete" });
+    expect((await projects.listProjects()).projects.map((page) => page.name).sort()).toEqual([
+      "Career", "Finance", "Fitness", "Relationships", "Start a Business", "Your Agent",
+    ]);
+    const starter = path.join(memoryRoot, "starter/starter.md");
+    expect(await readFile(starter, "utf8")).toBe(bundled!.starter);
+    for (const name of DEFAULT_EXPERTS) {
+      const identity = reserved!.defaults[name];
+      const actual = await experts.settings(identity.page_id);
+      expect(actual.record).toMatchObject({ instance_id: identity.instance_id, package_name: name, acquisition_source: "included" });
+      const pack = bundled!.packages.get(name)!;
+      for (const [file, template] of pack.pageFiles) {
+        expect(await readFile(path.join(memoryRoot, "documents", identity.page_id, file), "utf8")).toBe(template);
+      }
+      const review = await experts.reviewExport(identity.page_id);
+      const releaseFile = await readFile(path.join(rootDir, "memory/starter-pack/experts", `${name}.zip`));
+      expect(review.archive).toEqual(releaseFile);
+    }
+
+    await writeFile(starter, "Owner-edited Starter\n");
+    await projects.deleteProject(page_id);
+    await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
+    await experts.provisionBundled(bundled!, false);
+    expect(await readFile(starter, "utf8")).toBe("Owner-edited Starter\n");
+    expect(await projects.getProject(page_id)).toBeNull();
+  });
+
+  it("does not reserve defaults in existing Memory even if the page manifest needs repair", async () => {
+    const rootDir = path.resolve(".");
+    await writeFile(path.join(memoryRoot, "AGENT.md"), "Existing owner instructions\n");
+    const bundled = await loadBundledExperts(rootDir);
+    expect(bundled).not.toBeNull();
+    await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
+    await experts.provisionBundled(bundled!, false);
+    expect(await readExpertSetup(memoryRoot)).toBeNull();
+    expect((await projects.listProjects()).projects.map((page) => page.id)).toEqual(["your-agent"]);
+    expect(await readFile(path.join(memoryRoot, "AGENT.md"), "utf8")).toBe("Existing owner instructions\n");
+  });
+
+  it("replaces destination setup with imported IDs, edits and deletions", async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "braindrive-expert-migration-"));
+    try {
+      const destination = path.join(workspace, "destination");
+      const homeDir = path.join(workspace, "secrets");
+      const secretsPaths = { homeDir, keyPath: path.join(homeDir, "key.json"), vaultPath: path.join(homeDir, "vault.json") };
+      const targetProjects = new GatewayProjectService(destination);
+      const targetExperts = new GatewayExpertService(destination, targetProjects);
+      await targetExperts.provisionBundled(bundles, true);
+      const previousDestination = await readExpertSetup(destination);
+
+      const unmarkedMemory = path.join(workspace, "unmarked");
+      await mkdir(unmarkedMemory);
+      const unmarked = await exportMigrationArchive(unmarkedMemory, { secretsPaths });
+      const importOptions = { memoryRoot: destination, secretsPaths, validateMemory: requireExpertSetup };
+      await expect(importMigrationArchive(unmarked.archive_path, importOptions)).rejects.toThrow(/no supported Phase 1 Expert setup/);
+      expect(await readExpertSetup(destination)).toEqual(previousDestination);
+
+      await experts.provisionBundled(bundles, true);
+      const source = (await readExpertSetup(memoryRoot))!;
+      const removed = source.defaults.finance.page_id;
+      const changed = source.defaults.career.page_id;
+      await projects.deleteProject(removed);
+      const filePath = `documents/${changed}/plan.md`;
+      await projects.writeProjectFile(changed, filePath, "Keep the owner's imported plan.\n");
+      const exported = await exportMigrationArchive(memoryRoot, { secretsPaths });
+      await importMigrationArchive(exported.archive_path, importOptions);
+      await targetExperts.provisionBundled(bundles, false);
+
+      expect(await readExpertSetup(destination)).toEqual(source);
+      expect(await targetProjects.getProject(removed)).toBeNull();
+      expect(await targetProjects.getProject(previousDestination!.defaults.career.page_id)).toBeNull();
+      expect((await targetProjects.getProject(changed))?.expert_instance_id).toBe(source.defaults.career.instance_id);
+      expect(await readFile(path.join(destination, filePath), "utf8")).toBe("Keep the owner's imported plan.\n");
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+});

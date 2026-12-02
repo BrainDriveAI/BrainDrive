@@ -8,6 +8,7 @@ const refreshProjectsMock = vi.fn();
 const refreshSelectedProjectFilesMock = vi.fn<() => Promise<ProjectFile[]>>();
 const selectProjectMock = vi.fn();
 const getOnboardingStatusMock = vi.hoisted(() => vi.fn());
+const expertPageId = "dc32a787-d6ba-443e-ba37-51e3627c8edd";
 
 const projects: Project[] = [
   {
@@ -17,17 +18,18 @@ const projects: Project[] = [
     conversationId: "conv-home",
   },
   {
-    id: "finance",
+    id: expertPageId,
     name: "Finance",
     icon: "finance",
     conversationId: "conv-finance",
+    expertInstanceId: "6f366506-77cd-4351-9e49-1f8874956931",
   },
 ];
 
 const initialProjectFiles: ProjectFile[] = [
   {
     name: "statement.md",
-    path: "documents/finance/statement.md",
+    path: `documents/${expertPageId}/statement.md`,
   },
 ];
 
@@ -46,7 +48,7 @@ vi.mock("@/components/settings/SettingsModal", () => ({
 vi.mock("@/hooks/useProjects", () => ({
   useProjects: () => ({
     projects,
-    selectedProjectId: "finance",
+    selectedProjectId: expertPageId,
     selectedProject: projects[1],
     projectFiles: initialProjectFiles,
     isLoadingProjects: false,
@@ -61,15 +63,9 @@ vi.mock("@/hooks/useProjects", () => ({
 }));
 
 vi.mock("./Sidebar", () => ({
-  default: (props: {
-    selectedProjectId: string | null;
-    projectFiles: ProjectFile[];
-  }) => (
+  default: (props: { selectedProjectId: string | null }) => (
     <aside>
       <div data-testid="selected-project">{props.selectedProjectId}</div>
-      <div data-testid="sidebar-files">
-        {props.projectFiles.map((file) => file.path).join(",")}
-      </div>
     </aside>
   ),
 }));
@@ -139,7 +135,7 @@ describe("AppShell project file refresh", () => {
     await waitFor(() => {
       expect(refreshSelectedProjectFilesMock).toHaveBeenCalled();
     });
-    expect(screen.getByTestId("selected-project")).toHaveTextContent("finance");
+    expect(screen.getByTestId("selected-project")).toHaveTextContent(expertPageId);
     expect(selectProjectMock).not.toHaveBeenCalled();
   });
 
@@ -149,11 +145,11 @@ describe("AppShell project file refresh", () => {
     expect(screen.getByTestId("message-metadata")).toHaveTextContent(
       JSON.stringify({
         client: "web",
-        project: "finance",
+        project: expertPageId,
         interface_context: {
           location: "page",
           screen: "conversation",
-          page: { id: "finance", name: "Your Finance" },
+          page: { id: expertPageId, name: "Your Finance" },
         },
       })
     );

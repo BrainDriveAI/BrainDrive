@@ -1,20 +1,26 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, ArrowLeft, LoaderCircle, PencilLine, Save, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, History, LoaderCircle, PencilLine, Plus, Save, Trash2, X } from "lucide-react";
 
 import { readFileContent, writeFileContent } from "@/api/gateway-adapter";
+import { copyExpertWorkFile, deleteExpertWorkFile, getExpertFileHistory, readExpertFileVersion, type ExpertFileVersion } from "@/api/expert-adapter";
 import type { InterfaceDocumentState } from "@/api/interface-context";
 import { Button } from "@/components/ui/button";
-import { projectDisplayLabel } from "@/components/layout/sidebar-labels";
+import { formatFileSavedAt, projectDisplayLabel } from "@/components/layout/sidebar-labels";
+import type { ProjectFile } from "@/types/ui";
 import DocumentSurface from "./DocumentSurface";
 
 type DocumentViewProps = {
   projectId: string;
   projectName: string;
-  file: { name: string; path: string };
+  file: ProjectFile;
   onBack: () => void;
+  backLabel?: string;
+  showProjectName?: boolean;
   onStateChange?: (state: InterfaceDocumentState) => void;
   onDirtyChange?: (isDirty: boolean) => void;
   navigationGuardHandledByParent?: boolean;
+  expertPage?: boolean;
+  onFileChanged?: () => void;
 };
 
 function getErrorMessage(error: unknown): string {
@@ -30,9 +36,13 @@ export default function DocumentView({
   projectName,
   file,
   onBack,
+  backLabel = "Back to chat",
+  showProjectName = true,
   onStateChange,
   onDirtyChange,
-  navigationGuardHandledByParent = false
+  navigationGuardHandledByParent = false,
+  expertPage = false,
+  onFileChanged,
 }: DocumentViewProps) {
   const [content, setContent] = useState("");
   const [draft, setDraft] = useState("");
@@ -42,8 +52,15 @@ export default function DocumentView({
   const [error, setError] = useState<string | null>(null);
   const [showDiscardConfirmation, setShowDiscardConfirmation] = useState(false);
   const [hasSavedChanges, setHasSavedChanges] = useState(false);
+  const [versions, setVersions] = useState<ExpertFileVersion[] | null>(null);
+  const [earlier, setEarlier] = useState<{ date: string; content: string } | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"copy" | "delete" | null>(null);
+  const [fileNotice, setFileNotice] = useState("");
+  const [fileActionBusy, setFileActionBusy] = useState(false);
 
   const isDirty = isEditing && draft !== content;
+  const isWorkFile = expertPage && !/^(?:spec|plan|journal)\.md$/iu.test(file.name)
+    && !/(^|\/)(?:AGENT(?:-user)?\.md|[^/]+-rules(?:-user)?\.md|run-[^/]+\.md)$/iu.test(file.name);
 
   const loadContent = useCallback(async () => {
     setIsLoading(true);
@@ -81,6 +98,7 @@ export default function DocumentView({
       onStateChange?.("viewing");
       onDirtyChange?.(false);
       await loadContent();
+      onFileChanged?.();
     } catch (saveError) {
       const message = getErrorMessage(saveError);
       setError(
@@ -114,26 +132,69 @@ export default function DocumentView({
     setDraft(content);
     setError(null);
     setHasSavedChanges(false);
+    setEarlier(null);
+    setVersions(null);
+    setConfirmAction(null);
     setIsEditing(true);
     onStateChange?.("editing");
     onDirtyChange?.(false);
   }
 
+  async function runFileAction(action: () => Promise<void>) {
+    setError(null);
+    setFileNotice("");
+    setFileActionBusy(true);
+    try {
+      await action();
+    } catch (failure) {
+      setError(getErrorMessage(failure));
+    } finally {
+      setFileActionBusy(false);
+    }
+  }
+
+  function toggleHistory() {
+    if (versions) {
+      setEarlier(null);
+      setVersions(null);
+      return;
+    }
+    setConfirmAction(null);
+    void runFileAction(async () => setVersions((await getExpertFileHistory(projectId, file.path)).versions));
+  }
+
+  function confirmFileAction() {
+    void runFileAction(async () => {
+      if (confirmAction === "copy") {
+        await copyExpertWorkFile(projectId, { path: file.path, content });
+        setConfirmAction(null);
+        setFileNotice("A copy is now inside this Expert, listed in Page Settings. It will travel when you share the Expert.");
+      } else if (confirmAction === "delete") {
+        await deleteExpertWorkFile(projectId, file.path);
+        onFileChanged?.();
+        onBack();
+      }
+    });
+  }
+
   return (
     <section className="flex h-full min-h-0 flex-1 flex-col bg-bd-bg-chat text-bd-text-primary">
-      <header className="border-b border-bd-border/80 bg-bd-bg-chat/90 px-4 py-3 backdrop-blur-sm sm:px-6">
-        <div className="mx-auto flex w-full max-w-[780px] items-center justify-between gap-3">
+      <header className="border-b border-bd-border bg-bd-bg-chat px-4 py-3 sm:px-8">
+        <div className="mx-auto flex w-full max-w-[780px] flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[11px] uppercase tracking-[0.24em] text-bd-text-muted">
+            {showProjectName ? <div className="text-[11px] uppercase tracking-[0.24em] text-bd-text-muted">
               {projectName}
-            </div>
-            <h1 className="truncate font-heading text-lg text-bd-text-heading">{file.name}</h1>
+            </div> : null}
+            <h1 className="break-words font-heading text-lg text-bd-text-heading">{file.name}</h1>
+            {expertPage && file.last_saved_at ? <p className="text-xs text-bd-text-secondary">Last saved {formatFileSavedAt(file.last_saved_at)}</p> : null}
+            {showProjectName ? (
             <p className="truncate text-xs text-bd-text-muted" aria-label="Document source">
               From {projectDisplayLabel(projectId, projectName)} · Source: {file.path}
             </p>
+            ) : null}
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {hasSavedChanges && !isEditing ? (
               <span role="status" className="text-xs text-bd-text-muted">Saved</span>
             ) : null}
@@ -146,7 +207,7 @@ export default function DocumentView({
               className="text-bd-text-secondary hover:bg-bd-bg-secondary hover:text-bd-text-heading"
             >
               <ArrowLeft size={16} />
-              Back to chat
+              {backLabel}
             </Button>
 
             {isEditing ? (
@@ -167,7 +228,7 @@ export default function DocumentView({
                   size="sm"
                   onClick={handleSave}
                   disabled={isSaving}
-                  className="bg-bd-amber text-white hover:bg-bd-amber-hover"
+                  className="bg-bd-amber text-bd-bg-primary hover:bg-bd-amber-hover"
                 >
                   {isSaving ? <LoaderCircle size={16} className="animate-spin" /> : <Save size={16} />}
                   {isSaving ? "Saving..." : "Save"}
@@ -179,13 +240,31 @@ export default function DocumentView({
                 variant="ghost"
                 size="sm"
                 onClick={startEditing}
-                disabled={isLoading}
+                disabled={isLoading || fileActionBusy}
                 className="text-bd-text-secondary hover:bg-bd-bg-secondary hover:text-bd-text-heading"
               >
                 <PencilLine size={16} />
                 Edit
               </Button>
             )}
+            {expertPage && !isEditing ? (
+              <Button type="button" variant="ghost" size="sm" aria-expanded={versions !== null} disabled={isLoading || fileActionBusy} onClick={toggleHistory}
+                className="text-bd-text-secondary hover:bg-bd-bg-secondary hover:text-bd-text-heading">
+                <History size={16} /> Earlier versions
+              </Button>
+            ) : null}
+            {isWorkFile && !isEditing && !earlier ? (
+              <>
+                <Button type="button" variant="ghost" size="sm" disabled={isLoading || fileActionBusy || Boolean(error && !content)}
+                  onClick={() => setConfirmAction("copy")} className="text-bd-text-secondary hover:bg-bd-bg-secondary hover:text-bd-text-heading">
+                  <Plus size={16} /> Put inside the Expert
+                </Button>
+                <Button type="button" variant="ghost" size="sm" disabled={isLoading || fileActionBusy}
+                  onClick={() => setConfirmAction("delete")} className="text-bd-danger hover:bg-bd-danger-bg">
+                  <Trash2 size={16} /> Delete file
+                </Button>
+              </>
+            ) : null}
           </div>
         </div>
       </header>
@@ -246,6 +325,51 @@ export default function DocumentView({
               </div>
             </div>
           )}
+          {fileNotice ? <p role="status" className="mb-4 rounded-xl border border-bd-border p-4 text-sm text-bd-text-secondary">{fileNotice}</p> : null}
+          {versions && !earlier ? <section aria-label="Earlier versions" className="mb-4 rounded-xl border border-bd-border px-4 py-3 text-sm">
+            <h2 className="mb-2 font-heading text-bd-text-heading">Earlier versions</h2>
+            {versions.length ? <ul className="divide-y divide-bd-border">
+              {versions.map((version) => <li key={version.commit}>
+                <button type="button" disabled={fileActionBusy} className="flex min-h-11 w-full items-center text-left text-bd-text-secondary hover:text-bd-text-heading"
+                  onClick={() => void runFileAction(async () => {
+                    const result = await readExpertFileVersion(projectId, file.path, version.commit);
+                    setEarlier({ date: version.date, content: result.content });
+                  })}>Saved {formatFileSavedAt(version.date)}</button>
+              </li>)}
+            </ul> : <p className="text-bd-text-secondary">No earlier saved versions.</p>}
+          </section> : null}
+          {earlier ? <section aria-label="Earlier version" className="mb-4 rounded-xl border border-bd-amber/60 bg-bd-bg-secondary p-4 text-sm">
+            <p>You’re reading the version saved {formatFileSavedAt(earlier.date)}.</p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" disabled={fileActionBusy} className="bg-bd-amber text-bd-bg-primary hover:bg-bd-amber-hover"
+                onClick={() => void runFileAction(async () => {
+                  if (await readFileContent(projectId, file.path) !== content) {
+                    throw new Error("The current file changed. Reopen it before restoring a version.");
+                  }
+                  await writeFileContent(projectId, file.path, earlier.content);
+                  setEarlier(null);
+                  setVersions(null);
+                  await loadContent();
+                  onFileChanged?.();
+                  setFileNotice("Earlier version restored.");
+                })}>Make this the current version</Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setEarlier(null)}>Back to current version</Button>
+            </div>
+          </section> : null}
+          {confirmAction ? (
+            <section role="alertdialog" aria-label={confirmAction === "copy" ? "Put this file inside the Expert?" : "Delete this file?"}
+              className="mb-4 space-y-3 rounded-xl border border-bd-amber/60 bg-bd-bg-secondary p-4 text-sm">
+              <h2 className="font-heading text-bd-text-heading">{confirmAction === "copy" ? "Put this file inside the Expert?" : "Delete this file?"}</h2>
+              <p>{confirmAction === "copy" ? "A copy will travel when you share the Expert. The original stays in Your Files." : `Remove ${file.name} from Your Files?`}</p>
+              {confirmAction === "copy" ? <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-bd-bg-primary p-3">{content}</pre> : null}
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" disabled={fileActionBusy} onClick={confirmFileAction}>
+                  {confirmAction === "copy" ? "Put inside" : "Confirm delete file"}
+                </Button>
+                <Button type="button" variant="ghost" disabled={fileActionBusy} onClick={() => setConfirmAction(null)}>Cancel</Button>
+              </div>
+            </section>
+          ) : null}
 
           {isLoading ? (
             <div className="flex flex-1 items-center justify-center py-12 text-bd-text-secondary">
@@ -264,7 +388,7 @@ export default function DocumentView({
               }}
             />
           ) : (
-            <DocumentSurface mode="read" content={content} />
+            <DocumentSurface mode="read" content={earlier?.content ?? content} />
           )}
         </div>
       </div>

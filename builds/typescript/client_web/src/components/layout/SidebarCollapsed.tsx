@@ -1,103 +1,103 @@
-import { Bot, ChevronRight, Settings } from "lucide-react";
+import { Bot, Plus } from "lucide-react";
+import type { ReactNode } from "react";
 
-import { ROOT_AGENT_PROJECT_ID, isRootAgentProjectId } from "@/lib/rootAgent";
+import { isRootAgentProjectId } from "@/lib/rootAgent";
+import type { ExpertPageView } from "@/components/experts/ExpertPage";
 import type { Project } from "@/types/ui";
 
+import { ExpertNavigation } from "./ExpertNavigation";
 import { getProjectIcon } from "./project-icons";
 import { rootProjectDisplayLabel } from "./sidebar-labels";
 
 type SidebarCollapsedProps = {
-  onToggle: () => void;
   projects: Project[];
   selectedProjectId: string | null;
   onSelectProject: (projectId: string) => void;
-  onOpenSettings: () => void;
+  onGoHome: () => void;
+  home: ReactNode;
+  accountFooter: ReactNode;
+  onNewPage?: () => void;
+  expertPage?: boolean;
+  expertView?: ExpertPageView;
+  onExpertView?: (view: ExpertPageView) => void;
 };
 
 export default function SidebarCollapsed({
-  onToggle,
   projects,
   selectedProjectId,
   onSelectProject,
-  onOpenSettings
+  onGoHome,
+  home,
+  accountFooter,
+  onNewPage,
+  expertPage,
+  expertView,
+  onExpertView
 }: SidebarCollapsedProps) {
   return (
     <aside className="flex h-dvh w-[48px] flex-col items-center border-r border-bd-border bg-bd-bg-secondary py-3 transition-all duration-200">
-      <button
+      {expertPage ? home : <button
         type="button"
         aria-label="Go to BrainDrive home"
-        onClick={() => {
-          onSelectProject(ROOT_AGENT_PROJECT_ID);
-          onToggle();
-        }}
+        onClick={onGoHome}
         className="cursor-pointer bg-transparent p-0 hover:opacity-80"
       >
         <img src="/braindrive-icon.svg" alt="BrainDrive" className="h-7 w-7" />
-      </button>
+      </button>}
 
       <div className="mt-4 flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto px-1 pb-3">
-        <button
-          type="button"
-          onClick={() => {
-            onSelectProject(ROOT_AGENT_PROJECT_ID);
-            onToggle();
-          }}
-          className={[
-            "flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-colors duration-200 hover:bg-bd-amber/80 hover:text-bd-bg-primary",
-            isRootAgentProjectId(selectedProjectId)
-              ? "bg-bd-amber text-bd-bg-primary"
-              : "bg-bd-bg-tertiary text-bd-text-primary"
-          ].join(" ")}
-          title="Your Agent"
-          aria-label="Your Agent"
-        >
-          <Bot size={16} strokeWidth={1.8} />
-        </button>
-        {projects.filter((project) => !isRootAgentProjectId(project.id)).map((project) => {
-          const Icon = getProjectIcon(project.icon);
-          const isActive = project.id === selectedProjectId;
-
-          return (
+        {!expertPage && onNewPage ? (
+          <button type="button" aria-label="New page" title="New page" onClick={onNewPage}
+            className="grid h-11 w-11 place-items-center rounded-md hover:bg-bd-bg-hover">
+            <Plus size={16} />
+          </button>
+        ) : null}
+        {expertPage && onExpertView ? (
+          <ExpertNavigation view={expertView} onNavigate={onExpertView} compact />
+        ) : (
+          <>
             <button
               type="button"
-              key={project.id}
-              onClick={() => {
-                onSelectProject(project.id);
-                onToggle();
-              }}
+              onClick={onGoHome}
               className={[
                 "flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-colors duration-200 hover:bg-bd-amber/80 hover:text-bd-bg-primary",
-                isActive
+                isRootAgentProjectId(selectedProjectId)
                   ? "bg-bd-amber text-bd-bg-primary"
                   : "bg-bd-bg-tertiary text-bd-text-primary"
               ].join(" ")}
-              title={rootProjectDisplayLabel(project.id, project.name)}
-              aria-label={rootProjectDisplayLabel(project.id, project.name)}
+              title="Your Agent"
+              aria-label="Your Agent"
             >
-              <Icon size={16} strokeWidth={1.8} />
+              <Bot size={16} strokeWidth={1.8} />
             </button>
-          );
-        })}
+            {projects.filter((project) => project.expertInstanceId !== undefined).map((project) => {
+              const Icon = getProjectIcon(project.icon);
+              const isActive = project.id === selectedProjectId;
+              const label = project.expertInstanceId === null ? "Draft page" : rootProjectDisplayLabel(project.id, project.name);
+
+              return (
+                <button
+                  type="button"
+                  key={project.id}
+                  onClick={() => onSelectProject(project.id)}
+                  className={[
+                    "flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-colors duration-200 hover:bg-bd-amber/80 hover:text-bd-bg-primary",
+                    isActive
+                      ? "bg-bd-amber text-bd-bg-primary"
+                      : "bg-bd-bg-tertiary text-bd-text-primary"
+                  ].join(" ")}
+                  title={label}
+                  aria-label={label}
+                >
+                  <Icon size={16} strokeWidth={1.8} />
+                </button>
+              );
+            })}
+          </>
+        )}
       </div>
 
-      <div className="flex w-full flex-col items-center gap-1">
-        <button
-          type="button"
-          aria-label="Open settings"
-          onClick={onOpenSettings}
-          className="flex h-10 w-10 items-center justify-center rounded-md text-bd-text-secondary transition-all duration-200 hover:bg-bd-bg-hover"
-        >
-          <Settings size={18} strokeWidth={1.5} />
-        </button>
-        <button
-          type="button"
-          aria-label="Expand sidebar"
-          onClick={onToggle}
-          className="flex h-10 w-10 items-center justify-center rounded-md text-bd-text-secondary transition-all duration-200 hover:bg-bd-bg-hover"
-        >
-          <ChevronRight size={18} strokeWidth={1.5} />
-        </button>
-      </div>
+      {accountFooter}
     </aside>
   );
 }
