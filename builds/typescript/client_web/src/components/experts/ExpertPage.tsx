@@ -413,7 +413,7 @@ function BlankExpertPage({
               </div>
             </div>
           ) : null}
-            <input ref={fileInput} type="file" accept=".zip,application/zip" aria-label="Choose a plugin file" className="sr-only" tabIndex={-1}
+            <input ref={fileInput} type="file" accept=".zip,application/zip" hidden
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 event.target.value = "";
