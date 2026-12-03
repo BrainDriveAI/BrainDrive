@@ -5,8 +5,9 @@ import path from "node:path";
 import { z } from "zod";
 
 import { commitMemoryChange } from "../git.js";
+import { prepareExpertExport, type ExpertExportOptions } from "../memory/expert-export.js";
 import {
-  ExpertPackageError, newExpertFiles, readExpertArchive, validateExpertFiles, writeExpertArchive,
+  ExpertPackageError, ExpertPackageLimitError, newExpertFiles, readExpertArchive, validateExpertFiles, writeExpertArchive,
   type ExpertFile,
 } from "../memory/expert-package.js";
 import {
@@ -355,20 +356,35 @@ export class GatewayExpertService {
     });
   }
 
-  async reviewExport(pageId: string) {
-    const expert = await this.settings(pageId);
+  async reviewExport(pageId: string, options: ExpertExportOptions = {}) {
+    const current = await this.settings(pageId);
+    const ownerCreated = current.record.acquisition_source === "owner_created";
+    let prepared: ReturnType<typeof prepareExpertExport>;
+    let notice: string | undefined;
+    try {
+      prepared = prepareExpertExport(current, ownerCreated, options);
+    } catch (error) {
+      if (!(error instanceof ExpertPackageLimitError) || !ownerCreated || options.license !== undefined || current.manifest.license !== undefined) {
+        throw error;
+      }
+      prepared = prepareExpertExport(current, ownerCreated, { ...options, license: null });
+      notice = `Adding the default MIT license exceeds the package limits. ${error.message} Review is open with no license selected.`;
+    }
+    const { package: expert, attribution } = prepared;
     const archive = await writeExpertArchive(expert.files);
     const digest = createHash("sha256").update(archive).digest("hex");
     return {
       expert,
+      attribution,
+      notice,
       digest,
       archive,
-      review_token: this.token(["export", pageId, expert.record.instance_id, digest]),
+      review_token: this.token(["export", pageId, current.record.instance_id, digest]),
     };
   }
 
-  async export(pageId: string, token: string) {
-    const review = await this.reviewExport(pageId);
+  async export(pageId: string, token: string, options: ExpertExportOptions = {}) {
+    const review = await this.reviewExport(pageId, options);
     this.verifyToken(token, review.review_token);
     return { name: review.expert.manifest.name, archive: review.archive };
   }

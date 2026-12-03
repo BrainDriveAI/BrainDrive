@@ -47,6 +47,7 @@ export type ExpertPackage = {
 export type ReviewedExpertArchive = ExpertPackage & { sha256: string };
 
 export class ExpertPackageError extends Error {}
+export class ExpertPackageLimitError extends ExpertPackageError {}
 
 function invalid(reason: string): never {
   throw new ExpertPackageError(reason);
@@ -151,7 +152,7 @@ function parseManifest(text: string) {
 
 export function validateExpertFiles(input: ExpertFile[]): ExpertPackage {
   if (input.length > ENTRY_LIMIT) {
-    invalid("The Expert has more than 200 files or folders.");
+    throw new ExpertPackageLimitError("The Expert has more than 200 files or folders.");
   }
   checkPathCollisions(input.map((file) => ({ ...file, directory: false })));
   let total = 0;
@@ -159,13 +160,13 @@ export function validateExpertFiles(input: ExpertFile[]): ExpertPackage {
     checkContentPath(file.path);
     const bytes = Buffer.from(file.content, "utf8");
     if (bytes.length > FILE_LIMIT) {
-      invalid("An Expert file exceeds 256 KiB.");
+      throw new ExpertPackageLimitError("An Expert file exceeds 256 KiB.");
     }
     utf8Text(bytes);
     total += bytes.length;
   }
   if (total > TOTAL_LIMIT) {
-    invalid("The Expert contents exceed 5 MiB.");
+    throw new ExpertPackageLimitError("The Expert contents exceed 5 MiB.");
   }
   const files = [...input].sort((left, right) => left.path.localeCompare(right.path, "en"));
   const manifestFile = files.find((file) => file.path === "plugin.json");

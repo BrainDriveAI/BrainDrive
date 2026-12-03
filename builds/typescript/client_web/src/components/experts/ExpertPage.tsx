@@ -1,10 +1,10 @@
 import { ArrowLeft, ArrowUpRight, FilePlus, FileText, ShieldCheck, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import {
   createExpert, createExpertWorkFile, downloadExpertExport, getExpertSettings, installExpert,
   readExpertFile, reviewExpertExport, reviewExpertInstall, reviewExpertInstructionEdit, saveExpertFile,
-  type ExpertDraft, type ExpertExportReview, type ExpertFile, type ExpertInstallReview,
+  type ExpertDraft, type ExpertExportOptions, type ExpertExportReview, type ExpertFile, type ExpertInstallReview,
   type ExpertSettings, type InstallSource,
 } from "@/api/expert-adapter";
 import { deleteProject } from "@/api/gateway-adapter";
@@ -695,16 +695,34 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
   );
 }
 
-export function ShareExpertCard({ page, review, onCancel }: { page: Project; review: ExpertExportReview; onCancel: () => void }) {
+function licenseChoice(license: string | null) {
+  if (license === null) return "none";
+  return license === "MIT" ? "MIT" : "other";
+}
+
+export function ShareExpertCard({ page, review: initialReview, onCancel }: { page: Project; review: ExpertExportReview; onCancel: () => void }) {
+  const [review, setReview] = useState(initialReview);
+  const [creator, setCreator] = useState(initialReview.attribution.creator ?? "");
+  const [choice, setChoice] = useState(licenseChoice(initialReview.attribution.license));
+  const [other, setOther] = useState("");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  async function save() {
+  const licenseInput = useId();
+  const { attribution } = review;
+  const options: ExpertExportOptions = {};
+  if (attribution.can_edit_creator) options.creator = creator.trim();
+  if (attribution.can_edit_license) {
+    options.license = choice === "none" ? null : choice === "other" ? other.trim() : "MIT";
+  }
+  const hasChanges = (options.creator !== undefined && (options.creator || null) !== attribution.creator)
+    || (options.license !== undefined && options.license !== attribution.license);
+
+  async function perform(action: () => Promise<void>) {
     setBusy(true);
     setError(null);
     try {
-      await downloadExpertExport(page.id, review.review_token);
-      setSaved(true);
+      await action();
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -713,15 +731,48 @@ export function ShareExpertCard({ page, review, onCancel }: { page: Project; rev
   }
   return <ExpertReviewCard label="From BrainDrive: share this Expert">
     <h2 className="font-heading text-lg text-bd-text-heading">{page.name}</h2>
-    <p className="text-bd-amber">Everything inside this Expert goes with it. Review each file before you share.</p>
-    <p className="text-bd-text-secondary">BrainDrive pages, Your Memory and BrainDrive's tools stay in your BrainDrive.</p>
+    <p className="text-bd-amber">Everything inside this Expert goes with it. If you're not sure what it's sharing, don't share it.</p>
+    <p className="text-bd-text-secondary">Every listed file is readable by anyone who installs it. Review the text for private details before you share.</p>
+    <p className="text-bd-text-secondary">The BrainDrive forum accepts MIT only.</p>
+    {review.notice ? <p role="status" className="text-bd-amber">{review.notice}</p> : null}
     {saved ? <>
       <p role="status">The plugin file was downloaded to your computer.</p>
       <a className={`inline-flex items-center ${button}`} href="https://community.braindrive.ai" target="_blank" rel="noreferrer">Share on the forum</a>
     </> : <>
+      <div className="space-y-2">
+        {attribution.can_edit_creator ? (
+          <label className="block">Creator name
+            <input className={field} maxLength={120} disabled={busy} value={creator} onChange={(event) => setCreator(event.target.value)} />
+          </label>
+        ) : <p>Creator {attribution.creator ?? "not stated"}</p>}
+        {attribution.can_edit_license ? (
+          <>
+            <label htmlFor={licenseInput} className="block">License</label>
+            <select id={licenseInput} className={field} value={choice} disabled={busy} onChange={(event) => setChoice(event.target.value)}>
+              <option value="MIT">MIT</option>
+              <option value="none">None</option>
+              <option value="other">Other</option>
+            </select>
+            {choice === "other" ? <label className="block">Other license
+              <input className={field} maxLength={120} disabled={busy} value={other} onChange={(event) => setOther(event.target.value)} />
+            </label> : null}
+          </>
+        ) : <p>License {attribution.license ?? "not stated"}</p>}
+        {hasChanges ? <button type="button" className={button} disabled={busy || options.license === ""} onClick={() => void perform(async () => {
+          const updated = await reviewExpertExport(page.id, options);
+          setReview(updated);
+          setCreator(updated.attribution.creator ?? "");
+          const nextChoice = licenseChoice(updated.attribution.license);
+          setChoice(nextChoice);
+          setOther(nextChoice === "other" ? updated.attribution.license ?? "" : "");
+        })}>Review changes</button> : null}
+      </div>
       <ReviewFiles files={review.files} />
       <div className="flex flex-wrap gap-2">
-        <button className={primary} disabled={busy} onClick={() => void save()}>Save as a plugin</button>
+        <button className={primary} disabled={busy || hasChanges} onClick={() => void perform(async () => {
+          await downloadExpertExport(page.id, review.review_token, options);
+          setSaved(true);
+        })}>Save as a plugin</button>
         <button className={button} disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </>}

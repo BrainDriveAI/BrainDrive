@@ -27,7 +27,13 @@ export type ExpertSettings = {
     installed_at: string;
   };
 };
-export type ExpertExportReview = { files: ExpertFile[]; review_token: string };
+export type ExpertExportOptions = { creator?: string; license?: string | null };
+export type ExpertExportReview = {
+  files: ExpertFile[];
+  review_token: string;
+  attribution: { creator: string | null; license: string | null; can_edit_creator: boolean; can_edit_license: boolean };
+  notice?: string;
+};
 export type ExpertFileVersion = { commit: string; date: string };
 
 function expertPagePath(id: string, action: string) {
@@ -108,12 +114,12 @@ export async function copyExpertWorkFile(pageId: string, file: ExpertFile): Prom
   await callExpert(expertPagePath(pageId, "copy-reference"), "POST", file);
 }
 
-export async function reviewExpertExport(pageId: string): Promise<ExpertExportReview> {
-  return (await callExpert(expertPagePath(pageId, "export-review"), "POST")).json();
+export async function reviewExpertExport(pageId: string, options?: ExpertExportOptions): Promise<ExpertExportReview> {
+  return (await callExpert(expertPagePath(pageId, "export-review"), "POST", options)).json();
 }
 
-export async function downloadExpertExport(pageId: string, reviewToken: string): Promise<void> {
-  const response = await callExpert(expertPagePath(pageId, "export"), "POST", { review_token: reviewToken });
+export async function downloadExpertExport(pageId: string, reviewToken: string, options: ExpertExportOptions): Promise<void> {
+  const response = await callExpert(expertPagePath(pageId, "export"), "POST", { ...options, review_token: reviewToken });
   const url = URL.createObjectURL(await response.blob());
   const anchor = document.createElement("a");
   anchor.href = url;

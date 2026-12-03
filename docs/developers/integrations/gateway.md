@@ -30,6 +30,8 @@ Approval requests include an expiry time and suspend the exact pending tool call
 
 The Expert routes under `/experts/pages` open a blank page and manage its package. Install and export confirmations require a token bound to the reviewed contents and destination. Package review and download run without a model. Model turns on Expert pages use local BrainDrive Memory tools, with protected writes routed through explicit host actions.
 
+`POST /experts/pages/:id/export-review` accepts optional creator and license choices for an owner-created Expert and returns the resulting file list. A null license selects no new license. The bundled client sends the reviewed choices and token to `/experts/pages/:id/export`. Confirmation recomputes the ZIP and rejects a stale token before returning any file. Installed packages keep their original attribution and contents.
+
 Page Settings reads the current instructions revision from `GET /experts/pages/:id/settings` and requests a review from `POST /experts/pages/:id/instruction-review`. Saving the main instructions through `PUT /experts/pages/:id/file` requires approval authority and a review token bound to the page, the current instructions and the proposed replacement. A changed file invalidates the pending review. Other package files can be saved directly through Page Settings.
 
 Memory import and backup restore return HTTP 409 while a chat turn or Expert API action is still running. This includes a chat waiting for approval. The owner can finish or stop the work and retry the restore. After a successful replacement, Auth invalidates the prior local sessions and Expert reviews must be requested again. A rejected archive leaves the current session and reviews valid.

@@ -23,6 +23,8 @@ const archiveRequest = z.object({
 });
 const confirmInstall = archiveRequest.extend({ review_token: token });
 const archiveOptions = { bodyLimit: encodedLimit + 1024 };
+const exportText = z.string().trim().max(120).regex(/^[^\x00-\x1f\x7f]*$/u);
+const exportOptions = z.object({ creator: exportText.optional(), license: exportText.min(1).nullable().optional() }).strict();
 
 export function expertDraftTool(experts: GatewayExpertService, pageId: string): ToolDefinition {
   return {
@@ -254,14 +256,14 @@ export async function registerExpertRoutes(
 
   app.post("/pages/:id/export-review", async (request) => {
     const { id } = pageParams.parse(request.params);
-    const review = await experts.reviewExport(id);
-    return { files: review.expert.files, review_token: review.review_token };
+    const review = await experts.reviewExport(id, exportOptions.parse(request.body ?? {}));
+    return { files: review.expert.files, attribution: review.attribution, notice: review.notice, review_token: review.review_token };
   });
 
   app.post("/pages/:id/export", async (request, reply: FastifyReply) => {
     const { id } = pageParams.parse(request.params);
-    const parsed = z.object({ review_token: token }).parse(request.body);
-    const exported = await experts.export(id, parsed.review_token);
+    const { review_token, ...options } = exportOptions.extend({ review_token: token }).parse(request.body);
+    const exported = await experts.export(id, review_token, options);
     return reply
       .type("application/zip")
       .header("content-disposition", `attachment; filename="${exported.name}.zip"`)

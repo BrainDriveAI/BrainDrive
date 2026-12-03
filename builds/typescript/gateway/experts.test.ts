@@ -55,8 +55,9 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await experts.instructions(first.id)).toContain("Respond with the phrase");
     const notes = `documents/${first.id}/plan.md`;
     await projects.writeProjectFile(first.id, notes, "Private test fixture stays in Memory.");
-    const review = await experts.reviewExport(first.id);
-    const downloaded = await experts.export(first.id, review.review_token);
+    const options = { license: null };
+    const review = await experts.reviewExport(first.id, options);
+    const downloaded = await experts.export(first.id, review.review_token, options);
     const inspected = await readExpertArchive(downloaded.archive);
     expect(inspected.manifest.name).toBe("seed-test");
     expect(inspected.files.map((file) => file.path)).toEqual(["plugin.json", "skills/seed-test/SKILL.md"]);
@@ -118,6 +119,53 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.saveFile(page.id, updated.path, updated.content, review_token);
     await expect(experts.export(page.id, review.review_token)).rejects.toThrow(/review/i);
     expect(await experts.instructions(page.id)).toContain("second wording");
+  });
+
+  it("previews owner export metadata and confirms only the archive that was reviewed", async () => {
+    const page = await projects.createBlankExpertPage();
+    await experts.create(page.id, "Owner Archive", "Help with testing", "Use this exact wording.");
+    const settings = await experts.settings(page.id);
+    const instructions = settings.files.find((file) => file.path === settings.instructions_path)!;
+    const flowStyle = '---\r\n{name: owner-archive, description: "Keep this description."} # keep this comment\r\n---\r\n\r\nUse this exact wording.\r\n';
+    const revision = (await experts.editorSettings(page.id)).instructions_revision;
+    const { review_token: edit } = await experts.reviewInstructionEdit(page.id, revision, { ...instructions, content: flowStyle });
+    await experts.saveFile(page.id, instructions.path, flowStyle, edit);
+
+    const defaultReview = await experts.reviewExport(page.id);
+    expect(defaultReview.expert.manifest).toMatchObject({ license: "MIT" });
+    expect(defaultReview.expert.manifest.author).toBeUndefined();
+    expect(defaultReview.expert.files.find((file) => file.path === "LICENSE")?.content).toContain("the creator of this plugin");
+    expect(defaultReview.expert.files.find((file) => file.path === instructions.path)?.content)
+      .toBe(flowStyle.replace("{name:", '{license: "MIT", name:'));
+
+    const chosen = { creator: "Fixture Owner", license: "CC0-1.0" };
+    const custom = await experts.reviewExport(page.id, chosen);
+    expect(custom.expert.manifest).toMatchObject({ author: { name: chosen.creator }, license: chosen.license });
+    expect(custom.expert.files.some((file) => file.path === "LICENSE")).toBe(false);
+    await expect(experts.export(page.id, custom.review_token, { ...chosen, license: null })).rejects.toThrow(/review/i);
+    const downloaded = await experts.export(page.id, custom.review_token, chosen);
+    expect((await readExpertArchive(downloaded.archive)).files).toEqual(custom.expert.files);
+
+    const none = await experts.reviewExport(page.id, { license: null });
+    expect(none.expert.files).toEqual((await experts.settings(page.id)).files);
+    expect((await experts.settings(page.id)).files).toContainEqual({ path: instructions.path, content: flowStyle });
+  });
+
+  it("keeps a valid package exportable when a default license would exceed the file limit", async () => {
+    const page = await projects.createBlankExpertPage();
+    const created = await experts.create(page.id, "Full Archive", "Help with testing", "Keep the references.");
+    const references = path.join(memoryRoot, "plugins", created.expert_instance_id!, "package", "skills", "full-archive", "references");
+    await mkdir(references, { recursive: true });
+    await Promise.all(Array.from({ length: 198 }, (_, index) => writeFile(path.join(references, `note-${index}.md`), "Synthetic content.\n")));
+
+    const review = await experts.reviewExport(page.id);
+    expect(review.notice).toContain("200 files");
+    expect(review.attribution).toMatchObject({ license: null, can_edit_license: true });
+    expect(review.expert.files).toHaveLength(200);
+    expect(review.expert.files.some((file) => file.path === "LICENSE")).toBe(false);
+    await expect(experts.reviewExport(page.id, { license: "MIT" })).rejects.toThrow(/200 files/);
+    const downloaded = await experts.export(page.id, review.review_token, { license: null });
+    expect((await readExpertArchive(downloaded.archive)).files).toEqual(review.expert.files);
   });
 
   it("requires a Settings review and binds it to the page, saved version and proposed bytes", async () => {
