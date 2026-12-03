@@ -1,6 +1,6 @@
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { cp, lstat, mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 
 import { historyForPath, readFileAtCommit, withWorkFileLock, WorkFileConflictError } from "../git.js";
@@ -8,7 +8,7 @@ import { writeMemoryFileAtomically } from "../memory/expert-setup.js";
 import { scaffoldProjectFiles } from "../memory/init.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../memory/paths.js";
 import { applyFileRestore, prepareFileRestore, type FileRestore } from "../memory/history.js";
-import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
+import { deleteWorkPath, readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
 import {
   ROOT_AGENT_CANONICAL_ID,
   ROOT_AGENT_DISPLAY_NAME,
@@ -280,12 +280,7 @@ export class GatewayProjectService {
     await this.changeProjects(async () => {
       const file = await this.expertPageFile(projectId, requestedPath, true);
       const logicalFile = path.join(this.memoryRoot, path.relative(await realpath(this.memoryRoot), file));
-      return this.changeWorkFile(logicalFile, async () => {
-        const current = await readFile(file);
-        const previousStat = await stat(file);
-        await unlink(file);
-        await recordWorkFileChange(this.memoryRoot, logicalFile, current, null, `Delete page file ${path.basename(file)}`, previousStat);
-      });
+      return this.changeWorkFile(logicalFile, () => deleteWorkPath(this.memoryRoot, logicalFile));
     });
   }
 

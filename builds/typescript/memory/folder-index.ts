@@ -101,7 +101,7 @@ export function upsertProjectIndexEntryContent(content: string, entry: ProjectIn
   return replaceSupportingDocumentsSection(content, section, renderSupportingDocumentsTable(rows));
 }
 
-export function removeProjectIndexEntryContent(content: string, fileName: string): string {
+export function removeProjectIndexEntryContent(content: string, fileName: string, includeDescendants = false): string {
   const normalizedFileName = normalizeIndexFilePath(fileName);
   if (!normalizedFileName) {
     return content;
@@ -109,7 +109,8 @@ export function removeProjectIndexEntryContent(content: string, fileName: string
 
   const section = splitSupportingDocumentsSection(content);
   const rows = parseSupportingDocumentRows(section.body);
-  const nextRows = rows.filter((row) => row.fileName !== normalizedFileName);
+  const nextRows = rows.filter((row) => row.fileName !== normalizedFileName &&
+    !(includeDescendants && row.fileName.startsWith(`${normalizedFileName}/`)));
   if (nextRows.length === rows.length) {
     return content;
   }

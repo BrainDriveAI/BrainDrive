@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
 import { commitMemoryChange, ensureGitReady, withWorkFileLock } from "../../src/git.js";
-import { editMemoryFile, listProjects, readMemoryFile, writeMemoryFile } from "../../src/memory-core.js";
+import { deleteMemoryPath, editMemoryFile, listProjects, readMemoryFile, writeMemoryFile } from "../../src/memory-core.js";
 
 const execFileAsync = promisify(execFileCallback);
 
@@ -58,6 +58,41 @@ describe("memory git checkpoints", () => {
       await editMemoryFile(root, file, "original", "retried");
       const saved = await execFileAsync("git", ["-C", root, "show", `HEAD:${file}`]);
       expect(saved.stdout.replace(/\r\n/g, "\n")).toBe("retried\n");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("restores a Work folder and its index on failure and scopes the successful deletion", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "mcp-work-delete-test-"));
+    const folder = "documents/fitness/added/archive";
+    const nested = `${folder}/fixture.bin`;
+    const index = "documents/fitness/index.md";
+    const bytes = Buffer.from([0, 1, 255]);
+    const originalIndex = "# Folder Index\n\n## Supporting Documents\n\n| `added/archive/fixture.bin` | Archive |\n";
+    const lock = path.join(root, ".git", "index.lock");
+    const git = (...args: string[]) => execFileAsync("git", ["-C", root, ...args]);
+
+    try {
+      await mkdir(path.join(root, folder), { recursive: true });
+      await writeFile(path.join(root, nested), bytes);
+      await writeFile(path.join(root, index), originalIndex);
+      await ensureGitReady(root);
+      await writeFile(path.join(root, "unrelated.md"), "An unrelated draft.");
+      await git("add", "--", "unrelated.md");
+
+      await writeFile(lock, "");
+      await expect(deleteMemoryPath(root, folder)).rejects.toMatchObject({
+        message: "File history could not be saved. Try again.", recoverable: true,
+      });
+      await expect(readFile(path.join(root, nested))).resolves.toEqual(bytes);
+      await expect(readFile(path.join(root, index), "utf8")).resolves.toBe(originalIndex);
+
+      await rm(lock);
+      await expect(deleteMemoryPath(root, folder)).resolves.toMatchObject({ deleted: true });
+      await expect(readFile(path.join(root, nested))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(path.join(root, index), "utf8")).not.toContain("added/archive/");
+      expect((await git("diff", "--cached", "--name-only")).stdout.trim()).toBe("unrelated.md");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

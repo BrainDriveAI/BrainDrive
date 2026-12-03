@@ -1,7 +1,7 @@
 import path from "node:path";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 
-import { commitMemoryChange, commitWorkFileChange, ensureGitReady, exportMemoryArchive, historyForPath,
+import { commitMemoryChange, commitWorkFileChange, ensureGitReady, exportMemoryArchive, historyForPath, memoryGitDirectory,
   readFileAtCommit, withWorkFileLock, WorkFileConflictError } from "./git.js";
 import { ownerPermissions, type PermissionSet } from "./request-context.js";
 
@@ -208,7 +208,8 @@ export async function deleteMemoryPath(memoryRoot: string, requestedPath: string
   try {
     const absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
     await ensureGitReady(memoryRoot);
-    await withWorkFileLock(memoryRoot, absolutePath, async () => {
+    await withWorkFileLock(memoryRoot, absolutePath, async (isWorkFile) => {
+      if (isWorkFile) return deleteWorkPath(memoryRoot, absolutePath);
       const details = await stat(absolutePath).catch(() => null);
       const indexTarget = details ? projectIndexTargetForDeletedPath(memoryRoot, absolutePath, details.isFile()) : null;
       await rm(absolutePath, { recursive: true, force: true });
@@ -221,6 +222,44 @@ export async function deleteMemoryPath(memoryRoot: string, requestedPath: string
   } catch (error) {
     throw toToolFailure(error);
   }
+}
+
+async function deleteWorkPath(memoryRoot: string, target: string): Promise<void> {
+  const relative = toMemoryRelativePath(memoryRoot, target);
+  const [area, page, ...name] = relative.split("/");
+  const details = await lstat(target);
+  const indexPath = path.join(memoryRoot, area, page, "index.md");
+  const before = await readExistingFile(indexPath);
+  const indexText = before?.toString("utf8") ?? "";
+  const next = removeProjectIndexEntryContent(indexText, name.join("/"), details.isDirectory());
+  const changedIndex = before && next !== indexText;
+  const indexStat = changedIndex ? await lstat(indexPath) : undefined;
+  if (indexStat && !indexStat.isFile()) {
+    throw new ToolFailure("execution_failed", "The Work file index could not be updated.");
+  }
+  const staging = await mkdtemp(path.join(await memoryGitDirectory(memoryRoot), "work-file-delete-"));
+  const saved = path.join(staging, "deleted");
+  try {
+    await rename(target, saved);
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true });
+    throw error;
+  }
+
+  try {
+    if (indexStat) await writeWorkFileAtomically(indexPath, Buffer.from(next), indexStat.mode & 0o777);
+    const indexScope = indexStat ? [toMemoryRelativePath(memoryRoot, indexPath)] : [];
+    await commitWorkFileChange(memoryRoot, relative, `Delete ${relative}`, ...indexScope);
+  } catch {
+    await rename(saved, target);
+    if (indexStat && before && (await readExistingFile(indexPath))?.equals(Buffer.from(next))) {
+      await writeWorkFileAtomically(indexPath, before, indexStat.mode & 0o777);
+      await utimes(indexPath, indexStat.atime, indexStat.mtime);
+    }
+    await rm(staging, { recursive: true, force: true });
+    throw new ToolFailure("execution_failed", "File history could not be saved. Try again.");
+  }
+  await rm(staging, { recursive: true, force: true });
 }
 
 async function readExistingFile(file: string): Promise<Buffer | null> {
@@ -281,14 +320,14 @@ async function removeProjectIndexEntry(memoryRoot: string, projectId: string, fi
   }
 }
 
-function removeProjectIndexEntryContent(content: string, fileName: string): string {
+function removeProjectIndexEntryContent(content: string, fileName: string, includeDescendants = false): string {
   const normalizedFileName = normalizeIndexFilePath(fileName);
   if (!normalizedFileName) {
     return content;
   }
 
   const lines = content.split(/\r?\n/);
-  const nextLines = lines.filter((line) => !indexRowReferencesFile(line, normalizedFileName));
+  const nextLines = lines.filter((line) => !indexRowReferencesFile(line, normalizedFileName, includeDescendants));
   if (nextLines.length === lines.length) {
     return content;
   }
@@ -313,13 +352,14 @@ function removeProjectIndexEntryContent(content: string, fileName: string): stri
   return `${nextLines.join("\n").replace(/\n*$/, "")}\n`;
 }
 
-function indexRowReferencesFile(line: string, fileName: string): boolean {
+function indexRowReferencesFile(line: string, fileName: string, includeDescendants: boolean): boolean {
   const trimmed = line.trim();
   if (!trimmed.startsWith("|")) {
     return false;
   }
   const match = /^\|\s*`([^`]+)`/.exec(trimmed);
-  return match ? normalizeIndexFilePath(match[1] ?? "") === fileName : false;
+  const entry = match ? normalizeIndexFilePath(match[1]) : "";
+  return entry === fileName || (includeDescendants && entry.startsWith(`${fileName}/`));
 }
 
 function normalizeIndexFilePath(fileName: string): string {

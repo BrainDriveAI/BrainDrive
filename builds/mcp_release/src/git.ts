@@ -155,19 +155,23 @@ export async function commitMemoryChange(memoryRoot: string, message: string): P
   });
 }
 
-export async function commitWorkFileChange(memoryRoot: string, relativePath: string, message: string): Promise<void> {
-  const scope = ["--", `:(literal)${relativePath}`];
-  const { stdout } = await runGit(["status", "--porcelain", ...scope], memoryRoot);
-  if (!stdout.trim()) return;
-
-  const untracked = stdout.startsWith("?? ");
-  if (untracked) await runGit(["add", "--intent-to-add", ...scope], memoryRoot);
+export async function commitWorkFileChange(memoryRoot: string, relativePath: string, message: string, ...relatedPaths: string[]): Promise<void> {
+  const scopes = [relativePath, ...relatedPaths].map((file) => `:(literal)${file}`);
+  const untracked = await runGit(["ls-files", "--others", "--exclude-standard", "-z", "--", ...scopes], memoryRoot);
+  const newPaths = untracked.stdout.split("\0").filter(Boolean).map((file) => `:(literal)${file}`);
+  if (newPaths.length) await runGit(["add", "--intent-to-add", "--", ...newPaths], memoryRoot);
   try {
-    await runGit(["commit", "-m", message, ...scope], memoryRoot);
+    const status = await Promise.all(scopes.map((scope) => runGit(["status", "--porcelain", "--", scope], memoryRoot)));
+    const changed = scopes.filter((_, index) => status[index].stdout.trim());
+    if (changed.length) await runGit(["commit", "-m", message, "--", ...changed], memoryRoot);
   } catch (error) {
-    if (untracked) await runGit(["reset", "--quiet", ...scope], memoryRoot).catch(() => {});
+    if (newPaths.length) await runGit(["reset", "--quiet", "--", ...newPaths], memoryRoot).catch(() => {});
     throw error;
   }
+}
+
+export async function memoryGitDirectory(memoryRoot: string): Promise<string> {
+  return (await runGit(["rev-parse", "--absolute-git-dir"], memoryRoot)).stdout.replace(/\r?\n$/u, "");
 }
 
 export async function historyForPath(

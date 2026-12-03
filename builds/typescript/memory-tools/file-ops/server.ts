@@ -6,7 +6,7 @@ import { commitMemoryChange, withWorkFileLock, WorkFileConflictError } from "../
 import { auditLog } from "../../logger.js";
 import { removeProjectIndexEntry } from "../../memory/folder-index.js";
 import { writeMemoryFileAtomically } from "../../memory/expert-setup.js";
-import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../../memory/work-file-history.js";
+import { deleteWorkPath, readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../../memory/work-file-history.js";
 import { isReservedMemoryPath, resolveMemoryPath, toMemoryRelativePath } from "../../memory/paths.js";
 import { ToolExecutionFailure, toToolFailure } from "../../tool-error.js";
 
@@ -129,7 +129,8 @@ async function deleteTool(context: ToolContext, input: Record<string, unknown>):
 
   try {
     const absolutePath = resolveToolPath(context, targetPath);
-    await withWorkFileLock(context.memoryRoot, absolutePath, async () => {
+    await withWorkFileLock(context.memoryRoot, absolutePath, async (isWorkFile) => {
+      if (isWorkFile) return deleteWorkPath(context.memoryRoot, absolutePath);
       await access(absolutePath);
       const details = await stat(absolutePath);
       const indexTarget = projectIndexTargetForDeletedPath(context.memoryRoot, absolutePath, details.isFile());
