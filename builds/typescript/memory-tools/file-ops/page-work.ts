@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { ToolContext, ToolDefinition } from "../../contracts.js";
 import { commitMemoryPathWithNewFiles, withWorkFileLock, WorkFileConflictError } from "../../git.js";
 import { writeMemoryFileAtomically } from "../../memory/expert-setup.js";
-import { PAGE_JOURNAL_ANCHOR, prependJournalEntry, readPageJournal, repairReadableJournal } from "../../memory/page-journal.js";
+import { correctJournalEntry, PAGE_JOURNAL_ANCHOR, prependJournalEntry, readPageJournal, repairReadableJournal } from "../../memory/page-journal.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../../memory/paths.js";
 import { readExistingFile, WorkFileHistoryError } from "../../memory/work-file-history.js";
 import { activePageFile, PAGE_WORK_FILES, refreshYourPages } from "../../memory/your-pages.js";
@@ -17,7 +17,7 @@ const changePayload = z.object({
   replace: z.string(),
   change: sentence,
   reason: sentence,
-  journal_correction: z.object({ find: z.string().min(1), replace: z.string().min(1) }).strict().optional(),
+  journal_correction: z.object({ entry_contains: z.string().min(1), find: z.string().min(1), replace: z.string().min(1) }).strict().optional(),
 }).strict();
 
 function replaceUniquePassage(text: string, find: string, replace: string) {
@@ -54,10 +54,14 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     }
     const title = PAGE_WORK_FILES[name];
     const currentJournal = "content" in journal ? journal.content : "";
-    const correction = journal_correction && replaceUniquePassage(currentJournal, journal_correction.find, journal_correction.replace);
     const journalStructure = /(?:^|\n)(?:## |<!-- New entries go directly below this line)/u;
     if (journal_correction && (journalStructure.test(journal_correction.find) || journalStructure.test(journal_correction.replace))) {
       throw new ToolExecutionFailure("invalid_input", "Keep the journal correction within the body of the original entry.");
+    }
+    const correction = journal_correction && correctJournalEntry(currentJournal,
+      journal_correction.entry_contains, journal_correction.find, journal_correction.replace);
+    if (journal_correction && correction === null) {
+      throw new ToolExecutionFailure("invalid_input", "Goals, Plan and Journal stayed unchanged. Read the journal and retry with journal_correction: identify one dated entry with entry_contains and copy the exact wording to correct from that entry.");
     }
     const date = new Date().toISOString().slice(0, 10);
     const entry = `## ${date} - ${title} updated\n\n- Context: ${name}\n- Entry: ${reason}\n- Signals:\n  - Change: ${change}\n    Reason: ${reason}\n`;
@@ -177,9 +181,13 @@ export function pageWorkTools(): ToolDefinition[] {
           change: { type: "string", description: "Concise specific change in the owner's terms.", maxLength: 500 },
           reason: { type: "string", description: "What the owner said that prompted this change.", maxLength: 500 },
           journal_correction: {
-            type: "object", description: "When correcting a fact in an existing journal entry and its matching file, replace a unique excerpt within the entry. Omit this for a new event or change.",
-            properties: { find: { type: "string" }, replace: { type: "string" } },
-            required: ["find", "replace"], additionalProperties: false,
+            type: "object", description: "For a correction to an existing check-in and its matching file, identify one dated entry and change all exact occurrences of the old fact in that entry. Keep this field when retrying a correction.",
+            properties: {
+              entry_contains: { type: "string", description: "Exact distinctive wording from the intended entry, such as its check-in name." },
+              find: { type: "string", description: "Exact wording of the old fact inside the intended entry." },
+              replace: { type: "string", description: "Corrected wording without any details the owner asked to omit." },
+            },
+            required: ["entry_contains", "find", "replace"], additionalProperties: false,
           },
         },
         required: ["path", "find", "replace", "change", "reason"],

@@ -70,10 +70,9 @@ describe("Expert page work", () => {
       expect(await readFile(path.join(root, journal), "utf8")).toBe(newJournal);
       await expect(edit.execute(toolContext(root), {
         path: plan, find: "three walks", replace: "two walks", change: "Corrected the reported walks", reason: "The owner said two",
-        journal_correction: { find: "- Entry: The owner has three free days", replace: "- Entry: The owner confirmed two free days" },
+        journal_correction: { entry_contains: "Your Plan updated", find: "three free days", replace: "two free days" },
       })).resolves.toMatchObject({ journal_path: journal });
-      expect(await readFile(path.join(root, journal), "utf8")).toBe(newJournal.replace(
-        "- Entry: The owner has three free days", "- Entry: The owner confirmed two free days"));
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(newJournal.replaceAll("three free days", "two free days"));
     } finally {
       await rm(root, { recursive: true, force: true });
     }

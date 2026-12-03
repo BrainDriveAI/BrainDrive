@@ -68,3 +68,19 @@ export function prependJournalEntry(content: string, entry: string): string {
   const newline = anchored.includes("\r\n") ? "\r\n" : "\n";
   return anchored.replace(anchor, (line) => `${line}${newline}${newline}${entry.replace(/\n/g, newline).trimEnd()}${newline}`);
 }
+
+export function correctJournalEntry(content: string, marker: string, find: string, replace: string): string | null {
+  const headings = [...content.matchAll(heading)];
+  const matches = headings.flatMap((entry, index) => {
+    const start = entry.index + entry[0].length;
+    const end = headings[index + 1]?.index ?? content.length;
+    return content.slice(entry.index, end).includes(marker) ? [{ start, end }] : [];
+  });
+  if (matches.length !== 1 || find === replace) return null;
+  const { start, end } = matches[0];
+  const original = content.slice(start, end);
+  if (!original.includes(find)) return null;
+  const corrected = original.replaceAll(find, () => replace);
+  if (!entryField.test(corrected)) return null;
+  return content.slice(0, start) + corrected + content.slice(end);
+}
