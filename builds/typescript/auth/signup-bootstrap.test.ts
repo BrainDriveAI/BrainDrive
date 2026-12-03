@@ -26,6 +26,16 @@ describe("signup bootstrap gate", () => {
     });
   });
 
+  it("accepts Docker forwarding behind an explicitly loopback-only host listener", () => {
+    expect(evaluateSignupBootstrapAccess({ ip: "192.168.65.1", localEdgeBindHost: "127.0.0.1" })).toEqual({
+      allowed: true,
+      reason: "loopback_edge",
+    });
+    expect(evaluateSignupBootstrapAccess({ ip: "192.168.65.1", localEdgeBindHost: "0.0.0.0" }).allowed).toBe(false);
+    expect(evaluateSignupBootstrapAccess({ ip: "192.168.65.1", localEdgeBindHost: "127.0.0.1", isBrowserAccess: true }).allowed).toBe(false);
+    expect(evaluateSignupBootstrapAccess({ ip: "192.168.65.1", localEdgeBindHost: "127.0.0.1" }, "configured-token").allowed).toBe(false);
+  });
+
   it("requires a matching bootstrap token when configured", () => {
     expect(
       evaluateSignupBootstrapAccess(

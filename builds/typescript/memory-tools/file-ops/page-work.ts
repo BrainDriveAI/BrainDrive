@@ -17,7 +17,16 @@ const changePayload = z.object({
   replace: z.string(),
   change: sentence,
   reason: sentence,
+  journal_correction: z.object({ find: z.string().min(1), replace: z.string().min(1) }).strict().optional(),
 }).strict();
+
+function replaceUniquePassage(text: string, find: string, replace: string) {
+  const start = text.indexOf(find);
+  if (start === -1 || start !== text.lastIndexOf(find) || find === replace) {
+    throw new ToolExecutionFailure("invalid_input", "The requested change must match exactly one passage and change its wording.");
+  }
+  return text.slice(0, start) + replace + text.slice(start + find.length);
+}
 
 export async function updatePageWork(context: ToolContext, file: string, input: Record<string, unknown>) {
   const { memoryRoot } = context;
@@ -27,7 +36,7 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
   if (!parsed.success || (name !== "spec.md" && name !== "plan.md") || !await activePageFile(memoryRoot, file)) {
     throw new ToolExecutionFailure("invalid_input", "Choose Goals or Plan on an active Expert page and include an exact edit, a change and a reason.");
   }
-  const { find, replace, change, reason } = parsed.data;
+  const { find, replace, change, reason, journal_correction } = parsed.data;
   return withWorkFileLock(memoryRoot, file, async () => {
     const root = await realpath(memoryRoot);
     const relative = toMemoryRelativePath(memoryRoot, file);
@@ -36,21 +45,23 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     const details = await lstat(target);
     if (!details.isFile() || details.nlink !== 1) throw new ToolExecutionFailure("invalid_input", "That page file is unavailable.");
     const before = await readExistingFile(target);
-    const original = before?.toString("utf8") ?? "";
-    const start = original.indexOf(find);
-    if (start === -1 || start !== original.lastIndexOf(find) || find === replace || !before) {
-      throw new ToolExecutionFailure("invalid_input", "The requested change must match exactly one passage and change its wording.");
-    }
-    const next = Buffer.from(original.slice(0, start) + replace + original.slice(start + find.length));
+    if (!before) throw new ToolExecutionFailure("not_found", "That page file is unavailable.");
+    const next = Buffer.from(replaceUniquePassage(before.toString("utf8"), find, replace));
     const journalFile = path.join(path.dirname(target), "journal.md");
     const journal = await readPageJournal(journalFile);
     if (journal.status === "unreadable" || journal.status === "needs_repair") {
       throw new ToolExecutionFailure("execution_failed", "The page journal needs repair before this change can be saved. Use memory_repair_page_journal.");
     }
     const title = PAGE_WORK_FILES[name];
+    const currentJournal = "content" in journal ? journal.content : "";
+    const correction = journal_correction && replaceUniquePassage(currentJournal, journal_correction.find, journal_correction.replace);
+    const journalStructure = /(?:^|\n)(?:## |<!-- New entries go directly below this line)/u;
+    if (journal_correction && (journalStructure.test(journal_correction.find) || journalStructure.test(journal_correction.replace))) {
+      throw new ToolExecutionFailure("invalid_input", "Keep the journal correction within the body of the original entry.");
+    }
     const date = new Date().toISOString().slice(0, 10);
-    const entry = `## ${date} - ${title} updated\n\n- Context: ${name}\n- Entry: ${reason}\n- Signals:\n  - Change: ${change}. Reason: ${reason}\n`;
-    const journalNext = Buffer.from(prependJournalEntry("content" in journal ? journal.content : "", entry));
+    const entry = `## ${date} - ${title} updated\n\n- Context: ${name}\n- Entry: ${reason}\n- Signals:\n  - Change: ${change}\n    Reason: ${reason}\n`;
+    const journalNext = Buffer.from(correction ?? prependJournalEntry(currentJournal, entry));
     const journalRelative = path.posix.join(path.posix.dirname(relative), "journal.md");
     await savePageChanges(memoryRoot, `Update ${relative} and record the change`, [
       { file: target, relative, before, next },
@@ -165,6 +176,11 @@ export function pageWorkTools(): ToolDefinition[] {
           replace: { type: "string" },
           change: { type: "string", description: "Concise specific change in the owner's terms.", maxLength: 500 },
           reason: { type: "string", description: "What the owner said that prompted this change.", maxLength: 500 },
+          journal_correction: {
+            type: "object", description: "When correcting a fact in an existing journal entry and its matching file, replace a unique excerpt within the entry. Omit this for a new event or change.",
+            properties: { find: { type: "string" }, replace: { type: "string" } },
+            required: ["find", "replace"], additionalProperties: false,
+          },
         },
         required: ["path", "find", "replace", "change", "reason"],
         additionalProperties: false,

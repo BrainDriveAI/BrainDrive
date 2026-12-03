@@ -5,7 +5,7 @@ export const SIGNUP_BOOTSTRAP_TOKEN_HEADER = "x-paa-bootstrap-token";
 export type SignupBootstrapDecision =
   | {
       allowed: true;
-      reason: "loopback" | "bootstrap_token";
+      reason: "loopback" | "loopback_edge" | "bootstrap_token";
     }
   | {
       allowed: false;
@@ -17,6 +17,7 @@ export function evaluateSignupBootstrapAccess(
     ip?: string;
     headers?: Record<string, unknown>;
     isBrowserAccess?: boolean;
+    localEdgeBindHost?: string;
   },
   configuredBootstrapToken?: string
 ): SignupBootstrapDecision {
@@ -41,6 +42,10 @@ export function evaluateSignupBootstrapAccess(
       allowed: true,
       reason: "loopback",
     };
+  }
+
+  if (!input.isBrowserAccess && isLoopbackIp(input.localEdgeBindHost)) {
+    return { allowed: true, reason: "loopback_edge" };
   }
 
   return {

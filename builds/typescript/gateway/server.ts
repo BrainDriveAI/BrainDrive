@@ -515,6 +515,7 @@ export async function buildServer(rootDir = process.cwd()) {
   const recoveryRateLimiter = new FixedWindowRateLimiter(5, 5 * 60 * 1000);
   const refreshRateLimiter = new FixedWindowRateLimiter(30, 5 * 60 * 1000);
   const signupBootstrapToken = process.env.PAA_AUTH_BOOTSTRAP_TOKEN?.trim();
+  const signupLocalEdgeBindHost = process.env.PAA_AUTH_LOCAL_EDGE_BIND_HOST;
   const allowFirstSignupFromAnyIp = readBooleanEnv(process.env.PAA_AUTH_ALLOW_FIRST_SIGNUP_ANY_IP, false);
   const persistAuthState = async (nextState: typeof authState): Promise<void> => {
     authState = await saveAuthState(runtimeConfig.memory_root, nextState);
@@ -621,6 +622,7 @@ export async function buildServer(rootDir = process.cwd()) {
           ip: clientIpForRequest(request, internalTransportToken),
           headers: request.headers as Record<string, unknown>,
           isBrowserAccess: isBrowserAccessRequest(request.headers, internalTransportToken),
+          localEdgeBindHost: signupLocalEdgeBindHost,
         },
         signupBootstrapToken
       );

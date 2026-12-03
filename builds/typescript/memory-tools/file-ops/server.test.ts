@@ -60,7 +60,7 @@ describe("Expert page work", () => {
       });
       expect(await readFile(path.join(root, plan), "utf8")).toBe(original.replace(args.find, args.replace));
       const newJournal = await readFile(path.join(root, journal), "utf8");
-      expect(newJournal).toContain(`- Change: ${args.change}. Reason: ${args.reason}`);
+      expect(newJournal).toContain(`- Change: ${args.change}\n    Reason: ${args.reason}`);
       expect(newJournal).toContain(history.slice(history.indexOf("## 2025")));
       const [planVersion] = await historyForPath(root, path.join(root, plan));
       const [journalVersion] = await historyForPath(root, path.join(root, journal));
@@ -68,6 +68,12 @@ describe("Expert page work", () => {
       expect(await readFile(path.join(root, "me/pages.md"), "utf8")).toContain("Plan: filled. Journal: filled.");
       await expect(edit.execute(toolContext(root), args)).rejects.toThrow(/exactly one passage/u);
       expect(await readFile(path.join(root, journal), "utf8")).toBe(newJournal);
+      await expect(edit.execute(toolContext(root), {
+        path: plan, find: "three walks", replace: "two walks", change: "Corrected the reported walks", reason: "The owner said two",
+        journal_correction: { find: "- Entry: The owner has three free days", replace: "- Entry: The owner confirmed two free days" },
+      })).resolves.toMatchObject({ journal_path: journal });
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(newJournal.replace(
+        "- Entry: The owner has three free days", "- Entry: The owner confirmed two free days"));
     } finally {
       await rm(root, { recursive: true, force: true });
     }
