@@ -14,7 +14,7 @@ import { exportMigrationArchive, importMigrationArchive } from "../memory/migrat
 import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { expertFileRestoreTool, expertInstructionChangeTool } from "./expert-routes.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
-import { GatewayProjectService } from "./projects.js";
+import { GatewayProjectService, projectFileRevision } from "./projects.js";
 
 const bundles = {
   starter: "# BrainDrive Starter\n",
@@ -44,6 +44,43 @@ describe("Phase 1 Expert package workflow", () => {
 
   afterEach(async () => {
     await rm(memoryRoot, { recursive: true, force: true });
+  });
+
+  it("rejects a stale Work file revision and keeps edits outside failed history writes", async () => {
+    const page = await projects.createBlankExpertPage();
+    await experts.create(page.id, "Inventory", "Review work", "Help the owner count cabinets.");
+    const file = `documents/${page.id}/added/work.md`;
+    const absoluteFile = path.join(memoryRoot, file);
+    await projects.createExpertWorkFile(page.id, "work.md", "Original\n");
+    const revision = projectFileRevision("Original\n");
+    const concurrent = await Promise.allSettled([
+      projects.writeProjectFile(page.id, file, "First edit\n", revision),
+      projects.writeProjectFile(page.id, file, "Stale edit\n", revision),
+    ]);
+    expect(concurrent).toMatchObject([
+      { status: "fulfilled", value: true },
+      { status: "rejected", reason: { statusCode: 409, code: "file_conflict" } },
+    ]);
+    const versions = await historyForPath(memoryRoot, absoluteFile);
+    const lock = path.join(memoryRoot, ".git", "index.lock");
+    await writeFile(lock, "", { flag: "wx" });
+    try {
+      await expect(projects.writeProjectFile(page.id, file, "Try again later\n", projectFileRevision("First edit\n")))
+        .rejects.toMatchObject({ statusCode: 503 });
+      await expect(projects.createExpertWorkFile(page.id, "second.md", "Draft"))
+        .rejects.toMatchObject({ statusCode: 503 });
+      await expect(projects.deleteExpertWorkFile(page.id, file))
+        .rejects.toMatchObject({ statusCode: 503 });
+      expect(await readFile(absoluteFile, "utf8")).toBe("First edit\n");
+      await expect(readFile(path.join(path.dirname(absoluteFile), "second.md"))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await historyForPath(memoryRoot, absoluteFile)).toEqual(versions);
+    } finally {
+      await rm(lock);
+    }
+    await expect(projects.writeProjectFile(page.id, file, "Try again later\n", projectFileRevision("First edit\n")))
+      .resolves.toBe(true);
+    expect(await readFile(absoluteFile, "utf8")).toBe("Try again later\n");
+    expect(await historyForPath(memoryRoot, absoluteFile)).toHaveLength(versions.length + 1);
   });
 
   it("excludes a restored invalid Expert and preserves the owner's files and usable Experts", async () => {

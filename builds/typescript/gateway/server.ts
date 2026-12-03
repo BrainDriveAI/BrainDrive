@@ -91,7 +91,7 @@ import {
   decideExplicitProviderActivation,
   normalizeProviderActivationRevision,
 } from "./provider-activation.js";
-import { GatewayProjectService, isProjectMetadata, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
+import { ExpertPageFileError, GatewayProjectService, isProjectMetadata, projectFileRevision, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
 import { EXPERT_SETUP_PATH, EXPERT_STARTER_PATH } from "../memory/expert-setup.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
@@ -110,6 +110,7 @@ const projectRenameSchema = z.object({
 
 const fileContentWriteSchema = z.object({
   content: z.string(),
+  expected_revision: z.string().regex(/^[0-9a-f]{64}$/u).optional(),
 });
 
 const rootAgentUpdateSchema = z
@@ -3862,7 +3863,7 @@ export async function buildServer(rootDir = process.cwd()) {
         return;
       }
 
-      reply.send({ content });
+      reply.send({ content, revision: projectFileRevision(content) });
     } catch (error) {
       if (error instanceof Error && error.message === "Invalid path") {
         reply.code(400).send({ error: "Invalid path" });
@@ -3893,7 +3894,7 @@ export async function buildServer(rootDir = process.cwd()) {
     }
 
     try {
-      const written = await projects.writeProjectFile(params.id, query.path, parsed.data.content);
+      const written = await projects.writeProjectFile(params.id, query.path, parsed.data.content, parsed.data.expected_revision);
       if (!written) {
         reply.code(404).send({ error: "Project not found" });
         return;
@@ -3901,6 +3902,10 @@ export async function buildServer(rootDir = process.cwd()) {
 
       reply.send({ ok: true });
     } catch (error) {
+      if (error instanceof ExpertPageFileError) {
+        reply.code(error.statusCode).send({ error: error.message, code: error.code });
+        return;
+      }
       if (error instanceof Error && error.message === "Invalid path") {
         reply.code(400).send({ error: "Invalid path" });
         return;

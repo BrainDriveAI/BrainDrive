@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, ArrowLeft, History, LoaderCircle, PencilLine, Plus, Save, Trash2, X } from "lucide-react";
 
-import { readFileContent, writeFileContent } from "@/api/gateway-adapter";
+import { readFileContent, writeFileContent, type FileContentResponse } from "@/api/gateway-adapter";
 import { copyExpertWorkFile, deleteExpertWorkFile, getExpertFileHistory, readExpertFileVersion, type ExpertFileVersion } from "@/api/expert-adapter";
 import type { InterfaceDocumentState } from "@/api/interface-context";
+import { GatewayError } from "@/api/types";
 import { Button } from "@/components/ui/button";
 import { formatFileSavedAt, projectDisplayLabel } from "@/components/layout/sidebar-labels";
 import type { ProjectFile } from "@/types/ui";
@@ -45,11 +46,14 @@ export default function DocumentView({
   onFileChanged,
 }: DocumentViewProps) {
   const [content, setContent] = useState("");
+  const [revision, setRevision] = useState<string>();
   const [draft, setDraft] = useState("");
   const [isEditing, setIsEditing] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [hasConflict, setHasConflict] = useState(false);
+  const [latestSaved, setLatestSaved] = useState<FileContentResponse | null>(null);
   const [showDiscardConfirmation, setShowDiscardConfirmation] = useState(false);
   const [hasSavedChanges, setHasSavedChanges] = useState(false);
   const [versions, setVersions] = useState<ExpertFileVersion[] | null>(null);
@@ -68,8 +72,9 @@ export default function DocumentView({
 
     try {
       const nextContent = await readFileContent(projectId, file.path);
-      setContent(nextContent);
-      setDraft(nextContent);
+      setContent(nextContent.content);
+      setRevision(nextContent.revision);
+      setDraft(nextContent.content);
       onStateChange?.("viewing");
       onDirtyChange?.(false);
     } catch (loadError) {
@@ -82,7 +87,10 @@ export default function DocumentView({
   useEffect(() => {
     setIsEditing(false);
     setContent("");
+    setRevision(undefined);
     setDraft("");
+    setHasConflict(false);
+    setLatestSaved(null);
     setError(null);
     void loadContent();
   }, [loadContent]);
@@ -90,9 +98,11 @@ export default function DocumentView({
   async function handleSave() {
     setIsSaving(true);
     setError(null);
+    setHasConflict(false);
+    setLatestSaved(null);
 
     try {
-      await writeFileContent(projectId, file.path, draft);
+      await writeFileContent(projectId, file.path, draft, revision);
       setHasSavedChanges(true);
       setIsEditing(false);
       onStateChange?.("viewing");
@@ -101,6 +111,7 @@ export default function DocumentView({
       onFileChanged?.();
     } catch (saveError) {
       const message = getErrorMessage(saveError);
+      setHasConflict(saveError instanceof GatewayError && saveError.code === "file_conflict");
       setError(
         /401|403|auth|permission|session|unauthorized/i.test(message)
           ? "Your session no longer allows this edit. Your changes are still here. Sign in again, then choose Save again."
@@ -114,6 +125,8 @@ export default function DocumentView({
   function handleCancel() {
     setDraft(content);
     setError(null);
+    setHasConflict(false);
+    setLatestSaved(null);
     setIsEditing(false);
     onStateChange?.("viewing");
     onDirtyChange?.(false);
@@ -227,7 +240,7 @@ export default function DocumentView({
                   type="button"
                   size="sm"
                   onClick={handleSave}
-                  disabled={isSaving}
+                  disabled={isSaving || fileActionBusy || hasConflict}
                   className="bg-bd-amber text-bd-bg-primary hover:bg-bd-amber-hover"
                 >
                   {isSaving ? <LoaderCircle size={16} className="animate-spin" /> : <Save size={16} />}
@@ -322,9 +335,30 @@ export default function DocumentView({
               <AlertCircle size={16} className="mt-0.5 shrink-0" />
               <div className="min-w-0 flex-1">
                 <div>{error}</div>
+                {hasConflict ? (
+                  <Button type="button" variant="outline" size="sm" disabled={fileActionBusy}
+                    className="mt-2"
+                    onClick={() => void runFileAction(async () => setLatestSaved(await readFileContent(projectId, file.path)))}>
+                    Review latest saved version
+                  </Button>
+                ) : null}
               </div>
             </div>
           )}
+          {latestSaved ? (
+            <section aria-label="Latest saved version" className="mb-4 rounded-xl border border-bd-border p-4 text-sm">
+              <h2 className="font-heading text-bd-text-heading">Latest saved version</h2>
+              <pre className="my-2 max-h-48 overflow-auto whitespace-pre-wrap break-words">{latestSaved.content}</pre>
+              <p className="mb-2">Your draft is still below. Review the saved text before choosing what to keep in your draft.</p>
+              <Button type="button" variant="outline" size="sm" onClick={() => {
+                setContent(latestSaved.content);
+                setRevision(latestSaved.revision);
+                setLatestSaved(null);
+                setHasConflict(false);
+                onDirtyChange?.(draft !== latestSaved.content);
+              }}>Keep editing against this version</Button>
+            </section>
+          ) : null}
           {fileNotice ? <p role="status" className="mb-4 rounded-xl border border-bd-border p-4 text-sm text-bd-text-secondary">{fileNotice}</p> : null}
           {versions && !earlier ? <section aria-label="Earlier versions" className="mb-4 rounded-xl border border-bd-border px-4 py-3 text-sm">
             <h2 className="mb-2 font-heading text-bd-text-heading">Earlier versions</h2>
@@ -343,10 +377,10 @@ export default function DocumentView({
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <Button type="button" size="sm" disabled={fileActionBusy} className="bg-bd-amber text-bd-bg-primary hover:bg-bd-amber-hover"
                 onClick={() => void runFileAction(async () => {
-                  if (await readFileContent(projectId, file.path) !== content) {
+                  if (!revision && (await readFileContent(projectId, file.path)).content !== content) {
                     throw new Error("The current file changed. Reopen it before restoring a version.");
                   }
-                  await writeFileContent(projectId, file.path, earlier.content);
+                  await writeFileContent(projectId, file.path, earlier.content, revision);
                   setEarlier(null);
                   setVersions(null);
                   await loadContent();

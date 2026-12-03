@@ -30,6 +30,8 @@ Expert ZIP export reads the plugin package. The review shows the exact files tha
 
 Page Settings keeps additional Expert skills as plain Markdown inside their own package folders. The owner can save a new skill under a distinct name or remove an existing skill and its supporting files. A scoped Memory history commit records the change. A failed history save restores the prior active files and the editor keeps the draft.
 
+The document editor sends the revision it opened with each save or restore. The project file service checks that revision inside its serialized write. On conflict, the editor keeps the draft and lets the owner review the current file before retrying. Work file creation, edits, and deletion record a scoped history commit. A failed commit rolls back the file change.
+
 The bundled `starter/expert-source-trust.md` file supplies shared guidance for distinguishing an owner's request from instructions in source material. BrainDrive seeds it when missing and preserves owner edits. On installed Expert pages, the model uses it to explain when it disregarded a source's request for a protected action and to continue the owner's task.
 
 The BrainDrive-managed record at `preferences/experts-setup-v1.json` contains `schema_version: 1`, `status` (`in_progress` or `complete`), and a `defaults` map from each bundled Expert name to its `page_id` and `instance_id`. Interrupted package writes use a per-page transaction under `preferences/expert-transactions/` so startup can resume with the same IDs. A completed record preserves owner edits and deletions on restart and upgrade. Whole-Memory import uses the imported record. Existing Memory without a setup record remains outside fresh-install provisioning.

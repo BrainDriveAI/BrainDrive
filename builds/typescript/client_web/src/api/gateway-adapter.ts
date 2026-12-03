@@ -32,8 +32,9 @@ import {
 
 export const GATEWAY_BASE_URL = "/api";
 
-type FileContentResponse = {
+export type FileContentResponse = {
   content: string;
+  revision?: string;
 };
 
 export type RootAgentContent = {
@@ -476,7 +477,7 @@ export async function getProjectFiles(projectId: string): Promise<ProjectFile[]>
   return payload.files;
 }
 
-export async function readFileContent(projectId: string, filePath: string): Promise<string> {
+export async function readFileContent(projectId: string, filePath: string): Promise<FileContentResponse> {
   const params = new URLSearchParams({ path: filePath });
   const response = await authenticatedFetch(
     `${GATEWAY_BASE_URL}/projects/${encodeURIComponent(projectId)}/file-content?${params.toString()}`,
@@ -492,13 +493,14 @@ export async function readFileContent(projectId: string, filePath: string): Prom
     throw new GatewayError("Invalid file content response", 502, "invalid_payload");
   }
 
-  return payload.content;
+  return payload;
 }
 
 export async function writeFileContent(
   projectId: string,
   filePath: string,
-  content: string
+  content: string,
+  expectedRevision?: string
 ): Promise<void> {
   const params = new URLSearchParams({ path: filePath });
   const response = await authenticatedFetch(
@@ -508,7 +510,7 @@ export async function writeFileContent(
       headers: withLocalOwnerHeaders({
         "Content-Type": "application/json"
       }),
-      body: JSON.stringify({ content })
+      body: JSON.stringify({ content, expected_revision: expectedRevision })
     }
   );
 

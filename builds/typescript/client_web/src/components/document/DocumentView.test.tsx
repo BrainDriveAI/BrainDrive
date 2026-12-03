@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { readFileContent, writeFileContent } from "@/api/gateway-adapter";
+import { GatewayError } from "@/api/types";
 
 import DocumentView from "./DocumentView";
 
@@ -15,7 +16,9 @@ describe("DocumentView", () => {
   const writeFileContentMock = vi.mocked(writeFileContent);
 
   beforeEach(() => {
-    readFileContentMock.mockResolvedValue("# Original\n");
+    readFileContentMock.mockClear();
+    writeFileContentMock.mockClear();
+    readFileContentMock.mockResolvedValue({ content: "# Original\n", revision: "first-revision" });
     writeFileContentMock.mockResolvedValue(undefined);
   });
 
@@ -50,7 +53,8 @@ describe("DocumentView", () => {
       expect(writeFileContentMock).toHaveBeenCalledWith(
         "finance",
         "documents/finance/plan.md",
-        "# Updated\nPlain text remains plain."
+        "# Updated\nPlain text remains plain.",
+        "first-revision",
       );
     });
     expect(await screen.findByRole("status")).toHaveTextContent("Saved");
@@ -66,7 +70,7 @@ describe("DocumentView", () => {
       "BrainDrive reads the pages that matter so you do not have to repeat yourself.",
       "These rules help you see what BrainDrive knows and where it saves it.",
     ].join("\n");
-    readFileContentMock.mockResolvedValueOnce(guidance);
+    readFileContentMock.mockResolvedValueOnce({ content: guidance });
 
     render(
       <DocumentView
@@ -137,5 +141,32 @@ describe("DocumentView", () => {
       "Your session no longer allows this edit. Your changes are still here."
     );
     expect(screen.getByRole("textbox")).toHaveValue("# Original\n Keep this draft");
+  });
+
+  it("keeps a conflicting draft and checks the reviewed revision on retry", async () => {
+    const user = userEvent.setup();
+    writeFileContentMock.mockRejectedValueOnce(new GatewayError("The saved file changed.", 409, "file_conflict"));
+    render(<DocumentView projectId="finance" projectName="Finance"
+      file={{ name: "plan.md", path: "documents/finance/plan.md" }} onBack={vi.fn()} />);
+
+    await screen.findByText("Original");
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "My draft");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    const review = await screen.findByRole("button", { name: "Review latest saved version" });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    readFileContentMock.mockResolvedValueOnce({ content: "A newer owner edit", revision: "new-revision" });
+    await user.click(review);
+    const latest = await screen.findByRole("region", { name: "Latest saved version" });
+    expect(latest).toHaveTextContent("A newer owner edit");
+    expect(editor).toHaveValue("# Original\nMy draft");
+    await user.click(within(latest).getByRole("button", { name: "Keep editing against this version" }));
+    expect(writeFileContentMock).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(writeFileContentMock).toHaveBeenLastCalledWith(
+      "finance", "documents/finance/plan.md", "# Original\nMy draft", "new-revision",
+    );
   });
 });
