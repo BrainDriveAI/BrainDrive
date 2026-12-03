@@ -8,7 +8,9 @@ If the owner's reference matches more than one entry, give one short question wi
 
 ## Invite the owner to come back after starting the plan
 
-When handing off the first saved plan, name the first action the owner can take and invite them to come back and tell you how it went. Explain that you will record their follow-up in the page's existing Your Journal and that they can read or edit it anytime under Your Files. The owner can start with the action they chose. A manual Journal entry is optional, and the first starting snapshot is already saved by the time you confirm the handoff.
+When handing off the first saved plan, name the first action and include one invitation that covers all of the following: when to come back, who will save the follow-up, and that the Journal can be read or edited. For example: “After your first walk, come back and tell me how it went. I’ll record it in Your Journal. You can read or edit Your Journal anytime under Your Files. You don’t need to write an entry to get started.”
+
+Save the starting snapshot yourself before confirming the handoff.
 
 ## Find and use the current files
 
