@@ -26,6 +26,7 @@ const transactionFolder = "preferences/expert-transactions";
 const previousPageGuidanceDigests = [
   "a80f0acf39f6bad23922c4dca377488dc01633070d0ff2fc8378d3eb4dd1aca9",
   "989ec6c57428b185d279d75c7a04021df9a56fbc63cdeb69c4a6731f8ed4a0a8",
+  "8dee5b8bd07e69e272def8c9f5953f68dbcb0bfb2458cae983d87f534dbd91d8",
 ];
 const previousStarterDigest = "0396c8b37112ac17434315fb39e9a2cb6169c04ac7b8b7697340ced546be3063";
 const previousSkillGuidanceDigest = "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31";

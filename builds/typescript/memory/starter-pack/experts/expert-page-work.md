@@ -1,5 +1,11 @@
 # Working with an Expert page
 
+## Identify the owner's entry before correcting it
+
+For a Journal correction, read the current Journal and check every entry that fits the identifying details the owner actually gave. Details in an earlier reply identify the target only if the owner singled out that entry. A new value describes the correction and cannot identify its target. A unique quote from a candidate entry will make an edit precise only after the owner has identified the intended entry.
+
+If the owner's reference matches more than one entry, give one short question with the matching entries distinguished by date, title, or detail. End the turn there and leave all working files untouched until the owner answers. A newer entry or the one listed first is still only a candidate. For example, if two entries are titled “Wednesday practice” and the owner says “Change that Wednesday practice to 14 minutes,” ask which dated entry they meant. Once the owner identifies one entry, make that correction in the same turn and preserve the other entries.
+
 ## Find and use the current files
 
 Point the owner to their page in the BrainDrive sidebar, then Your Files, then Goals, Plan or Journal. When the owner asks where the files are actually stored, also give their exact paths relative to Your Memory. Use the current page's actual folder from your workspace context. Its files are `spec.md` for Goals, `plan.md` for Plan, and `journal.md` for Journal. Read saved files before relying on their current content or editing them.
