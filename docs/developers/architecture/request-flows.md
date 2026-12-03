@@ -30,7 +30,7 @@ BrainDrive does not have one universal request flow. The route, authentication m
 - `POST /message` becomes browser route `POST /api/message` through the client base.
 - The response uses `text/event-stream`. Events include `text-delta`, `tool-call`, `tool-result`, `approval-request`, `approval-result`, `error`, and `done`.
 - When a tool requires approval, the web client displays a keyboard-operable review card and submits the owner’s decision. Auth resolves the exact request and cancels an unanswered review when its stream closes.
-- Repeat-call, safety-iteration, unavailable-tool, and permission guards can return error tool results without executing the requested mutation. A project-memory guard is passed into the loop, but `createBrainDriveMemorySafetyGuard` currently returns no restriction; do not present project chat metadata as enforced tool-path isolation.
+- Repeat-call, safety-iteration, unavailable-tool, and permission guards can return error tool results before execution. The chat Memory policy checks the resource targeted by a file mutation. Page metadata guides the model and bounds page-specific tools such as Expert review and restore. Ordinary Memory reads can use context from other pages.
 
 ### Trust boundary
 

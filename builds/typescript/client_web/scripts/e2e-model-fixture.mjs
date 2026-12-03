@@ -40,7 +40,9 @@ function replyTo(messages) {
 
   const history = results.get("fixture-history");
   if (!history) return toolCall("fixture-history", "memory_history", { path: file });
-  const versions = history.status === "ok" && Array.isArray(history.output) ? history.output : [];
+  const data = history.status === "ok" ? history.output : undefined;
+  const entries = Array.isArray(data) ? data : data?.entries;
+  const versions = Array.isArray(entries) ? entries : [];
   const earlier = versions.slice(1).find((version) => typeof version.previous_state === "string" &&
     version.previous_state !== versions[0]?.previous_state);
   if (earlier) return toolCall("fixture-restore", "memory_restore", { path: file, version: earlier.commit });
