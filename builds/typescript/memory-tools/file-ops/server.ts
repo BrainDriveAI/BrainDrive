@@ -1,17 +1,16 @@
 import path from "node:path";
-import { access, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 
 import type { ToolContext, ToolDefinition } from "../../contracts.js";
 import { commitMemoryChange, withWorkFileLock, WorkFileConflictError } from "../../git.js";
 import { auditLog } from "../../logger.js";
 import { removeProjectIndexEntry } from "../../memory/folder-index.js";
 import { writeMemoryFileAtomically } from "../../memory/expert-setup.js";
-import { readPageJournal } from "../../memory/page-journal.js";
 import { deleteWorkPath, readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../../memory/work-file-history.js";
 import { isReservedMemoryPath, resolveMemoryPath, toMemoryRelativePath } from "../../memory/paths.js";
 import { activePageFile, refreshYourPages } from "../../memory/your-pages.js";
 import { ToolExecutionFailure, toToolFailure } from "../../tool-error.js";
-import { repairPageJournal, updatePageWork } from "./page-work.js";
+import { pageWorkTools, readActivePageJournal } from "./page-work.js";
 
 const SEARCH_EXCLUDED_ROOTS = new Set(["diagnostics"]);
 const MAX_SEARCH_MATCHES = 50;
@@ -23,11 +22,7 @@ async function readTool(context: ToolContext, input: Record<string, unknown>): P
   try {
     const absolutePath = resolveToolPath(context, targetPath);
     if (path.basename(absolutePath) === "journal.md" && await activePageFile(context.memoryRoot, absolutePath)) {
-      const relative = toMemoryRelativePath(context.memoryRoot, absolutePath);
-      const journal = await readPageJournal(path.join(await realpath(context.memoryRoot), relative));
-      if (journal.status === "ok" && "content" in journal) return { path: absolutePath, content: journal.content };
-      return { path: relative, journal_status: journal.status,
-        message: "This journal needs attention. Use memory_repair_page_journal before using it to summarize the page." };
+      return await readActivePageJournal(context.memoryRoot, absolutePath);
     }
     const details = await stat(absolutePath);
     if (details.isDirectory()) {
@@ -423,45 +418,7 @@ export function fileOpsTools(): ToolDefinition[] {
       },
       execute: editTool,
     },
-    {
-      name: "memory_update_page_work",
-      description: "Apply a targeted update to an Expert page's existing Goals or Plan. Saves the edit and its journal reason together and returns a BrainDrive change notice. Read the file first and use one uniquely matching exact passage.",
-      requiresApproval: true,
-      readOnly: false,
-      inputSchema: {
-        type: "object",
-        properties: {
-          path: { type: "string", description: "Exact Memory path for this page's spec.md or plan.md." },
-          find: { type: "string", description: "One exact passage from the current file." },
-          replace: { type: "string" },
-          change: { type: "string", description: "Concise specific change in the owner's terms.", maxLength: 500 },
-          reason: { type: "string", description: "What the owner said that prompted this change.", maxLength: 500 },
-        },
-        required: ["path", "find", "replace", "change", "reason"],
-        additionalProperties: false,
-      },
-      execute: async (context, input) => {
-        try {
-          return await updatePageWork(context, resolveToolPath(context, String(input.path ?? "")), input);
-        } catch (error) {
-          throw workFileToolFailure(error);
-        }
-      },
-    },
-    {
-      name: "memory_repair_page_journal",
-      description: "Restore the structure of an Expert page journal when memory_read reports that it needs attention. Preserves existing readable wording. For unreadable data it creates a recovery file and leaves the original in place.",
-      requiresApproval: true,
-      readOnly: false,
-      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
-      execute: async (context, input) => {
-        try {
-          return await repairPageJournal(context, resolveToolPath(context, String(input.path ?? "")));
-        } catch (error) {
-          throw workFileToolFailure(error);
-        }
-      },
-    },
+    ...pageWorkTools(),
     {
       name: "memory_delete",
       description: "Delete a file or folder inside memory root",

@@ -24,4 +24,4 @@ When the owner agrees to an update or directly requests one, preserve the rest o
 
 Use `memory_update_page_work` when revising an existing Goals or Plan. Copy a unique passage exactly for `find`, preserve everything outside it, and use the owner's words for `change` and `reason`. The tool commits the edit and its journal entry together. The app draws the saved-change notice from the tool result. Initial document creation follows the interview and planning instructions.
 
-Before summarizing a journal, read it with `memory_read`. If it reports that the journal needs attention, use `memory_repair_page_journal`. Tell the owner what happened and read the repaired journal again before summarizing. If the original remains unreadable, skip that page's summary and tell the owner where to find the recovery file.
+Before summarizing a journal, read it with `memory_read_page_journal`. If it reports that the journal needs attention, use `memory_repair_page_journal`. Tell the owner what happened and read the repaired journal again before summarizing. If the original remains unreadable, skip that page's summary and tell the owner where to find the recovery file.

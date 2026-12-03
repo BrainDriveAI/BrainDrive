@@ -4,6 +4,15 @@ import path from "node:path";
 export const PAGE_JOURNAL_ANCHOR = "<!-- New entries go directly below this line, newest first. Keep this line in place. -->";
 const heading = /^## \d{4}-\d{2}-\d{2}\b[^\r\n]*/gmu;
 const anchor = /^<!-- New entries go directly below this line, newest first[^\r\n]*Keep this line in place\. -->/gmu;
+const entryField = /^- Entry:[\t ]*(?:\S|\r?\n[\t ]+\S)/mu;
+
+function historyStartsAtAnchor(content: string, anchors: RegExpMatchArray[], entries: RegExpMatchArray[]): boolean {
+  if (anchors.length !== 1) return false;
+  const marker = anchors[0];
+  const end = marker.index! + marker[0].length;
+  const first = entries[0]?.index ?? content.length;
+  return first >= end && !content.slice(end, first).trim();
+}
 
 type JournalState = { status: "ok" | "needs_repair"; content: string; bytes: Buffer } | { status: "missing" | "unreadable" };
 
@@ -18,8 +27,8 @@ export async function readPageJournal(file: string): Promise<JournalState> {
     if (content.includes("\0")) return { status: "unreadable" } as const;
     const entries = [...content.matchAll(heading)];
     const anchors = [...content.matchAll(anchor)];
-    const valid = anchors.length === 1 && (entries[0]?.index ?? Infinity) > anchors[0].index
-      && entries.every((entry, index) => /^- Entry:[\t ]*(?:\S|\r?\n[\t ]+\S)/mu.test(content.slice(entry.index, entries[index + 1]?.index)));
+    const valid = historyStartsAtAnchor(content, anchors, entries)
+      && entries.every((entry, index) => entryField.test(content.slice(entry.index, entries[index + 1]?.index)));
     return { status: !content.trim() || valid ? "ok" : "needs_repair", content, bytes } as const;
   } catch (error) {
     return { status: (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable" } as const;
@@ -28,8 +37,8 @@ export async function readPageJournal(file: string): Promise<JournalState> {
 
 export function restoreJournalAnchor(content: string): string {
   const anchors = [...content.matchAll(anchor)];
-  const firstEntry = [...content.matchAll(heading)][0];
-  if (anchors.length === 1 && (firstEntry?.index ?? Infinity) > anchors[0].index) return content;
+  const entries = [...content.matchAll(heading)];
+  if (historyStartsAtAnchor(content, anchors, entries)) return content;
   const withoutAnchor = content.replace(anchor, "");
   const position = [...withoutAnchor.matchAll(heading)][0]?.index ?? withoutAnchor.length;
   const newline = content.includes("\r\n") ? "\r\n" : "\n";
@@ -46,7 +55,7 @@ export function repairReadableJournal(content: string): string {
     const entry = entries[index];
     const start = entry.index + entry[0].length;
     const end = entries[index + 1]?.index ?? anchored.length;
-    if (/^- Entry:[\t ]*(?:\S|\r?\n[\t ]+\S)/mu.test(anchored.slice(start, end))) continue;
+    if (entryField.test(anchored.slice(start, end))) continue;
     // Keep the original entry body byte-for-byte after the structural marker.
     const marker = `${newline}${newline}- Entry: Original entry text retained below.${newline}`;
     repaired = repaired.slice(0, start) + marker + repaired.slice(start);

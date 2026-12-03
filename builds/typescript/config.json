@@ -4,7 +4,8 @@
   "conversation_store": "markdown",
   "auth_mode": "local",
   "tool_sources": [
-    "mcp/servers.full-mcp.json"
+    "mcp/servers.full-mcp.json",
+    "builtin/page-work-tools"
   ],
   "bind_address": "127.0.0.1"
 }

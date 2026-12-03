@@ -1,8 +1,9 @@
 import path from "node:path";
-import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { cp, lstat, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 
 import { bootstrapSkillsFromStarterPack, MemorySkillStore } from "./skills.js";
-import { bundledExpertsDirectory, reserveExpertSetup } from "./expert-setup.js";
+import { bundledExpertsDirectory, reserveExpertSetup, writeMemoryFileAtomically } from "./expert-setup.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "./paths.js";
 import {
   ROOT_AGENT_CANONICAL_ID,
@@ -51,6 +52,7 @@ const STARTER_PACK_RELATIVE_PATH = "memory/starter-pack";
 
 const ROOT_DIRECTORIES = ["conversations", "documents", "preferences", "exports", "skills", "diagnostics"];
 const ROOT_AGENT_RELATIVE_PATH = "AGENT.md";
+const PREVIOUS_ROOT_AGENT_DIGEST = "7ad5fb0bc9d646475bfa2d994ed3ed60dffbda13bf4e76b4ee1d2e96c4ac2343";
 const PREFERENCES_RELATIVE_PATH = "preferences/default.json";
 const PROFILE_RELATIVE_PATH = "me/profile.md";
 const CONVERSATIONS_INDEX_RELATIVE_PATH = "conversations/index.json";
@@ -180,15 +182,29 @@ export async function initializeMemoryLayout(
     await ensureDirectory(path.join(absoluteMemoryRoot, directory), absoluteMemoryRoot, summary, dryRun);
   }
 
+  const rootAgentTemplate = starterPackDir ? path.join(starterPackDir, "base", "AGENT.md") : null;
   await ensureFileFromTemplate(
     absoluteMemoryRoot,
     ROOT_AGENT_RELATIVE_PATH,
-    starterPackDir ? path.join(starterPackDir, "base", "AGENT.md") : null,
+    rootAgentTemplate,
     fallbackRootAgentPrompt(),
     force,
     dryRun,
     summary
   );
+  if (rootAgentTemplate && summary.skipped.includes(ROOT_AGENT_RELATIVE_PATH)) {
+    const file = path.join(absoluteMemoryRoot, ROOT_AGENT_RELATIVE_PATH);
+    const info = await lstat(file);
+    if (info.isFile() && info.nlink === 1 && info.size < 64 * 1024) {
+      const current = await readFile(file, "utf8");
+      const digest = createHash("sha256").update(current.replace(/\r\n/gu, "\n")).digest("hex");
+      if (digest === PREVIOUS_ROOT_AGENT_DIGEST) {
+        if (!dryRun) await writeMemoryFileAtomically(file, await readFile(rootAgentTemplate), { mode: info.mode & 0o777 });
+        summary.skipped = summary.skipped.filter((name) => name !== ROOT_AGENT_RELATIVE_PATH);
+        summary.updated.push(ROOT_AGENT_RELATIVE_PATH);
+      }
+    }
+  }
 
   await ensureFileFromTemplate(
     absoluteMemoryRoot,

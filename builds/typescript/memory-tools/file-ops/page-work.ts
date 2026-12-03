@@ -2,14 +2,14 @@ import { lstat, realpath, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 
-import type { ToolContext } from "../../contracts.js";
-import { commitMemoryPathWithNewFiles, withWorkFileLock } from "../../git.js";
+import type { ToolContext, ToolDefinition } from "../../contracts.js";
+import { commitMemoryPathWithNewFiles, withWorkFileLock, WorkFileConflictError } from "../../git.js";
 import { writeMemoryFileAtomically } from "../../memory/expert-setup.js";
 import { PAGE_JOURNAL_ANCHOR, prependJournalEntry, readPageJournal, repairReadableJournal } from "../../memory/page-journal.js";
-import { toMemoryRelativePath } from "../../memory/paths.js";
+import { resolveMemoryPath, toMemoryRelativePath } from "../../memory/paths.js";
 import { readExistingFile, WorkFileHistoryError } from "../../memory/work-file-history.js";
 import { activePageFile, PAGE_WORK_FILES, refreshYourPages } from "../../memory/your-pages.js";
-import { ToolExecutionFailure } from "../../tool-error.js";
+import { ToolExecutionFailure, toToolFailure } from "../../tool-error.js";
 
 const sentence = z.string().trim().min(1).max(500).regex(/^[^\r\n\x00-\x1f]+$/u);
 const changePayload = z.object({
@@ -119,4 +119,77 @@ async function savePageChanges(memoryRoot: string, message: string, changes: Cha
     }
     throw new WorkFileHistoryError("The page change could not be saved to history. Try again.");
   }
+}
+
+export async function readActivePageJournal(memoryRoot: string, file: string) {
+  const relative = toMemoryRelativePath(memoryRoot, file);
+  const journal = await readPageJournal(path.join(await realpath(memoryRoot), relative));
+  if (journal.status === "ok" && "content" in journal) return { path: file, content: journal.content };
+  return { path: relative, journal_status: journal.status,
+    message: "This journal needs attention. Use memory_repair_page_journal before using it to summarize the page." };
+}
+
+function pageWorkToolFailure(error: unknown): ToolExecutionFailure {
+  if (error instanceof WorkFileConflictError || error instanceof WorkFileHistoryError) {
+    return new ToolExecutionFailure("execution_failed", error.message);
+  }
+  return toToolFailure(error);
+}
+
+export function pageWorkTools(): ToolDefinition[] {
+  return [
+    {
+      name: "memory_read_page_journal",
+      description: "Read an active Expert page's journal for advice or a summary. Returns a repair status in place of malformed content.",
+      requiresApproval: false,
+      readOnly: true,
+      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
+      execute: async (context, input) => {
+        const file = resolveMemoryPath(context.memoryRoot, String(input.path ?? ""));
+        if (path.basename(file) !== "journal.md" || !await activePageFile(context.memoryRoot, file)) {
+          throw new ToolExecutionFailure("invalid_input", "Choose the journal of an active Expert page.");
+        }
+        return readActivePageJournal(context.memoryRoot, file);
+      },
+    },
+    {
+      name: "memory_update_page_work",
+      description: "Apply a targeted update to an Expert page's existing Goals or Plan. Saves the edit and its journal reason together and returns a BrainDrive change notice. Read the file first and use one uniquely matching exact passage.",
+      requiresApproval: true,
+      readOnly: false,
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Exact Memory path for this page's spec.md or plan.md." },
+          find: { type: "string", description: "One exact passage from the current file." },
+          replace: { type: "string" },
+          change: { type: "string", description: "Concise specific change in the owner's terms.", maxLength: 500 },
+          reason: { type: "string", description: "What the owner said that prompted this change.", maxLength: 500 },
+        },
+        required: ["path", "find", "replace", "change", "reason"],
+        additionalProperties: false,
+      },
+      execute: async (context, input) => {
+        try {
+          return await updatePageWork(context, resolveMemoryPath(context.memoryRoot, String(input.path ?? "")), input);
+        } catch (error) {
+          throw pageWorkToolFailure(error);
+        }
+      },
+    },
+    {
+      name: "memory_repair_page_journal",
+      description: "Restore the structure of an Expert page journal when memory_read reports that it needs attention. Preserves existing readable wording. For unreadable data it creates a recovery file and leaves the original in place.",
+      requiresApproval: true,
+      readOnly: false,
+      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
+      execute: async (context, input) => {
+        try {
+          return await repairPageJournal(context, resolveMemoryPath(context.memoryRoot, String(input.path ?? "")));
+        } catch (error) {
+          throw pageWorkToolFailure(error);
+        }
+      },
+    },
+  ];
 }
