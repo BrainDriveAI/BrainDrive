@@ -113,6 +113,18 @@ export async function commitMemoryChange(memoryRoot: string, message: string, fi
   await runGit(["commit", "-m", message, ...selectedPath], memoryRoot);
 }
 
+export async function commitMemoryPathWithNewFiles(memoryRoot: string, message: string, filePath: string): Promise<void> {
+  const untracked = await runGit(["ls-files", "--others", "--exclude-standard", "-z", "--", `:(literal)${filePath}`], memoryRoot);
+  const newPaths = untracked.stdout.split("\0").filter(Boolean).map((entry) => `:(literal)${entry}`);
+  if (newPaths.length) await runGit(["add", "--intent-to-add", "--", ...newPaths], memoryRoot);
+  try {
+    await commitMemoryChange(memoryRoot, message, filePath);
+  } catch (error) {
+    if (newPaths.length) await runGit(["reset", "--quiet", "--", ...newPaths], memoryRoot).catch(() => {});
+    throw error;
+  }
+}
+
 export async function historyForPath(memoryRoot: string, targetPath: string): Promise<Array<{ commit: string; message: string; timestamp: string }>> {
   const relativePath = path.relative(memoryRoot, targetPath);
   const result = await runGit([

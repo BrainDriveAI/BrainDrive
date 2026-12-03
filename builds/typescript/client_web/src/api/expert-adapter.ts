@@ -17,6 +17,7 @@ export type ExpertSettings = {
   manifest: { name: string; description?: string; author?: { name?: string }; license?: string };
   instructions_path: string;
   instructions_revision: string;
+  package_revision: string;
   skills: ExpertInstallReview["skills"];
   files: ExpertFile[];
   record: {
@@ -91,6 +92,14 @@ export async function reviewExpertInstructionEdit(pageId: string, file: ExpertFi
 
 export async function saveExpertFile(pageId: string, file: ExpertFile, reviewToken?: string): Promise<void> {
   await callExpert(expertPagePath(pageId, "file"), "PUT", { ...file, review_token: reviewToken });
+}
+
+export async function addExpertSkill(pageId: string, draft: ExpertDraft, packageRevision: string): Promise<ExpertFile> {
+  return (await callExpert(expertPagePath(pageId, "skills"), "POST", { ...draft, package_revision: packageRevision })).json();
+}
+
+export async function removeExpertSkill(pageId: string, name: string, packageRevision: string): Promise<void> {
+  await callExpert(expertPagePath(pageId, "skills"), "DELETE", { name, package_revision: packageRevision });
 }
 
 export async function createExpertWorkFile(pageId: string, name: string, content: string): Promise<void> {

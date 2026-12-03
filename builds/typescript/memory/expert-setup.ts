@@ -72,8 +72,8 @@ export async function requireExpertSetup(memoryRoot: string): Promise<void> {
   }
 }
 
-export async function writeMemoryFileAtomically(target: string, content: string, { exclusive = false } = {}): Promise<void> {
-  const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID()}.tmp`);
+export async function writeMemoryFileAtomically(target: string, content: string, { exclusive = false, stagingDirectory = path.dirname(target) } = {}): Promise<void> {
+  const temporary = path.join(stagingDirectory, `.${path.basename(target)}.${randomUUID()}.tmp`);
   await mkdir(path.dirname(target), { recursive: true });
   try {
     const handle = await open(temporary, "wx", 0o600);

@@ -305,6 +305,13 @@ export async function writeExpertArchive(files: ExpertFile[]): Promise<Buffer> {
   return zipOutput;
 }
 
+export function newExpertSkillFile(name: string, description: string, instructions: string): ExpertFile {
+  return {
+    path: `skills/${name}/SKILL.md`,
+    content: `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n\n${instructions.trim()}\n`,
+  };
+}
+
 export function newExpertFiles(name: string, description: string, instructions: string): ExpertFile[] {
   const manifest = {
     $schema: SCHEMA,
@@ -315,9 +322,6 @@ export function newExpertFiles(name: string, description: string, instructions: 
   };
   return validateExpertFiles([
     { path: "plugin.json", content: JSON.stringify(manifest, null, 2) + "\n" },
-    {
-      path: `skills/${name}/SKILL.md`,
-      content: `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n\n${instructions.trim()}\n`,
-    },
+    newExpertSkillFile(name, description, instructions),
   ]).files;
 }

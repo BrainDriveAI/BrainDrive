@@ -1,13 +1,13 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, realpath, rm, rmdir } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
 
 import { z } from "zod";
 
-import { commitMemoryChange } from "../git.js";
+import { commitMemoryChange, commitMemoryPathWithNewFiles } from "../git.js";
 import { prepareExpertExport, type ExpertExportOptions } from "../memory/expert-export.js";
 import {
-  ExpertPackageError, ExpertPackageLimitError, newExpertFiles, readExpertArchive, validateExpertFiles, writeExpertArchive,
+  ExpertPackageError, ExpertPackageLimitError, newExpertFiles, newExpertSkillFile, readExpertArchive, validateExpertFiles, writeExpertArchive,
   type ExpertFile,
 } from "../memory/expert-package.js";
 import {
@@ -216,6 +216,10 @@ export class GatewayExpertService {
   }
 
   async settings(pageId: string) {
+    return this.change(() => this.readSettings(pageId));
+  }
+
+  private async readSettings(pageId: string) {
     const instanceId = await this.instanceId(pageId);
     const root = await this.packageRoot(instanceId);
     const record = installRecordSchema.parse(JSON.parse(await readFile(path.join(root, "..", "install-record.json"), "utf8")));
@@ -231,7 +235,15 @@ export class GatewayExpertService {
 
   async editorSettings(pageId: string) {
     const expert = await this.settings(pageId);
-    return { ...expert, instructions_revision: this.instructionsRevision(pageId, expert) };
+    return {
+      ...expert,
+      instructions_revision: this.instructionsRevision(pageId, expert),
+      package_revision: this.packageRevision(pageId, expert),
+    };
+  }
+
+  private packageRevision(pageId: string, expert: Awaited<ReturnType<GatewayExpertService["settings"]>>): string {
+    return this.token(["package-revision", pageId, expert.record.instance_id, JSON.stringify(expert.files)]);
   }
 
   async reviewInstructionEdit(pageId: string, revision: string, file: ExpertFile) {
@@ -301,7 +313,7 @@ export class GatewayExpertService {
 
   async saveFile(pageId: string, fileName: string, content: string, reviewToken?: string) {
     return this.change(async () => {
-      const expert = await this.settings(pageId);
+      const expert = await this.readSettings(pageId);
       if (fileName === expert.instructions_path) {
         const revision = this.instructionsRevision(pageId, expert);
         this.verifyToken(reviewToken ?? "", this.instructionEditToken(revision, content));
@@ -310,9 +322,72 @@ export class GatewayExpertService {
     });
   }
 
+  async addSkill(pageId: string, draft: { name: string; description: string; instructions: string }, revision: string): Promise<ExpertFile> {
+    return this.change(async () => {
+      const expert = await this.readSettings(pageId);
+      this.verifyToken(revision, this.packageRevision(pageId, expert));
+      const base = slug(draft.name);
+      const names = new Set(expert.skills.map((skill) => skill.name));
+      let name = base;
+      for (let number = 2; names.has(name); number += 1) {
+        const suffix = `-${number}`;
+        name = base.slice(0, 64 - suffix.length).replace(/-+$/u, "") + suffix;
+      }
+      const file = newExpertSkillFile(name, draft.description, draft.instructions);
+      validateExpertFiles([...expert.files, file]);
+
+      const root = await this.packageRoot(expert.record.instance_id);
+      const folder = path.join(root, "skills", name);
+      const staging = await mkdtemp(path.join(path.dirname(root), ".skill-add-"));
+      try {
+        await writeMemoryFileAtomically(path.join(staging, "SKILL.md"), file.content);
+        await rename(staging, folder);
+        try {
+          await commitMemoryPathWithNewFiles(this.memoryRoot, `Add Expert skill ${name}`, `plugins/${expert.record.instance_id}/package/${file.path}`);
+        } catch {
+          await rm(folder, { recursive: true, force: true });
+          throw new ExpertPackageError("BrainDrive couldn’t record this skill in Memory history. Your draft is still open.");
+        }
+      } finally {
+        await rm(staging, { recursive: true, force: true });
+      }
+      return file;
+    });
+  }
+
+  async removeSkill(pageId: string, name: string, revision: string): Promise<void> {
+    return this.change(async () => {
+      const expert = await this.readSettings(pageId);
+      this.verifyToken(revision, this.packageRevision(pageId, expert));
+      const skill = expert.skills.find((entry) => entry.name === name);
+      if (!skill || skill.path === expert.instructions_path) {
+        throw new ExpertPackageError("Choose an additional skill. The Expert’s main instructions must stay in the package.");
+      }
+      const folder = path.posix.dirname(skill.path);
+      validateExpertFiles(expert.files.filter((file) => !file.path.startsWith(`${folder}/`)));
+
+      const root = await this.packageRoot(expert.record.instance_id);
+      const original = path.join(root, folder);
+      const memoryPath = `plugins/${expert.record.instance_id}/package/${folder}`;
+      // Snapshot any file edits made directly in Memory before removing the whole skill.
+      await commitMemoryPathWithNewFiles(this.memoryRoot, `Record Expert skill ${name}`, memoryPath);
+      const staging = await mkdtemp(path.join(path.dirname(root), ".skill-remove-"));
+      const saved = path.join(staging, "skill");
+      await rename(original, saved);
+      try {
+        await commitMemoryChange(this.memoryRoot, `Remove Expert skill ${name}`, memoryPath);
+      } catch {
+        await rename(saved, original);
+        await rm(staging, { recursive: true, force: true });
+        throw new ExpertPackageError("BrainDrive couldn’t record the removal in Memory history. The skill is still available.");
+      }
+      await rm(staging, { recursive: true, force: true }).catch(() => {});
+    });
+  }
+
   async saveInstructionChange(pageId: string, expected: { instanceId: string; file: ExpertFile }, content: string) {
     return this.change(async () => {
-      const expert = await this.settings(pageId);
+      const expert = await this.readSettings(pageId);
       const current = expert.files.find((file) => file.path === expert.instructions_path);
       if (expert.record.instance_id !== expected.instanceId || current?.path !== expected.file.path
           || current.content !== expected.file.content) {
@@ -327,19 +402,29 @@ export class GatewayExpertService {
       throw new ExpertPackageError("This file is not part of the Expert.");
     }
     const files = expert.files.map((file) => file.path === fileName ? { path: fileName, content } : file);
-    validateExpertFiles(files);
+    if (validateExpertFiles(files).instructions_path !== expert.instructions_path) {
+      throw new ExpertPackageError("The Expert’s main instructions must keep their original package name.");
+    }
   }
 
   private async persistExpertFile(expert: Awaited<ReturnType<GatewayExpertService["settings"]>>, fileName: string, content: string) {
     this.validateFileReplacement(expert, fileName, content);
     const root = await this.packageRoot(expert.record.instance_id);
-    await writeMemoryFileAtomically(path.join(root, fileName), content);
-    await commitMemoryChange(this.memoryRoot, `Update Expert file ${fileName}`);
+    const previous = expert.files.find((file) => file.path === fileName)!;
+    const target = path.join(root, fileName);
+    const staging = { stagingDirectory: path.dirname(root) };
+    await writeMemoryFileAtomically(target, content, staging);
+    try {
+      await commitMemoryPathWithNewFiles(this.memoryRoot, `Update Expert file ${fileName}`, `plugins/${expert.record.instance_id}/package/${fileName}`);
+    } catch {
+      await writeMemoryFileAtomically(target, previous.content, staging);
+      throw new ExpertPackageError("BrainDrive couldn’t record this edit in Memory history. The previous saved text is still active.");
+    }
   }
 
   async copyWorkFileAsReference(pageId: string, source: string, reviewedContent: string): Promise<void> {
     return this.change(async () => {
-      const expert = await this.settings(pageId);
+      const expert = await this.readSettings(pageId);
       const content = await this.projects.readExpertWorkFile(pageId, source);
       if (content !== reviewedContent) {
         throw new ExpertPackageError("This file changed. Reopen it in Your Files and review the current text.");

@@ -226,6 +226,29 @@ export async function registerExpertRoutes(
     return reply.code(204).send();
   });
 
+  app.post("/pages/:id/skills", fileEditOptions, async (request, reply) => {
+    const { id } = pageParams.parse(request.params);
+    const { package_revision, ...draft } = createRequest.extend({ package_revision: token }).strict().parse(request.body);
+    try {
+      authorizeApprovalDecision(request.authContext);
+    } catch {
+      return reply.code(403).send({ error: "You don't have permission to add a skill." });
+    }
+    return reply.code(201).send(await experts.addSkill(id, draft, package_revision));
+  });
+
+  app.delete("/pages/:id/skills", async (request, reply) => {
+    const { id } = pageParams.parse(request.params);
+    const { name, package_revision } = z.object({ name: z.string().min(1).max(64), package_revision: token }).strict().parse(request.body);
+    try {
+      authorizeApprovalDecision(request.authContext);
+    } catch {
+      return reply.code(403).send({ error: "You don't have permission to remove a skill." });
+    }
+    await experts.removeSkill(id, name, package_revision);
+    return reply.code(204).send();
+  });
+
   const workFilePath = z.object({ path: z.string().min(1).max(2048) });
 
   app.post("/pages/:id/work-file", async (request, reply) => {

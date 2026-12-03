@@ -257,6 +257,32 @@ describe("Phase 1 Expert package workflow", () => {
     expect(exported.archive).toEqual(archive);
   });
 
+  it("rejects a retry against a changed package and keeps unrelated files out of skill history", async () => {
+    const page = await projects.createBlankExpertPage();
+    const created = await experts.create(page.id, "Workshop", "Help with workshop tasks", "Use the workshop method.");
+    const initial = await experts.editorSettings(page.id);
+    const draft = { name: "Classify stock", description: "Use for stock counts", instructions: "Sort the counted items." };
+    const unrelated = path.join(memoryRoot, "unrelated-owner-note.md");
+    await writeFile(unrelated, "Unsaved elsewhere.\n");
+
+    const first = await experts.addSkill(page.id, draft, initial.package_revision);
+    await expect(experts.addSkill(page.id, draft, initial.package_revision)).rejects.toThrow(/changed/i);
+    const afterFirst = await experts.editorSettings(page.id);
+    const second = await experts.addSkill(page.id, draft, afterFirst.package_revision);
+    expect(second.path).toBe("skills/classify-stock-2/SKILL.md");
+    await expect(experts.removeSkill(page.id, "classify-stock", afterFirst.package_revision)).rejects.toThrow(/changed/i);
+    const afterSecond = await experts.editorSettings(page.id);
+    await expect(experts.removeSkill(page.id, "workshop", afterSecond.package_revision)).rejects.toThrow(/main instructions/);
+    await experts.removeSkill(page.id, "classify-stock", afterSecond.package_revision);
+    expect((await experts.settings(page.id)).files).toEqual([...initial.files, second].sort((a, b) => a.path.localeCompare(b.path, "en")));
+    const skill = path.join(memoryRoot, "plugins", created.expert_instance_id!, "package", first.path);
+    expect((await historyForPath(memoryRoot, skill)).map((entry) => entry.message)).toEqual([
+      "Remove Expert skill classify-stock", "Add Expert skill classify-stock",
+    ]);
+    expect(await historyForPath(memoryRoot, unrelated)).toEqual([]);
+    expect(await readFile(unrelated, "utf8")).toBe("Unsaved elsewhere.\n");
+  });
+
   it("resolves named skills only from the active Expert and returns the Settings inventory on a miss", async () => {
     const page = await projects.createBlankExpertPage();
     const otherPage = await projects.createBlankExpertPage();

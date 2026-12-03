@@ -2,8 +2,8 @@ import { ArrowLeft, ArrowUpRight, FilePlus, FileText, ShieldCheck, Trash2 } from
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import {
-  createExpert, createExpertWorkFile, downloadExpertExport, getExpertSettings, installExpert,
-  readExpertFile, reviewExpertExport, reviewExpertInstall, reviewExpertInstructionEdit, saveExpertFile,
+  addExpertSkill, createExpert, createExpertWorkFile, downloadExpertExport, getExpertSettings, installExpert,
+  readExpertFile, removeExpertSkill, reviewExpertExport, reviewExpertInstall, reviewExpertInstructionEdit, saveExpertFile,
   type ExpertDraft, type ExpertExportOptions, type ExpertExportReview, type ExpertFile, type ExpertInstallReview,
   type ExpertSettings, type InstallSource,
 } from "@/api/expert-adapter";
@@ -503,6 +503,8 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
   const [expert, setExpert] = useState<ExpertSettings | null>(null);
   const [activeFile, setActiveFile] = useState<ExpertFile | null>(null);
   const [draftContent, setDraftContent] = useState("");
+  const [newSkill, setNewSkill] = useState<ExpertDraft | null>(null);
+  const [removeSkillConfirm, setRemoveSkillConfirm] = useState(false);
   const [instructionReview, setInstructionReview] = useState<{ file: ExpertFile; token: string } | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -565,13 +567,54 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
   function closeEditor() {
     onDirtyChange(false);
     setActiveFile(null);
+    setNewSkill(null);
+    setRemoveSkillConfirm(false);
     setError(null);
     setInstructionReview(null);
   }
 
+  if (newSkill) {
+    function changeDraft(next: ExpertDraft) {
+      setNewSkill(next);
+      onDirtyChange(Boolean(next.name || next.description || next.instructions));
+    }
+
+    return <form className="space-y-4" onSubmit={(event) => {
+      event.preventDefault();
+      void perform(async () => {
+        const file = await addExpertSkill(page.id, newSkill, expert.package_revision);
+        setExpert(await getExpertSettings(page.id));
+        setNewSkill(null);
+        setActiveFile(file);
+        setDraftContent(file.content);
+        onDirtyChange(false);
+      });
+    }}>
+      <h2 className="font-heading text-lg text-bd-text-heading">Add skill</h2>
+      <label className="block text-sm">Skill name
+        <input required maxLength={120} className={field} value={newSkill.name} disabled={busy}
+          onChange={(event) => changeDraft({ ...newSkill, name: event.target.value })} />
+      </label>
+      <label className="block text-sm">Description
+        <input required maxLength={1024} className={field} value={newSkill.description} disabled={busy}
+          onChange={(event) => changeDraft({ ...newSkill, description: event.target.value })} />
+      </label>
+      <label className="block text-sm">Skill instructions
+        <textarea required maxLength={240_000} rows={12} className={`${field} font-mono`} value={newSkill.instructions} disabled={busy}
+          onChange={(event) => changeDraft({ ...newSkill, instructions: event.target.value })} />
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className={primary} disabled={busy}>Save skill</button>
+        <button type="button" className={button} disabled={busy} onClick={closeEditor}>Cancel edit</button>
+      </div>
+      <ErrorNotice error={error} />
+    </form>;
+  }
+
   if (activeFile) {
     const isInstructions = activeFile.path === expert.instructions_path;
-    const label = isInstructions ? "Instructions" : packageFileLabel(activeFile.path);
+    const skill = expert.skills.find((entry) => entry.path === activeFile.path);
+    const label = isInstructions ? "Instructions" : skill ? humanize(skill.name) : packageFileLabel(activeFile.path);
     const draft = { path: activeFile.path, content: draftContent };
     const beginInstructionReview = () => void perform(async () => {
       const review = await reviewExpertInstructionEdit(page.id, draft, expert.instructions_revision);
@@ -586,13 +629,27 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
       <h2 className="font-heading text-lg text-bd-text-heading">{label}</h2>
       <label className="block text-sm">
         <span className="sr-only">Edit {label}</span>
-        <textarea rows={12} className={`${field} font-mono`} value={draftContent} disabled={busy || instructionReview !== null}
+        <textarea rows={12} className={`${field} font-mono`} value={draftContent} disabled={busy || instructionReview !== null || removeSkillConfirm}
           onChange={(event) => {
             setDraftContent(event.target.value);
             onDirtyChange(activeFile.content !== event.target.value);
           }} />
       </label>
-      {instructionReview ? <ExpertReviewCard label="From BrainDrive: change this Expert’s instructions">
+      {removeSkillConfirm && skill ? <section role="alertdialog" aria-label="Remove this skill?" className="space-y-3 rounded-lg border border-bd-border p-4">
+        <h3 className="font-heading text-base text-bd-text-heading">Remove {label}?</h3>
+        <p>These files will be removed from the Expert. Earlier versions remain in Memory history.</p>
+        <ul className="list-disc space-y-1 pl-5 text-sm">
+          {expert.files.filter((file) => file.path.startsWith(`skills/${skill.name}/`)).map((file) => <li key={file.path}>{file.path}</li>)}
+        </ul>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={primary} disabled={busy} onClick={() => void perform(async () => {
+            await removeExpertSkill(page.id, skill.name, expert.package_revision);
+            closeEditor();
+            setExpert(await getExpertSettings(page.id));
+          })}>Confirm removal</button>
+          <button type="button" className={button} disabled={busy} onClick={() => setRemoveSkillConfirm(false)}>Keep skill</button>
+        </div>
+      </section> : instructionReview ? <ExpertReviewCard label="From BrainDrive: change this Expert’s instructions">
         <h3 className="font-heading text-base text-bd-text-heading">Change this Expert’s instructions?</h3>
         <p className="break-all text-bd-text-secondary">{activeFile.path}</p>
         <details>
@@ -609,6 +666,8 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
         <button type="button" className={primary} disabled={busy || activeFile.content === draftContent}
           onClick={isInstructions ? beginInstructionReview : save}>Save changes</button>
         <button type="button" className={button} disabled={busy} onClick={closeEditor}>Cancel edit</button>
+        {!isInstructions && skill ? <button type="button" className={button} disabled={busy || activeFile.content !== draftContent}
+          onClick={() => setRemoveSkillConfirm(true)}>Remove skill</button> : null}
       </div>}
       <ErrorNotice error={error} />
       {error && isInstructions ? <button type="button" className={button} disabled={busy}
@@ -645,7 +704,10 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
       <section aria-label="About this Expert" className="rounded-lg border border-bd-border p-4">
         <FactList rows={about} />
       </section>
-      <ContentSection title={`What ${page.name} comes with`}>
+      <ContentSection title={`What ${page.name} comes with`} action={<button type="button" className={button} disabled={busy} onClick={() => {
+        setError(null);
+        setNewSkill({ name: "", description: "", instructions: "" });
+      }}>Add skill</button>}>
         <div className="space-y-3">
           <FileList rows={instruction ? [describeFile(instruction, "Instructions", "How this Expert works with you")] : []}
             empty="Instructions are unavailable." disabled={busy} />
