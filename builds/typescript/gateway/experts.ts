@@ -7,16 +7,18 @@ import { z } from "zod";
 import { commitMemoryChange, commitMemoryPathWithNewFiles } from "../git.js";
 import { prepareExpertExport, type ExpertExportOptions } from "../memory/expert-export.js";
 import {
-  ExpertPackageError, ExpertPackageLimitError, newExpertFiles, newExpertSkillFile, readExpertArchive, validateExpertFiles, writeExpertArchive,
+  ExpertPackageError, ExpertPackageLimitError, MissingExpertDeclarationError, newExpertFiles, newExpertSkillFile,
+  readExpertArchive, readExpertDirectory,
+  validateExpertFiles, writeExpertArchive,
   type ExpertFile,
 } from "../memory/expert-package.js";
 import {
   bundledExpertsDirectory, DEFAULT_EXPERTS, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, EXPERT_STARTER_PATH,
-  provisionDefaultExperts, writeMemoryFileAtomically,
+  provisionDefaultExperts, readExpertSetup, writeMemoryFileAtomically,
 } from "../memory/expert-setup.js";
 import { resolveStarterPackDir } from "../memory/init.js";
 import { resolveMemoryPath } from "../memory/paths.js";
-import type { GatewayProject, GatewayProjectService } from "./projects.js";
+import { GatewayProjectService, type GatewayProject } from "./projects.js";
 
 const transactionFolder = "preferences/expert-transactions";
 const previousSkillGuidanceDigest = "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31";
@@ -155,7 +157,7 @@ export class GatewayExpertService {
     }
   }
 
-  async provisionBundled(bundled: BundledExperts, fresh: boolean): Promise<void> {
+  async provisionBundled(bundled: BundledExperts, fresh: boolean, omittedInstances?: ReadonlySet<string>): Promise<void> {
     await this.change(async () => {
       await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance, previousSkillGuidanceDigest);
       await seedStarterFile(this.memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH, bundled.sourceGuidance);
@@ -163,6 +165,7 @@ export class GatewayExpertService {
         fresh,
         prepare: () => seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter),
         provision: async (name, identity) => {
+          if (omittedInstances?.has(identity.instance_id)) return;
           const page = await this.projects.createBlankExpertPage(identity.page_id);
           if (page.expert_instance_id === identity.instance_id) {
             return;
@@ -222,11 +225,8 @@ export class GatewayExpertService {
   private async readSettings(pageId: string) {
     const instanceId = await this.instanceId(pageId);
     const root = await this.packageRoot(instanceId);
-    const record = installRecordSchema.parse(JSON.parse(await readFile(path.join(root, "..", "install-record.json"), "utf8")));
-    if (record.instance_id !== instanceId) {
-      throw new ExpertPackageError("This Expert's install record is invalid.");
-    }
-    return { ...validateExpertFiles(await this.readFiles(root)), record };
+    const record = await readInstallRecord(path.dirname(root), instanceId);
+    return { ...await readExpertDirectory(root), record };
   }
 
   async instructions(pageId: string): Promise<string> {
@@ -581,27 +581,6 @@ export class GatewayExpertService {
     return expected;
   }
 
-  private async readFiles(root: string, relative = ""): Promise<ExpertFile[]> {
-    const files: ExpertFile[] = [];
-    for (const entry of await readdir(path.join(root, relative), { withFileTypes: true })) {
-      const file = relative ? `${relative}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        files.push(...await this.readFiles(root, file));
-      } else if (entry.isFile()) {
-        const location = path.join(root, file);
-        const details = await lstat(location);
-        if (details.nlink !== 1 || (details.mode & 0o111) !== 0 || details.size > 256 * 1024) {
-          throw new ExpertPackageError("The Expert contains a linked, executable, or oversized file.");
-        }
-        const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readFile(location));
-        files.push({ path: file, content });
-      } else {
-        throw new ExpertPackageError("The Expert contains a link or special file.");
-      }
-    }
-    return files;
-  }
-
   private token(details: string[]): string {
     return createHmac("sha256", this.tokenKey).update(JSON.stringify(details)).digest("hex");
   }
@@ -618,4 +597,104 @@ export class GatewayExpertService {
     this.pendingChange = pending.then(() => undefined, () => undefined);
     return pending;
   }
+}
+
+export async function prepareRestoredExperts(
+  stagedRoot: string,
+  bundled: BundledExperts | null,
+  requireSetup = false,
+): Promise<string[]> {
+  if (!(await lstat(stagedRoot)).isDirectory()) {
+    throw new Error("The restored Memory root must be a directory.");
+  }
+  for (const relative of ["documents", "preferences", transactionFolder, "plugins"]) {
+    const details = await statIfPresent(path.join(stagedRoot, relative));
+    if (details && !details.isDirectory()) {
+      throw new Error(`The restored ${relative} folder must be a directory.`);
+    }
+  }
+  const manifest = await statIfPresent(path.join(stagedRoot, "documents", "projects.json"));
+  if (manifest && !manifest.isFile()) {
+    throw new Error("The restored page list must be a file.");
+  }
+  const setup = await readExpertSetup(stagedRoot);
+  if (requireSetup && !setup) {
+    throw new Error("This Memory download has no supported Phase 1 Expert setup record.");
+  }
+  const projects = new GatewayProjectService(stagedRoot);
+  const experts = new GatewayExpertService(stagedRoot, projects, bundled);
+  await experts.recoverInterruptedInstalls();
+
+  const pluginRoot = path.join(stagedRoot, "plugins");
+  const names = await readdir(pluginRoot).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  });
+  const { projects: pages } = await projects.listProjects();
+  const boundPages = pages.filter((page) => page.expert_instance_id);
+  const ids = new Set([...names, ...boundPages.map((page) => page.expert_instance_id!)]);
+  const omitted = new Set<string>();
+  const warnings: string[] = [];
+
+  for (const id of ids) {
+    const plugin = path.join(pluginRoot, id);
+    const bound = boundPages.filter((page) => page.expert_instance_id === id);
+    let label = bound[0]?.name ?? id;
+    try {
+      if (!(await statIfPresent(plugin))?.isDirectory()) {
+        throw new ExpertPackageError("The Expert plugin folder is missing or is not a directory.");
+      }
+      if (z.uuid().safeParse(id).success || bound.length) {
+        const record = await readInstallRecord(plugin, id);
+        label = bound[0]?.name ?? record.package_name;
+        const root = path.join(plugin, "package");
+        if (!(await statIfPresent(root))?.isDirectory()) {
+          throw new ExpertPackageError("The Expert package folder is missing or is not a directory.");
+        }
+        const expert = await readExpertDirectory(root);
+        if (expert.manifest.name !== record.package_name) {
+          throw new ExpertPackageError("The install record names a different package.");
+        }
+      } else {
+        await readExpertDirectory(plugin);
+      }
+    } catch (error) {
+      if (!(error instanceof ExpertPackageError)) throw error;
+      omitted.add(id);
+      const safeLabel = label.replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 160);
+      const reason = error instanceof MissingExpertDeclarationError ? "The package is missing its Expert declaration." : error.message;
+      warnings.push(`Left out Expert “${safeLabel}”. ${reason}`);
+      await rm(plugin, { recursive: true, force: true });
+      for (const page of bound) await projects.deleteProject(page.id);
+    }
+  }
+
+  if (setup?.status === "in_progress" && bundled) {
+    await experts.provisionBundled(bundled, false, omitted);
+  }
+  return warnings;
+}
+
+async function statIfPresent(file: string) {
+  try {
+    return await lstat(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function readInstallRecord(plugin: string, id: string): Promise<InstallRecord> {
+  const file = path.join(plugin, "install-record.json");
+  const details = await statIfPresent(file);
+  if (!details?.isFile() || details.nlink !== 1 || details.size > 64 * 1024) {
+    throw new ExpertPackageError("The Expert install record is missing or invalid.");
+  }
+  try {
+    const record = installRecordSchema.parse(JSON.parse(await readFile(file, "utf8")));
+    if (record.instance_id === id) return record;
+  } catch (error) {
+    if (!(error instanceof SyntaxError) && !(error instanceof z.ZodError)) throw error;
+  }
+  throw new ExpertPackageError("The Expert install record is invalid or belongs to a different instance.");
 }

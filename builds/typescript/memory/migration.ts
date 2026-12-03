@@ -142,7 +142,7 @@ export async function importMigrationArchive(
   options: {
     memoryRoot: string;
     secretsPaths?: SecretsPaths;
-    validateMemory?: (stagedMemoryRoot: string) => Promise<void>;
+    validateMemory?: (stagedMemoryRoot: string) => Promise<string[] | void>;
   }
 ): Promise<MigrationImportResult> {
   const workspace = await mkdtemp(path.join(tmpdir(), "paa-migration-import-"));
@@ -162,8 +162,10 @@ export async function importMigrationArchive(
     }
 
     const layout = await resolveImportLayout(extractedRoot);
+    // Inspect the extracted files before copying, which can flatten hard links.
+    const validationWarnings = await options.validateMemory?.(layout.memoryRoot);
+    if (validationWarnings) warnings.push(...validationWarnings);
     await copyDirectoryContents(layout.memoryRoot, stagedMemoryRoot, { skipGit: true });
-    await options.validateMemory?.(stagedMemoryRoot);
     await mkdir(options.memoryRoot, { recursive: true });
     await copyDirectoryContents(options.memoryRoot, rollbackMemoryRoot, { skipGit: true });
 

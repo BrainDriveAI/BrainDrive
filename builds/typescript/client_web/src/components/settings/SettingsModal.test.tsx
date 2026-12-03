@@ -59,7 +59,7 @@ const runMemoryBackupNowMock = vi.fn<
   ) => Promise<{ result: { result: "success" | "failed" | "noop" | "conflict"; message?: string }; settings: GatewaySettings }>
 >();
 const restoreMemoryBackupMock = vi.fn<
-  (payload?: GatewayMemoryBackupRestoreRequest) => Promise<{ result: { commit: string }; settings: GatewaySettings }>
+  (payload?: GatewayMemoryBackupRestoreRequest) => Promise<{ result: { commit: string; warnings: string[] }; settings: GatewaySettings }>
 >();
 const getBrowserAccessStatusMock = vi.fn<() => Promise<BrowserAccessStatus>>();
 const updateBrowserAccessSettingsMock = vi.fn();
@@ -350,7 +350,7 @@ describe("SettingsModal", () => {
       settings: settingsWithBackup,
     });
     restoreMemoryBackupMock.mockResolvedValue({
-      result: { commit: "abc123def456" },
+      result: { commit: "abc123def456", warnings: [] },
       settings: settingsWithBackup,
     });
     getRootAgentMock.mockResolvedValue({
@@ -609,6 +609,34 @@ describe("SettingsModal", () => {
     await user.upload(importInput, file);
 
     expect(importButton).toBeEnabled();
+  });
+
+  it("shows omitted Expert names before the import signs the owner out", async () => {
+    const user = userEvent.setup();
+    const warning = "Left out Expert “Old Checklist”. This version installs Experts only.";
+    const notify = vi.spyOn(window, "alert").mockImplementation(() => {
+      expect(logoutMock).not.toHaveBeenCalled();
+    });
+    importLibraryArchiveMock.mockResolvedValueOnce({
+      imported_at: "2026-04-03T00:00:00.000Z",
+      schema_version: 1,
+      source_format: "migration-v1",
+      restored: { memory: true, secrets: true },
+      warnings: [warning],
+      settings: baseSettings,
+      logout_required: true,
+    });
+    try {
+      render(<SettingsModal mode="local" onClose={() => {}} />);
+      await user.click((await screen.findAllByRole("button", { name: "Migrate" }))[0]!);
+      await user.upload(screen.getByLabelText("Choose file"),
+        new File(["archive"], "memory-migration.tar.gz", { type: "application/gzip" }));
+      await user.click(screen.getAllByRole("button", { name: "Import" })[0]!);
+      await waitFor(() => expect(logoutMock).toHaveBeenCalledOnce());
+      expect(notify).toHaveBeenCalledWith(`Import complete.\n\n${warning}`);
+    } finally {
+      notify.mockRestore();
+    }
   });
 
   it("filters provider models in real time and saves selected model", async () => {

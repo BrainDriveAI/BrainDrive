@@ -436,6 +436,9 @@ export default function SettingsModal({
     commitSettings(updated.settings);
     resetGatewayChatRuntime();
     if (updated.logout_required) {
+      if (updated.result.warnings.length) {
+        window.alert(`Restored from backup.\n\n${updated.result.warnings.join("\n")}`);
+      }
       await logout();
       window.location.reload();
     }
@@ -475,6 +478,9 @@ export default function SettingsModal({
         resetGatewayChatRuntime();
         setCatalogRefreshKey((current) => current + 1);
         if (result.logout_required) {
+          if (result.warnings.length) {
+            window.alert(`Import complete.\n\n${result.warnings.join("\n")}`);
+          }
           await logout();
           window.location.reload();
         }
@@ -1590,8 +1596,8 @@ function MemoryBackupSection({
     setRestoreError(null);
     setRestoreMessage(null);
     void onRestoreMemoryBackup()
-      .then(() => {
-        setRestoreMessage("Restored from backup successfully.");
+      .then((result) => {
+        setRestoreMessage(["Restored from backup successfully.", ...result.warnings].join("\n"));
       })
       .catch((error) => {
         setRestoreError(error instanceof Error ? error.message : String(error));

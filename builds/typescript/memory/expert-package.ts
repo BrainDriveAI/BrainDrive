@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { lstat, readFile, readdir } from "node:fs/promises";
+import path from "node:path";
 import { crc32 } from "node:zlib";
 import { buffer } from "node:stream/consumers";
 
@@ -48,6 +50,7 @@ export type ReviewedExpertArchive = ExpertPackage & { sha256: string };
 
 export class ExpertPackageError extends Error {}
 export class ExpertPackageLimitError extends ExpertPackageError {}
+export class MissingExpertDeclarationError extends ExpertPackageError {}
 
 function invalid(reason: string): never {
   throw new ExpertPackageError(reason);
@@ -140,8 +143,11 @@ function parseManifest(text: string) {
   }
   checkJsonKeys(root);
   const raw = JSON.parse(text) as { name?: unknown; extensions?: Record<string, unknown> } | null;
-  if (!raw || typeof raw.name !== "string" || !Object.hasOwn(raw.extensions ?? {}, "ai.braindrive")) {
+  if (!raw || typeof raw.name !== "string") {
     invalid("This version installs Experts only.");
+  }
+  if (!Object.hasOwn(raw.extensions ?? {}, "ai.braindrive")) {
+    throw new MissingExpertDeclarationError("This version installs Experts only.");
   }
   const result = manifestSchema.safeParse(raw);
   if (!result.success || !definition.safeParse(result.data.extensions["ai.braindrive"]).success) {
@@ -208,6 +214,42 @@ export function validateExpertFiles(input: ExpertFile[]): ExpertPackage {
     return { name, description: result.data.description, path: skillPath };
   });
   return { manifest, instructions_path: instructionsPath, skills, files };
+}
+
+export async function readExpertDirectory(root: string): Promise<ExpertPackage> {
+  const files: ExpertFile[] = [];
+  const entries: { path: string; directory: boolean }[] = [];
+  let total = 0;
+
+  async function walk(relative: string): Promise<void> {
+    const directory = await readdir(path.join(root, relative), { withFileTypes: true });
+    for (const entry of directory) {
+      const name = relative ? `${relative}/${entry.name}` : entry.name;
+      const location = path.join(root, name);
+      const details = await lstat(location);
+      entries.push({ path: name, directory: details.isDirectory() });
+      secureZipPath(name);
+      if (details.isDirectory()) {
+        await walk(name);
+        continue;
+      }
+      if (!details.isFile() || details.nlink !== 1 || (details.mode & 0o111) !== 0) {
+        invalid("Experts cannot include links, special files, or executable files.");
+      }
+      if (files.length >= ENTRY_LIMIT) {
+        invalid("The Expert has more than 200 files or folders.");
+      }
+      total += details.size;
+      if (details.size > FILE_LIMIT || total > TOTAL_LIMIT) {
+        invalid("The Expert exceeds its file or contents size limit.");
+      }
+      files.push({ path: name, content: utf8Text(await readFile(location)) });
+    }
+  }
+
+  await walk("");
+  checkPathCollisions(entries);
+  return validateExpertFiles(files);
 }
 
 function zipEntryPath(entry: Entry): { path: string; directory: boolean } {

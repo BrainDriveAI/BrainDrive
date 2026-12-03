@@ -92,8 +92,8 @@ import {
   normalizeProviderActivationRevision,
 } from "./provider-activation.js";
 import { GatewayProjectService, isProjectMetadata, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
-import { GatewayExpertService, loadBundledExperts } from "./experts.js";
-import { EXPERT_SETUP_PATH, EXPERT_STARTER_PATH, requireExpertSetup } from "../memory/expert-setup.js";
+import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
+import { EXPERT_SETUP_PATH, EXPERT_STARTER_PATH } from "../memory/expert-setup.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
 import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { GatewaySkillService } from "./skills.js";
@@ -3131,6 +3131,7 @@ export async function buildServer(rootDir = process.cwd()) {
     try {
       const result = await restoreMemoryBackup(runtimeConfig.memory_root, currentPreferences, {
         targetCommit: parsed.data.target_commit,
+        validateMemory: (stagedRoot) => prepareRestoredExperts(stagedRoot, bundledExperts),
       });
       experts.invalidateReviews();
       authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });
@@ -3573,7 +3574,7 @@ export async function buildServer(rootDir = process.cwd()) {
       const importResult = await importMigrationArchive(tempArchivePath, {
         memoryRoot: runtimeConfig.memory_root,
         secretsPaths: resolveSecretsPaths(),
-        ...(bundledExperts ? { validateMemory: requireExpertSetup } : {}),
+        validateMemory: (stagedRoot) => prepareRestoredExperts(stagedRoot, bundledExperts, Boolean(bundledExperts)),
       });
       experts.invalidateReviews();
       authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });

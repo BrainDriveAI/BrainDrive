@@ -55,6 +55,7 @@ Do not store BrainDrive Models keys in memory documents, provider preferences by
 - When restoring on a different machine, sign in with the username associated with the backup and the password already set on the target machine; the restore does not transfer or replace that machine's sign-in password.
 - Migration export is the portability implementation behind the current export route. Migration v1 intentionally packages memory plus available encrypted vault and master-key files and requests archive mode `0600` where supported; that mode setting is best effort on platforms that reject it.
 - Migration import stages memory, snapshots current memory and secret files, replaces the targets, and rolls back both on failure. A legacy memory-only archive produces a warning and does not restore secrets.
+- Migration and backup restore check Expert packages in the staged copy before replacing active Memory. The restore reports each omitted Expert and the failed check. It removes that Expert's package, install record, and active page association, while keeping its ordinary page files in Memory.
 - Import validates a basic archive layout but has no archive signature/authenticity contract; accept only a trusted archive from an authorized source.
 - Migration export/import excludes `.git` and therefore carries current memory contents, not the memory repository's Git history. Remote backup restore selects content from a validated remote commit, preserves the target `.git` directory, and records the restored content in a new local commit.
 

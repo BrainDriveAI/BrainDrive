@@ -13,7 +13,7 @@ import { initializeMemoryLayout } from "../memory/init.js";
 import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
 import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { expertFileRestoreTool, expertInstructionChangeTool } from "./expert-routes.js";
-import { GatewayExpertService, loadBundledExperts } from "./experts.js";
+import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
 import { GatewayProjectService } from "./projects.js";
 
 const bundles = {
@@ -44,6 +44,31 @@ describe("Phase 1 Expert package workflow", () => {
 
   afterEach(async () => {
     await rm(memoryRoot, { recursive: true, force: true });
+  });
+
+  it("excludes a restored invalid Expert and preserves the owner's files and usable Experts", async () => {
+    const active = await projects.createBlankExpertPage();
+    const omitted = await projects.createBlankExpertPage();
+    const valid = await experts.create(active.id, "Cabinet Plan", "Organize", "Start with the labels.");
+    const broken = await experts.create(omitted.id, "Old Checklist", "Organize", "Start with the inventory.");
+    const note = `documents/${broken.id}/added/work.md`;
+    await projects.createExpertWorkFile(broken.id, "work.md", "Owner's cabinet list.\n");
+    const workingPackage = path.join(memoryRoot, "plugins", valid.expert_instance_id!, "package", "plugin.json");
+    const invalidPlugin = path.join(memoryRoot, "plugins", broken.expert_instance_id!);
+    const validBytes = await readFile(workingPackage);
+    const invalidManifest = newExpertFiles("old-checklist", "Organize", "Start with the inventory.")[0]!;
+    const manifest = JSON.parse(invalidManifest.content);
+    delete manifest.extensions;
+    await writeFile(path.join(invalidPlugin, "package", "plugin.json"), JSON.stringify(manifest));
+
+    expect(await prepareRestoredExperts(memoryRoot, null)).toEqual([
+      "Left out Expert “Old Checklist”. The package is missing its Expert declaration.",
+    ]);
+    expect(await projects.getProject(broken.id)).toBeNull();
+    await expect(readFile(path.join(invalidPlugin, "install-record.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(path.join(memoryRoot, note), "utf8")).toBe("Owner's cabinet list.\n");
+    expect(await readFile(workingPackage)).toEqual(validBytes);
+    expect((await experts.settings(valid.id)).record.instance_id).toBe(valid.expert_instance_id);
   });
 
   it("creates, reviews, exports, and installs a real ZIP into a second page", async () => {
