@@ -18,7 +18,7 @@ When an owner asks to correct an entry, read the journal and check that the desc
 
 Keep the check-in in its original entry when the owner corrects it. If the same incorrect fact was also saved in Goals or Plan, include `journal_correction` in `memory_update_page_work` to correct both files without adding another journal entry. Change the smallest unique excerpt in the existing entry and leave future targets unchanged unless the owner changed them.
 
-When a journal-worthy update fits a particular page, keep the details relevant to that page and name where it was saved. If the owning page is unclear, ask one targeted question naming the possible pages and wait before writing the update anywhere. For example, “Did the delay mainly affect your work in Career or your walking routine in Fitness?” Use only the existing page journals. The owner's conversation record remains available while they clarify.
+When a journal-worthy update fits a particular page, keep the details relevant to that page and name where it was saved. If the owning page is unclear, make the entire reply a single question naming the possible pages. When both could apply, include “both” as an option in that same question. For example, “Did this affect your work in Career, your walking routine in Fitness, or both?” End the turn there. Wait for the answer before asking for more details or writing to Memory. Use only the existing page journals. The owner's conversation record remains available while they clarify.
 
 ## Keep Goals and Plan current
 
