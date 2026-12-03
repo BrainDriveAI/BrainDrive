@@ -345,6 +345,7 @@ export default function AppShell({
       refreshProjects();
     }
     if (action === "installed" && selectedProjectId) {
+      setModelSetupPage(null);
       setPendingExpertIntroductions((pages) => new Set([...pages, selectedProjectId]));
       refreshModelSetupStatus();
     }
@@ -427,8 +428,10 @@ export default function AppShell({
 
   const modelSetupReply = showModelSetupReply ? (
     <ExpertReviewCard label="From BrainDrive" tone="plain">
-      <h2 role="status" className="font-heading text-base text-bd-text-heading">Choose a model to get started</h2>
-      <p>Set up a model in BrainDrive Settings to send a message.</p>
+      <div aria-live="polite" className="space-y-3">
+        <h2 className="font-heading text-base text-bd-text-heading">Choose a model to get started</h2>
+        <p>Set up a model in BrainDrive Settings to send a message.</p>
+      </div>
       <button type="button" onClick={() => setIsSettingsOpen(true)}
         className="min-h-11 rounded-md border border-bd-border px-3 py-2 text-sm text-bd-text-primary">
         Open Settings
@@ -610,7 +613,7 @@ export default function AppShell({
               messageMetadata={messageMetadata}
               contentOverride={documentContent ?? expertContent}
               showCurrentPlace={!isExpertPage}
-              showComposer={!isExpertPage || !hasUnsavedDocumentChanges}
+              showComposer={(!selectedProjectId || Boolean(selectedProject)) && (!isExpertPage || !hasUnsavedDocumentChanges)}
               expertInstallIntro={selectedProject?.expertInstanceId && pendingExpertIntroductions.has(selectedProject.id)
                 ? { needsModelSetup: modelSetupNeeded } : undefined}
               hostContent={shareReview && shareReview.pageId === selectedProject?.id ? (
