@@ -48,6 +48,21 @@ describe("ChatPanel typing indicator behavior", () => {
     useGatewayChatMock.mockReset();
   });
 
+  it("does not append a composer message when the host requires model setup", async () => {
+    const user = userEvent.setup();
+    const chat = makeHookState();
+    const onSendMessage = vi.fn(() => false);
+    useGatewayChatMock.mockReturnValue(chat);
+    render(<ChatPanel activeConversationId={null} onSendMessage={onSendMessage} />);
+
+    const composer = screen.getAllByPlaceholderText("Message your BrainDrive...")[0];
+    await user.type(composer, "Help me plan a neighborhood cleanup.{enter}");
+
+    expect(onSendMessage).toHaveBeenCalledOnce();
+    expect(chat.append).not.toHaveBeenCalled();
+    expect(composer).toHaveValue("");
+  });
+
   it("shows an installed Expert's first step without posting until the owner chooses it", async () => {
     const user = userEvent.setup();
     const chat = makeHookState();

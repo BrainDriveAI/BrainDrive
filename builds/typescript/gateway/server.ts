@@ -44,6 +44,7 @@ import {
 import type {
   AdapterConfig,
   ApprovalMode,
+  ApprovalRequest,
   ClientMessageRequest,
   ConversationDetail,
   ConversationMessage,
@@ -1095,6 +1096,7 @@ export async function buildServer(rootDir = process.cwd()) {
     let lastPersistedAssistantMessageId: string | null = null;
     let traceStatus: "started" | "completed" | "error" = "started";
     const pendingToolCalls = new Map<string, { name: string; input: Record<string, unknown> }>();
+    const pendingReviews = new Map<string, ApprovalRequest>();
     let gatewayFirstDeltaTimed = false;
     let gatewayFirstSseWriteTimed = false;
 
@@ -1189,6 +1191,23 @@ export async function buildServer(rootDir = process.cwd()) {
             }),
             toolCall
           );
+        }
+
+        if (event.type === "approval-request") {
+          pendingReviews.set(event.request_id, event);
+        }
+        if (event.type === "approval-result") {
+          const review = pendingReviews.get(event.request_id);
+          pendingReviews.delete(event.request_id);
+          if (review) {
+            conversations.saveReview(conversationId, {
+              request_id: event.request_id,
+              tool_name: review.tool_name,
+              tool_call_id: review.tool_call_id,
+              decision: event.decision,
+              decided_at: event.decided_at,
+            });
+          }
         }
 
         const outgoingEvent = gatewayAdapter.toClientStreamEvent(event, {

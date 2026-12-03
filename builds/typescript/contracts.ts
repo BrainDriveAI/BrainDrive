@@ -132,6 +132,7 @@ export type ConversationDetail = {
   created_at: string;
   updated_at: string;
   messages: ConversationMessage[];
+  reviews?: ConversationReview[];
 };
 
 export type GatewayToolCall = {
@@ -189,6 +190,15 @@ export type ApprovalOutcome = {
   decided_by?: string;
   reason?: string;
   correlation_id: string;
+};
+
+// Host presentation data, outside the message list given to the Agent Loop.
+export type ConversationReview = {
+  request_id: string;
+  tool_name: string;
+  tool_call_id: string;
+  decision: ApprovalOutcome["decision"];
+  decided_at: string;
 };
 
 export type ApprovalMode = "ask-on-write" | "auto-approve";

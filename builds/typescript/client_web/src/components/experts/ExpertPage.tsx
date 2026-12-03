@@ -43,7 +43,7 @@ function errorText(error: unknown): string {
 
 export function ExpertPage({
   page, view, files, loadingFiles, filesError, openFile, onSaved, onDeleted, onCreate, onBack, onDirtyChange, onFilesChanged, onShare,
-  startInstall, onInstall, onCancelInstall, openInstructions,
+  startInstall, onInstall, onCancelInstall, openInstructions, setupReply,
 }: {
   page: Project;
   view: ExpertPageView;
@@ -62,6 +62,7 @@ export function ExpertPage({
   onInstall: () => void;
   onCancelInstall: () => void;
   openInstructions: boolean;
+  setupReply?: ReactNode;
 }) {
   const blank = page.expertInstanceId === null;
   const title = view === "files" ? "Your Files" : view === "settings" ? "Page Settings" : "New page";
@@ -94,8 +95,11 @@ export function ExpertPage({
               </ContentSection>
             </>
           ) : blank ? (
-            <BlankExpertPage pageId={page.id} onSaved={onSaved} onCreate={onCreate} startInstall={startInstall}
-              onCancelInstall={onCancelInstall} onDirtyChange={onDirtyChange} />
+            <>
+              {setupReply}
+              <BlankExpertPage pageId={page.id} onSaved={onSaved} onCreate={onCreate} startInstall={startInstall}
+                onCancelInstall={onCancelInstall} onDirtyChange={onDirtyChange} />
+            </>
           ) : (
             <ExpertPageSettings page={page} onDeleted={onDeleted} onDirtyChange={onDirtyChange}
               onShare={onShare} openInstructions={openInstructions} />

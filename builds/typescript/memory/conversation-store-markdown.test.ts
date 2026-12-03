@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { GatewayConversationService } from "../gateway/conversations.js";
 import { MarkdownConversationStore } from "./conversation-store-markdown.js";
 
 it("preserves page ownership across conversation writes and reopening old transcripts", () => {
@@ -16,6 +17,10 @@ it("preserves page ownership across conversation writes and reopening old transc
     expect(store.getConversationPage("old-conversation")).toBeUndefined();
     store.rememberConversationPage("old-conversation", "career");
     store.rememberConversationPage("old-conversation", "finance");
+    const review = { request_id: "review-1", tool_name: "expert_change_instructions", tool_call_id: "call-1",
+      decision: "cancelled" as const, decided_at: message.timestamp };
+    store.saveConversationReview("new-conversation", review);
+    store.saveConversationReview("new-conversation", review);
     store.appendMessage("new-conversation", { ...message, id: "second-message", role: "assistant" }, "finance");
     store.setConversationSkills("new-conversation", ["fixture-skill"]);
 
@@ -24,6 +29,14 @@ it("preserves page ownership across conversation writes and reopening old transc
     expect(reopened.getConversationPage("old-conversation")).toBe("career");
     expect(reopened.getConversation("old-conversation")?.messages).toEqual([message]);
     expect(reopened.getConversation("new-conversation")?.messages[0]).toEqual(message);
+    expect(reopened.getConversation("new-conversation")?.reviews).toEqual([review]);
+    expect(reopened.getConversation("old-conversation")?.reviews).toBeUndefined();
+    const conversation = new GatewayConversationService(reopened);
+    expect(conversation.buildConversationMessages("new-conversation", "test instructions")).toEqual([
+      { role: "system", content: "test instructions" },
+      { role: "user", content: message.content },
+      { role: "assistant", content: message.content },
+    ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

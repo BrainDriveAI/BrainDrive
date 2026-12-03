@@ -1,4 +1,4 @@
-import type { ClientMessageRequest, ConversationDetail, ConversationMessage, GatewayMessage } from "../contracts.js";
+import type { ClientMessageRequest, ConversationDetail, ConversationMessage, ConversationReview, GatewayMessage } from "../contracts.js";
 import { auditLog } from "../logger.js";
 import type { ConversationRepository } from "../memory/conversation-repository.js";
 
@@ -92,6 +92,10 @@ export class GatewayConversationService {
       conversation_id: conversationId,
       message_id: messageId,
     });
+  }
+
+  saveReview(conversationId: string, review: ConversationReview): void {
+    this.store.saveConversationReview(conversationId, review);
   }
 
   buildConversationMessages(conversationId: string, systemPrompt: string): GatewayMessage[] {

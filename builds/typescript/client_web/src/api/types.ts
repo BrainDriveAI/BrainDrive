@@ -26,12 +26,21 @@ export type ConversationDetail = {
   title?: string | null;
   created_at: string;
   updated_at: string;
+  reviews?: ConversationReview[];
   messages: Array<
     GatewayMessage & {
       id?: string;
       timestamp?: string;
     }
   >;
+};
+
+export type ConversationReview = {
+  request_id: string;
+  tool_name: string;
+  tool_call_id: string;
+  decision: ApprovalDecision | "expired";
+  decided_at: string;
 };
 
 type BaseChatEvent = {

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 
 import { getConversation, type ConversationDetail } from "@/api/gateway-adapter";
 import { storedPageWorkNotice } from "@/api/page-work-notice";
+import type { ConversationReview } from "@/api/types";
 import { useGatewayChat } from "@/api/useGatewayChat";
 import { ExpertReviewCard } from "@/components/experts/ExpertPage";
 import { isRootAgentProjectId } from "@/lib/rootAgent";
@@ -54,7 +55,7 @@ type ChatPanelProps = {
   hostContent?: ReactNode;
   expertInstallIntro?: { needsModelSetup: boolean };
   onComposerCommand?: (message: string, includesTransferredText: boolean) => boolean;
-  onSendMessage?: () => void;
+  onSendMessage?: () => boolean | void;
   onOpenSettings?: () => void;
 };
 
@@ -70,6 +71,41 @@ function mapConversationMessages(conversation: ConversationDetail): Message[] {
     }
     return [];
   });
+}
+
+function focusReviewHeading(heading: HTMLHeadingElement | null): void {
+  heading?.focus();
+}
+
+function reviewLabel(toolName: string): string {
+  if (toolName === "expert_save_draft") return "Review Expert draft";
+  if (toolName === "expert_change_instructions") return "Change this Expert’s instructions";
+  return "Review tool action";
+}
+
+function savedReviewText(review: ConversationReview, conversation: ConversationDetail): string {
+  if (review.decision === "cancelled") return "Review cancelled. No changes were made.";
+  if (review.decision === "expired") return "Review expired. No changes were made.";
+  if (review.decision === "denied") return "Review declined. No changes were made.";
+
+  const result = conversation.messages.find((message) => message.role === "tool" &&
+    message.id === review.tool_call_id && message.timestamp && message.timestamp >= review.decided_at);
+  if (result) {
+    try {
+      const toolResult = JSON.parse(result.content);
+      if (toolResult.status === "ok") {
+        if (review.tool_name === "expert_save_draft" && toolResult.output?.saved === true) return "Your Expert is saved.";
+        if (review.tool_name === "expert_change_instructions" && typeof toolResult.output?.updated === "string") {
+          return `Updated: ${toolResult.output.updated}`;
+        }
+        return "Action completed.";
+      }
+      return "The approved action could not be completed.";
+    } catch {
+      // An unreadable tool receipt cannot establish whether the action completed.
+    }
+  }
+  return "Review approved. Completion unconfirmed.";
 }
 
 function readInstructionProposal(summary: string) {
@@ -113,6 +149,7 @@ export default function ChatPanel({
     "connected" | "disconnected" | "reconnecting"
   >("connected");
   const [historyMessages, setHistoryMessages] = useState<Message[]>([]);
+  const [history, setHistory] = useState<ConversationDetail | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
@@ -145,6 +182,7 @@ export default function ChatPanel({
     let cancelled = false;
 
     setHistoryMessages([]);
+    setHistory(null);
     setHistoryError(null);
 
     if (!activeConversationId) {
@@ -161,6 +199,7 @@ export default function ChatPanel({
         }
 
         setHistoryMessages(mapConversationMessages(conversation));
+        setHistory(conversation);
         setConnectionStatus("connected");
       })
       .catch((loadError) => {
@@ -277,8 +316,7 @@ export default function ChatPanel({
   const composerProps = {
     onCommand: isLoading ? undefined : onComposerCommand,
     onSend: (message: string) => {
-      onSendMessage?.();
-      append(message, { metadata: messageMetadata });
+      if (onSendMessage?.() !== false) append(message, { metadata: messageMetadata });
     },
     isStreaming: isWaitingForReply,
     onStop: stop
@@ -372,21 +410,24 @@ export default function ChatPanel({
               typingStatus={typingStatus}
             >
               {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
+              {history?.id === activeConversationId && history?.reviews?.map((review) =>
+                <ExpertReviewCard key={review.request_id} label={reviewLabel(review.tool_name)} tone="plain">
+                  <p role="status" className="whitespace-pre-wrap break-words">{savedReviewText(review, history)}</p>
+                </ExpertReviewCard>
+              )}
               {pendingApprovals.map((approval) => {
                 const draft = approval.toolName === "expert_save_draft";
                 const instructionChange = approval.toolName === "expert_change_instructions";
                 const change = instructionChange ? readInstructionProposal(approval.summary) : null;
-                const label = draft ? "Review Expert draft" : instructionChange
-                  ? "Change this Expert’s instructions" : "Review tool action";
                 function decide(decision: "approved" | "denied") {
                   setApprovalError(null);
                   void resolveApproval(approval.requestId, decision).catch(() => {
                     setApprovalError("BrainDrive couldn't record your decision. Try again.");
                   });
                 }
-                return <section key={approval.requestId} aria-label={label}
+                return <section key={approval.requestId} aria-label={reviewLabel(approval.toolName)} aria-live="polite"
                   className="mx-auto max-w-[780px] space-y-3 rounded-xl border border-bd-border bg-bd-bg-secondary p-4">
-                  <h2 className="font-heading">{draft ? "Save this Expert?" : instructionChange
+                  <h2 className="font-heading" tabIndex={-1} ref={focusReviewHeading}>{draft ? "Save this Expert?" : instructionChange
                     ? "Change this Expert’s instructions?" : "Approve this action?"}</h2>
                   {change ? <>
                     <p className="break-all text-sm text-bd-text-secondary">{change.path}</p>

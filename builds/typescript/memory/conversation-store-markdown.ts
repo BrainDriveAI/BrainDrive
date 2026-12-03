@@ -12,6 +12,7 @@ import type {
   ConversationDetail,
   ConversationMessage,
   ConversationRecord,
+  ConversationReview,
 } from "../contracts.js";
 import type {
   ConversationListResult,
@@ -26,6 +27,7 @@ type ConversationFrontmatter = {
   message_count: number;
   active_skill_ids: string[];
   page_id?: string;
+  reviews?: ConversationReview[];
 };
 
 type ConversationDocument = {
@@ -94,7 +96,11 @@ export class MarkdownConversationStore implements ConversationRepository {
     };
 
     const updatedDocument = renderConversationDocument({
-      frontmatter: toFrontmatter(updatedRecord, parsed.frontmatter.active_skill_ids, parsed.frontmatter.page_id ?? pageId),
+      frontmatter: {
+        ...parsed.frontmatter,
+        ...updatedRecord,
+        page_id: parsed.frontmatter.page_id ?? pageId,
+      },
       messages: [...parsed.messages, message],
     });
 
@@ -133,7 +139,18 @@ export class MarkdownConversationStore implements ConversationRepository {
       created_at: parsed.frontmatter.created_at,
       updated_at: parsed.frontmatter.updated_at,
       messages: parsed.messages,
+      ...(parsed.frontmatter.reviews ? { reviews: parsed.frontmatter.reviews } : {}),
     };
+  }
+
+  saveConversationReview(conversationId: string, review: ConversationReview): void {
+    const filePath = this.conversationPath(conversationId);
+    const document = parseConversationDocument(readFileSync(filePath, "utf8"));
+    const reviews = document.frontmatter.reviews ?? [];
+    if (reviews.some((entry) => entry.request_id === review.request_id)) return;
+
+    document.frontmatter.reviews = [...reviews, review];
+    writeFileAtomic(filePath, renderConversationDocument(document));
   }
 
   getConversationSkills(conversationId: string): string[] | null {
@@ -182,7 +199,7 @@ export class MarkdownConversationStore implements ConversationRepository {
     };
 
     const updatedDocument = renderConversationDocument({
-      frontmatter: toFrontmatter(updatedRecord, deduped, parsed.frontmatter.page_id),
+      frontmatter: { ...parsed.frontmatter, ...updatedRecord, active_skill_ids: deduped },
       messages: parsed.messages,
     });
     writeFileAtomic(filePath, updatedDocument);
@@ -299,6 +316,7 @@ function renderFrontmatter(frontmatter: ConversationFrontmatter): string {
     `message_count: ${frontmatter.message_count}`,
     `active_skill_ids: ${JSON.stringify(frontmatter.active_skill_ids)}`,
     ...(frontmatter.page_id === undefined ? [] : [`page_id: ${JSON.stringify(frontmatter.page_id)}`]),
+    ...(frontmatter.reviews?.length ? [`reviews: ${JSON.stringify(frontmatter.reviews)}`] : []),
     "---",
   ].join("\n");
 }
@@ -359,6 +377,8 @@ function parseFrontmatter(rawFrontmatter: string): ConversationFrontmatter {
   const updated_at = parseStringFrontmatterValue(values.get("updated_at"), "updated_at");
   const message_count = parseNumberFrontmatterValue(values.get("message_count"), "message_count");
   const active_skill_ids = parseArrayOfStringsFrontmatterValue(values.get("active_skill_ids"));
+  const rawReviews = parseFrontmatterLiteral(values.get("reviews") ?? "[]");
+  const reviews = Array.isArray(rawReviews) ? rawReviews.filter(isConversationReview) : [];
   const page_id = values.has("page_id") ? parseStringFrontmatterValue(values.get("page_id"), "page_id") : undefined;
 
   return {
@@ -369,7 +389,17 @@ function parseFrontmatter(rawFrontmatter: string): ConversationFrontmatter {
     message_count,
     active_skill_ids,
     page_id,
+    ...(reviews.length ? { reviews } : {}),
   };
+}
+
+function isConversationReview(value: unknown): value is ConversationReview {
+  return typeof value === "object" && value !== null
+    && "request_id" in value && typeof value.request_id === "string"
+    && "tool_name" in value && typeof value.tool_name === "string"
+    && "tool_call_id" in value && typeof value.tool_call_id === "string"
+    && "decision" in value && ["approved", "denied", "cancelled", "expired"].includes(String(value.decision))
+    && "decided_at" in value && typeof value.decided_at === "string";
 }
 
 function parseMessageBlocks(markdownBody: string): ConversationMessage[] {

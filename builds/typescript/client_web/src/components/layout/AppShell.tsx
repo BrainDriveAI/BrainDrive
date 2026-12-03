@@ -68,6 +68,7 @@ export default function AppShell({
   const [pendingExpertIntroductions, setPendingExpertIntroductions] = useState(readPendingExpertIntroductions);
   const [updatedExpertInstructions, setUpdatedExpertInstructions] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [expertInterview, setExpertInterview] = useState<"create" | "typed" | null>(null);
+  const [modelSetupPage, setModelSetupPage] = useState<string | null>(null);
   const [startExpertInstall, setStartExpertInstall] = useState(false);
   const [shareReview, setShareReview] = useState<{ pageId: string; review: ExpertExportReview } | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
@@ -114,6 +115,8 @@ export default function AppShell({
   const chatDraftKey = selectedProjectId ?? null;
   const isExpertPage = selectedProject?.expertInstanceId !== undefined;
   const updatedInstructions = selectedProject ? updatedExpertInstructions.get(selectedProject.id) : undefined;
+  const blankInterview = expertInterview ?? (activeConversationId ? "typed" : null);
+  const showModelSetupReply = modelSetupNeeded && modelSetupPage === (selectedProjectId ?? ROOT_AGENT_PROJECT_ID);
 
   useEffect(() => {
     try {
@@ -422,8 +425,18 @@ export default function AppShell({
     />
   ) : undefined;
 
+  const modelSetupReply = showModelSetupReply ? (
+    <ExpertReviewCard label="From BrainDrive" tone="plain">
+      <h2 role="status" className="font-heading text-base text-bd-text-heading">Choose a model to get started</h2>
+      <p>Set up a model in BrainDrive Settings to send a message.</p>
+      <button type="button" onClick={() => setIsSettingsOpen(true)}
+        className="min-h-11 rounded-md border border-bd-border px-3 py-2 text-sm text-bd-text-primary">
+        Open Settings
+      </button>
+    </ExpertReviewCard>
+  ) : undefined;
   const expertContent = selectedProject && isExpertPage &&
-      (expertView !== "chat" || (selectedProject.expertInstanceId === null && !expertInterview)) ? (
+      (expertView !== "chat" || (selectedProject.expertInstanceId === null && (!blankInterview || startExpertInstall))) ? (
     <ExpertPage
       key={`${selectedProject.id}:${expertView}`}
       page={selectedProject}
@@ -436,6 +449,7 @@ export default function AppShell({
       onDirtyChange={setHasUnsavedDocumentChanges}
       onSaved={handleExpertSaved}
       openInstructions={openExpertInstructions}
+      setupReply={modelSetupReply}
       onFilesChanged={refreshSelectedProjectFiles}
       startInstall={startExpertInstall}
       onInstall={() => {
@@ -452,6 +466,7 @@ export default function AppShell({
       onCreate={() => {
         setStartExpertInstall(false);
         setExpertView("chat");
+        setModelSetupPage(null);
         setExpertInterview("create");
       }}
       onDeleted={() => {
@@ -611,9 +626,9 @@ export default function AppShell({
                     Open instructions
                   </button>
                 </ExpertReviewCard>
-              ) : selectedProject?.expertInstanceId === null && expertInterview ? (
+              ) : modelSetupReply ?? (selectedProject?.expertInstanceId === null && blankInterview ? (
                 <ExpertReviewCard label="From BrainDrive" tone="plain">
-                  <p>{expertInterview === "typed"
+                  <p>{blankInterview === "typed"
                     ? "Got it. Here's what an Expert can do today:"
                     : "Let's create your Expert. Here's what an Expert can do today:"}</p>
                   <ul className="list-disc space-y-1 pl-5">
@@ -631,12 +646,17 @@ export default function AppShell({
                         Open Settings
                       </button>
                     </>
-                  ) : expertInterview === "create" ? <p>What would you like it to help with?</p> : null}
+                  ) : blankInterview === "create" ? <p>What would you like it to help with?</p> : null}
                 </ExpertReviewCard>
-              ) : undefined}
+              ) : undefined)}
               onComposerCommand={expertView === "chat" && !activeFile ? handleComposerCommand : undefined}
               onSendMessage={() => {
                 setShareError(null);
+                if (modelSetupNeeded) {
+                  setModelSetupPage(selectedProjectId ?? ROOT_AGENT_PROJECT_ID);
+                  navigateExpertView("chat");
+                  return false;
+                }
                 if (selectedProject?.expertInstanceId === null && !expertInterview) {
                   setExpertInterview("typed");
                 }

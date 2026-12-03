@@ -29,7 +29,7 @@ BrainDrive does not have one universal request flow. The route, authentication m
 
 - `POST /message` becomes browser route `POST /api/message` through the client base.
 - The response uses `text/event-stream`. Events include `text-delta`, `tool-call`, `tool-result`, `approval-request`, `approval-result`, `error`, and `done`.
-- A tool marked `requiresApproval` waits unless preferences select `auto-approve`. The current web hook submits an approved decision when it receives `approval-request`; there is no human confirmation step on that client path. This is client behavior, not permission bypass. The gateway still requires approval authority on `POST /approvals/:requestId`.
+- When a tool requires approval, the web client displays a keyboard-operable review card and submits the owner’s decision. Auth resolves the exact request and cancels an unanswered review when its stream closes.
 - Repeat-call, safety-iteration, unavailable-tool, and permission guards can return error tool results without executing the requested mutation. A project-memory guard is passed into the loop, but `createBrainDriveMemorySafetyGuard` currently returns no restriction; do not present project chat metadata as enforced tool-path isolation.
 
 ### Trust boundary
@@ -40,7 +40,7 @@ For the PAA v1 boundary, the gateway also asks the Auth service to authorize eac
 
 ### Persistence
 
-- User, assistant, and tool messages are written through `GatewayConversationService` and the configured markdown conversation repository.
+- User, assistant, and tool messages are written through `GatewayConversationService` and the configured markdown conversation repository. The repository also stores a review’s tool identity and terminal outcome as conversation metadata for the client’s history view. Review metadata stays outside the messages sent to the model.
 - Project association, prompt-audit artifacts, context-window summaries, and audit logs can write under the configured memory root when their features are active.
 - Memory tools may write/delete owner memory and create Git commits. Their declarations and auth context determine approval and permission behavior.
 - Provider credentials are resolved from environment references or the encrypted vault and are passed to the adapter in memory; they are not conversation content.

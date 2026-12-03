@@ -111,7 +111,7 @@ Keep gateway request and response normalization inside `src/api/`. Components sh
 
 Pages with an Expert show Your Expert, Your Files, and Settings, with Home at the top of the sidebar and the account menu and collapse control at the bottom. Your Files shows Goals, Plan, and Journal before Your work, with last-saved times. Owners can paste or type a new file, view its earlier saved versions, and copy work into the Expert's references after confirmation. Page Settings shows the Expert's source, creator, and license, groups its package files, and keeps the install record under Advanced.
 
-New page opens a blank page. The Starter can draft an Expert in chat for owner review. The install and export flows show the package contents for confirmation and work without a connected model. Share this Expert opens the export review in Your Expert.
+New page opens a blank page. The Starter can draft an Expert in chat for owner review. When model setup is required, Send shows a BrainDrive Settings action and clears the unsent prompt. The blank page still offers Expert installation. The install and export flows show the package contents for confirmation and work without a connected model. Share this Expert opens the export review in Your Expert.
 
 ## Runtime Modes
 

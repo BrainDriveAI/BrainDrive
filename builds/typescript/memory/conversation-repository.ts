@@ -1,4 +1,4 @@
-import type { ConversationDetail, ConversationMessage, ConversationRecord } from "../contracts.js";
+import type { ConversationDetail, ConversationMessage, ConversationRecord, ConversationReview } from "../contracts.js";
 
 export type ConversationListResult = {
   conversations: ConversationRecord[];
@@ -10,6 +10,7 @@ export type ConversationListResult = {
 export interface ConversationRepository {
   createConversation(id: string, initialMessage: ConversationMessage, pageId?: string): string;
   appendMessage(conversationId: string, message: ConversationMessage, pageId?: string): void;
+  saveConversationReview(conversationId: string, review: ConversationReview): void;
   getConversationPage(conversationId: string): string | null | undefined;
   rememberConversationPage(conversationId: string, pageId: string): void;
   listConversations(limit?: number, offset?: number): ConversationListResult;
