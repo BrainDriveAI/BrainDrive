@@ -188,14 +188,18 @@ export function validateExpertFiles(input: ExpertFile[]): ExpertPackage {
     return root === "skills" && name && child ? [name] : [];
   }));
   if (!skillFolders.has(manifest.name)) {
-    invalid("The Expert is missing its named instructions skill.");
+    invalid("This Expert’s instructions file is missing.");
   }
   const skills = [...skillFolders].map((name) => {
     const skillPath = `skills/${name}/SKILL.md`;
     const skill = files.find((file) => file.path === skillPath);
+    if (!skill && name === manifest.name) {
+      invalid("This Expert’s instructions file is missing.");
+    }
     const header = skill?.content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u);
     if (!header) {
-      invalid(`The Expert skill ${name} needs a SKILL.md with frontmatter.`);
+      invalid(name === manifest.name ? "This Expert’s instructions are missing their identifying information." :
+        `The Expert skill ${name} needs a SKILL.md with frontmatter.`);
     }
     let parsed: unknown;
     try {

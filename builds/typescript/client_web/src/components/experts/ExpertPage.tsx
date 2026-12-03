@@ -388,10 +388,10 @@ function BlankExpertPage({
             Experts posted on the <a href="https://community.braindrive.ai" target="_blank" rel="noreferrer" className="text-bd-amber underline underline-offset-2">BrainDrive forum</a> have been reviewed by the BrainDrive team,
             including an AI review. Download the file from the post, then choose it here.
           </p>
-          <button className={primary} disabled={busy} onClick={() => {
+          {!elsewhere && <button className={primary} disabled={busy} onClick={() => {
             source.current = "forum";
             fileInput.current?.click();
-          }}>Choose the file you downloaded</button>
+          }}>Choose a plugin file</button>}
           <p className="text-xs text-bd-text-secondary">BrainDrive checks the file first.</p>
           <button type="button" aria-expanded={elsewhere} onClick={() => {
             setElsewhere(!elsewhere);
@@ -409,7 +409,7 @@ function BlankExpertPage({
                 <button className={button} disabled={busy || !understood} onClick={() => {
                   source.current = "elsewhere";
                   fileInput.current?.click();
-                }}>Choose plugin file</button>
+                }}>Choose a plugin file</button>
               </div>
             </div>
           ) : null}

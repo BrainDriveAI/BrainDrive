@@ -21,6 +21,8 @@ Developer routes: [developer documentation index](../../../docs/developers/READM
 
 Runtime data comes from the gateway. Unit and component tests mock API boundaries, but the running application does not use mock users, conversations, or projects.
 
+The web client shows an Expert review outcome from the approval result and confirms a save once the tool reports success. The first-run AI Models setup links to the BrainDrive Terms from the provider view.
+
 ## How It Fits
 
 ```text

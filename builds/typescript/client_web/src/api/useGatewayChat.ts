@@ -443,6 +443,14 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       }
 
       const pendingToolCalls = new Map<string, string>();
+      const approvalTools = new Map<string, string>();
+
+      function appendNotice(id: string, content: string, label?: string) {
+        const message: Message = { id, role: "notice", content, label };
+        if (isActive()) setMessages((current) => [...current, message]);
+        else updateBackground((background) => ({ messages: [...background.messages, message] }));
+      }
+
       let assistantResponseStarted = false;
       let confirmedSavedWork = false;
       let confirmedExpertSave = false;
@@ -614,10 +622,11 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               const toolName = pendingToolCalls.get(event.id);
               const { output } = event;
               const note = pageWorkNotice(toolName, event.status, output);
-              if (note) {
-                const message: Message = { id: `saved-${event.id}`, role: "notice", content: note };
-                if (isActive()) setMessages((current) => [...current, message]);
-                else updateBackground((background) => ({ messages: [...background.messages, message] }));
+              if (note) appendNotice(`saved-${event.id}`, note);
+              if (event.status === "error" && (toolName === "expert_change_instructions" || toolName === "expert_save_draft")) {
+                appendNotice(`failed-${event.id}`, toolName === "expert_change_instructions"
+                  ? "BrainDrive couldn’t save the change to this Expert’s instructions."
+                  : "BrainDrive couldn’t save this Expert.", "Expert review outcome");
               }
               const confirmedPage = event.status === "ok" && requestProjectId !== null
                 && typeof output === "object" && output !== null
@@ -642,6 +651,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               break;
             }
             case "approval-request": {
+              approvalTools.set(event.request_id, event.tool_name);
               addPendingApproval({
                 requestId: event.request_id,
                 toolName: event.tool_name,
@@ -659,18 +669,26 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               }
               break;
             }
-            case "approval-result":
+            case "approval-result": {
               removePendingApproval(event.request_id);
+              const toolName = approvalTools.get(event.request_id);
+              approvalTools.delete(event.request_id);
               recordActivity({
                 type: "approval-result",
                 message: `Approval ${event.decision}`,
                 status: event.decision,
               });
               if (event.decision !== "approved") {
+                if (toolName === "expert_change_instructions" || toolName === "expert_save_draft") {
+                  const subject = toolName === "expert_change_instructions" ? "The instructions change" : "The Expert draft";
+                  const outcome = event.decision === "denied" ? "was declined" : event.decision === "expired" ? "review expired" : "review was cancelled";
+                  appendNotice(`approval-${event.request_id}`, `${subject} ${outcome}.`, "Expert review outcome");
+                }
                 if (isActive()) setToolStatus(null);
                 else updateBackground(() => ({ toolStatus: null }));
               }
               break;
+            }
           }
         }
       } catch (caughtError) {

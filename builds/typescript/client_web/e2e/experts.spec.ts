@@ -100,7 +100,7 @@ test("round-trips an Expert and approves a restore using a local model fixture",
   await page.getByRole("button", { name: "Install from somewhere else", exact: true }).click();
   await page.getByLabel("I understand. Install at my own risk.").check();
   const chooser = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "Choose plugin file", exact: true }).click();
+  await page.getByRole("button", { name: "Choose a plugin file", exact: true }).click();
   await (await chooser).setFiles(artifact);
   await expect(page.getByRole("heading", { name: `Review ${installedName}` })).toBeVisible();
   await page.getByRole("button", { name: "Install", exact: true }).click();

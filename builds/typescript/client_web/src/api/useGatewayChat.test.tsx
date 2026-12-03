@@ -440,6 +440,23 @@ describe("useGatewayChat", () => {
     expect(submitApprovalDecisionMock).not.toHaveBeenCalled();
   });
 
+  it("shows a host outcome when the Expert instruction change is declined", async () => {
+    sendMessageMock.mockImplementation(() => streamEvents([
+      { type: "approval-request", request_id: "change-review", tool_name: "expert_change_instructions", summary: "Review this exact edit." },
+      { type: "approval-result", request_id: "change-review", decision: "denied" },
+      { type: "done", finish_reason: "stop", conversation_id: "expert-chat" },
+    ]));
+    const onExpertInstructionsChanged = vi.fn();
+    const { result } = renderHook(() => useGatewayChat({ projectId: "fixture-page", onExpertInstructionsChanged }));
+    act(() => result.current.append("Update the instructions."));
+
+    await waitFor(() => expect(result.current.messages).toContainEqual(expect.objectContaining({
+      role: "notice", label: "Expert review outcome", content: "The instructions change was declined.",
+    })));
+    expect(result.current.pendingApprovals).toEqual([]);
+    expect(onExpertInstructionsChanged).not.toHaveBeenCalled();
+  });
+
   it("waits for the owner's decision before saving an Expert draft", async () => {
     sendMessageMock.mockImplementation(() => streamEvents([{
       type: "approval-request",

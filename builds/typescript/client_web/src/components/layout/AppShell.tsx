@@ -605,7 +605,7 @@ export default function AppShell({
               ) : selectedProject?.expertInstanceId && savedExpertPages.has(selectedProject.id) ? (
                 <ExpertReviewCard label="From BrainDrive" tone="plain">
                   <h2 className="font-heading text-base text-bd-text-heading">Your Expert is saved.</h2>
-                  <p>Its instructions are in Settings, where you can read and change them. Give it a real task to try it out.</p>
+                  <p>Its instructions are in this page’s Settings, where you can read and change them. Give it a real task to try it out.</p>
                   <button type="button" onClick={() => navigateExpertView("settings", true)}
                     className="min-h-11 rounded-md border border-bd-border px-3 py-2 text-sm text-bd-text-primary">
                     Open instructions
@@ -625,7 +625,7 @@ export default function AppShell({
                   <p>Coming later: looking things up on the web, connecting to your other apps, and working on its own.</p>
                   {modelSetupNeeded ? (
                     <>
-                      <p>Set up a model to continue the interview.</p>
+                      <p>Set up a model in BrainDrive settings to continue the interview.</p>
                       <button type="button" onClick={() => setIsSettingsOpen(true)}
                         className="min-h-11 rounded-md border border-bd-border px-3 py-2 text-sm text-bd-text-primary">
                         Open Settings
@@ -654,6 +654,7 @@ export default function AppShell({
           installMode={installMode}
           installLocation={installLocation}
           appVersion={appVersion}
+          modelSetupNeeded={modelSetupNeeded}
           onClose={() => {
             setIsSettingsOpen(false);
             refreshModelSetupStatus();

@@ -1,8 +1,7 @@
 export type Message = {
   id: string;
-  role: "user" | "assistant" | "notice";
   content: string;
-};
+} & ({ role: "user" | "assistant" } | { role: "notice"; label?: string });
 
 export interface Project {
   id: string;

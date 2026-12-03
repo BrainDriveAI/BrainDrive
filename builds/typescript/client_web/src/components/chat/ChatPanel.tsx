@@ -236,7 +236,7 @@ export default function ChatPanel({
   ) && !isContextOverflowError;
   const lastUserMessage = [...messages].reverse().find((message) => message.role === "user") ?? null;
   const visibleRecoveryMessage = isProviderError
-    ? "The model connection was interrupted. Try again, or open settings if this keeps happening."
+    ? "The model connection was interrupted. Try again, or open BrainDrive settings if this keeps happening."
     : visibleChatError;
   const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading && !hostContent;
   const shouldShowConversation = contentOverride === undefined;
@@ -342,7 +342,7 @@ export default function ChatPanel({
               <h2 className="font-heading text-base text-bd-text-heading">Your Expert is installed.</h2>
               <p>You’re working with AI. Its answers can be wrong. It uses your own model setup and costs.</p>
               {expertInstallIntro.needsModelSetup ? <>
-                <p>Set up a model in Settings to start chatting with this Expert. Your Expert and page files are ready.</p>
+                <p>Set up a model in BrainDrive settings to start chatting with this Expert. Your Expert and page files are ready.</p>
                 <button type="button" className="min-h-11 rounded-md border border-bd-border px-3 py-2" onClick={onOpenSettings}>
                   Open model settings
                 </button>
