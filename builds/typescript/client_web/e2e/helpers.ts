@@ -14,7 +14,12 @@ export async function loginAsLocalUser(page: Page) {
   await page.locator("#password").fill(
     process.env.BRAINDRIVE_E2E_PASSWORD ?? "synthetic-e2e-password-26!"
   );
+  const login = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/auth/login" && response.request().method() === "POST",
+  );
   await page.getByRole("button", { name: "Sign in" }).click();
+  const status = (await login).status();
+  if (status !== 200) throw new Error(`Synthetic owner sign-in returned HTTP ${status}.`);
 
   // Wait for the main app shell to appear.
   // Use a visible textarea selector because the app renders both a desktop and

@@ -27,7 +27,7 @@ test("opens all five included Experts on first sign-in", async ({ page, isMobile
   }
 });
 
-test("creates, exports, and installs an Expert without an external model", async ({ page, isMobile }, testInfo) => {
+test("round-trips an Expert and approves a restore using a local model fixture", async ({ page, isMobile }, testInfo) => {
   const browser = testInfo.project.name.split("-").map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");
   const expertName = `Planning Fixture ${browser} Run ${testInfo.retry + 1}`;
   const installedName = `${expertName} 2`;
@@ -111,7 +111,10 @@ test("creates, exports, and installs an Expert without an external model", async
     .getByText("Installed from a plugin file", { exact: true })).toBeVisible();
 
   await visit("Your Files");
-  await page.getByRole("button", { name: /Your Plan/ }).click();
+  const planFile = page.getByRole("button", { name: "Your Plan", exact: true });
+  const planPath = await planFile.getAttribute("title");
+  expect(planPath).toMatch(/^documents\/[0-9a-f-]+\/plan\.md$/u);
+  await planFile.click();
   await expect(page.getByRole("article", { name: "Document content" })).toHaveText("Your Plan");
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   const editor = page.getByRole("textbox", { name: "Document content" });
@@ -138,8 +141,11 @@ test("creates, exports, and installs an Expert without an external model", async
   await expect(page.getByRole("region", { name: "Goals, Plan and Journal" })).toBeVisible();
   await page.getByRole("button", { name: "Back to Your Expert" }).click();
   const composer = visibleComposer(page);
-  await composer.pressSequentially("Restore the previous version of Your Plan");
+  await composer.fill(`Restore the previous saved version of ${planPath}.`);
   await composer.press("Enter");
+  const review = page.getByRole("region", { name: "Review tool action" });
+  await expect(review).toContainText(`Restore ${planPath} to saved version`);
+  await review.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(page.getByText("Restored the previous saved version of plan.md.")).toBeVisible();
   await visit("Your Files");
   await page.getByRole("button", { name: /Your Plan/ }).click();

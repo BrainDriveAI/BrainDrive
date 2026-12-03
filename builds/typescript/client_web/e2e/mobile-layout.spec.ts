@@ -37,6 +37,7 @@ test.describe("Mobile layout regression", () => {
     await expect(menuButton).toBeVisible();
     await expect(composer).toBeVisible();
     await expect(sendButton).toBeVisible();
+    await expect(page.getByText("AI can make mistakes. Check important info.", { exact: true }).filter({ visible: true })).toBeVisible();
     const dimensions = await page.evaluate(() => ({
       viewportWidth: document.documentElement.clientWidth,
       pageWidth: document.documentElement.scrollWidth,

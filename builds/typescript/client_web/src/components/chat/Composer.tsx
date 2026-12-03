@@ -173,7 +173,7 @@ export default function Composer({
         </div>
       </div>
       <p className="px-2 pt-1.5 text-center text-[11px] text-bd-text-muted/60">
-        BrainDrive can make mistakes. Verify important information.
+        AI can make mistakes. Check important info.
       </p>
     </div>
   );

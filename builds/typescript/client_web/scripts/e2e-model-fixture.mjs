@@ -1,0 +1,68 @@
+import { createServer } from "node:http";
+import { buffer } from "node:stream/consumers";
+
+const model = "braindrive-e2e";
+const restorePrompt = /^Restore the previous saved version of (documents\/[0-9a-f-]+\/plan\.md)\.$/u;
+
+function toolCall(id, name, input) {
+  return { role: "assistant", content: null, tool_calls: [
+    { id, type: "function", function: { name, arguments: JSON.stringify(input) } },
+  ] };
+}
+
+function replyTo(messages) {
+  const lastUser = messages.findLastIndex((message) => message.role === "user");
+  const file = restorePrompt.exec(messages[lastUser]?.content ?? "")?.[1];
+  if (!file) {
+    return { role: "assistant", content: "This is a local test reply. The browser can keep this conversation visible while the owner reads previous messages, opens an Expert page, or writes a note in Your Files." };
+  }
+
+  const results = new Map(messages.slice(lastUser + 1)
+    .filter((message) => message.role === "tool")
+    .map((message) => [message.tool_call_id, JSON.parse(message.content)]));
+  const restored = results.get("fixture-restore");
+  if (restored) {
+    return { role: "assistant", content: restored.status === "ok" && restored.output?.restored === true
+      ? "Restored the previous saved version of plan.md."
+      : "The plan was not restored." };
+  }
+
+  const history = results.get("fixture-history");
+  if (!history) return toolCall("fixture-history", "memory_history", { path: file });
+  const versions = history.status === "ok" && Array.isArray(history.output) ? history.output : [];
+  const earlier = versions.slice(1).find((version) => typeof version.previous_state === "string" &&
+    version.previous_state !== versions[0]?.previous_state);
+  if (earlier) return toolCall("fixture-restore", "memory_restore", { path: file, version: earlier.commit });
+  return { role: "assistant", content: "The plan has no different saved version to restore." };
+}
+
+export async function startModelFixture() {
+  const server = createServer(async (request, response) => {
+    try {
+      if (request.method === "GET" && request.url === "/v1/models") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ data: [{ id: model }] }));
+        return;
+      }
+      if (request.method !== "POST" || request.url !== "/v1/chat/completions") {
+        response.writeHead(404).end();
+        return;
+      }
+      const { messages } = JSON.parse((await buffer(request)).toString("utf8"));
+      const message = replyTo(messages);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({
+        id: "braindrive-e2e-completion",
+        model,
+        choices: [{ message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }],
+      }));
+    } catch {
+      response.writeHead(400).end();
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return { server, model, baseUrl: `http://127.0.0.1:${server.address().port}/v1` };
+}
