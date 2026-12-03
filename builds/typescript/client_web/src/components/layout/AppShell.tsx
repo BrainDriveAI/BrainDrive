@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { openBlankExpertPage, reviewExpertExport, type ExpertExportReview } from "@/api/expert-adapter";
 import { getOnboardingStatus } from "@/api/gateway-adapter";
 import { buildInterfaceContext, type InterfaceDocumentState } from "@/api/interface-context";
+import type { GatewayOnboardingStatus } from "@/api/types";
 import ChatPanel from "@/components/chat/ChatPanel";
 import DocumentView from "@/components/document/DocumentView";
 import { ExpertPage, ExpertReviewCard, isExpertShareCommand, ShareExpertCard, type ExpertPageView } from "@/components/experts/ExpertPage";
@@ -32,6 +33,23 @@ type PendingDocumentNavigation =
   | { kind: "select-page"; pageId: string }
   | null;
 
+const installedExpertIntroKey = "braindrive.pendingExpertIntroductions";
+
+function readPendingExpertIntroductions(): ReadonlySet<string> {
+  try {
+    const stored: unknown = JSON.parse(sessionStorage.getItem(installedExpertIntroKey) ?? "[]");
+    return new Set(Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function needsModelSetup(status: GatewayOnboardingStatus): boolean {
+  const activeId = status.active_provider_profile ?? status.default_provider_profile;
+  const provider = status.providers.find((entry) => entry.profile_id === activeId);
+  return status.onboarding_required || Boolean(provider && provider.provider_id.toLowerCase() !== "ollama" && provider.credential_mode === "unset");
+}
+
 export default function AppShell({
   children,
   deploymentMode = "local",
@@ -43,9 +61,11 @@ export default function AppShell({
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [modelSetupNeeded, setModelSetupNeeded] = useState(false);
   const [expertView, setExpertView] = useState<ExpertPageView>("chat");
   const [openExpertInstructions, setOpenExpertInstructions] = useState(false);
   const [savedExpertPages, setSavedExpertPages] = useState<ReadonlySet<string>>(() => new Set());
+  const [pendingExpertIntroductions, setPendingExpertIntroductions] = useState(readPendingExpertIntroductions);
   const [updatedExpertInstructions, setUpdatedExpertInstructions] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [showExpertInterview, setShowExpertInterview] = useState(false);
   const [startExpertInstall, setStartExpertInstall] = useState(false);
@@ -95,6 +115,14 @@ export default function AppShell({
   const isExpertPage = selectedProject?.expertInstanceId !== undefined;
   const updatedInstructions = selectedProject ? updatedExpertInstructions.get(selectedProject.id) : undefined;
 
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(installedExpertIntroKey, JSON.stringify([...pendingExpertIntroductions]));
+    } catch {
+      // The current page can still show its introduction when browser storage is unavailable.
+    }
+  }, [pendingExpertIntroductions]);
+
   // Send heartbeat to gateway every 5 minutes in managed mode so the idle
   // monitor knows the user is still active and won't stop the container.
   useEffect(() => {
@@ -118,15 +146,9 @@ export default function AppShell({
     let cancelled = false;
     void getOnboardingStatus().then((status) => {
       if (cancelled) return;
-      const activeId = status.active_provider_profile ?? status.default_provider_profile;
-      const activeProvider = status.providers.find((p) => p.profile_id === activeId);
-      const needsSetup = Boolean(
-        status.onboarding_required ||
-        (activeProvider &&
-          activeProvider.provider_id.toLowerCase() !== "ollama" &&
-          activeProvider.credential_mode === "unset")
-      );
-      if (needsSetup) {
+      const required = needsModelSetup(status);
+      setModelSetupNeeded(required);
+      if (required) {
         setIsSettingsOpen(true);
       }
     }).catch(() => {});
@@ -319,9 +341,17 @@ export default function AppShell({
     } else {
       refreshProjects();
     }
+    if (action === "installed" && selectedProjectId) {
+      setPendingExpertIntroductions((pages) => new Set([...pages, selectedProjectId]));
+      refreshModelSetupStatus();
+    }
     void refreshSelectedProjectFiles().catch(() => {});
     setStartExpertInstall(false);
     setExpertView("chat");
+  }
+
+  function refreshModelSetupStatus() {
+    void getOnboardingStatus().then((status) => setModelSetupNeeded(needsModelSetup(status))).catch(() => {});
   }
 
   function handleComposerCommand(message: string, includesTransferredText: boolean): boolean {
@@ -352,6 +382,12 @@ export default function AppShell({
     if (!selectedProjectId || isRootAgentProjectId(selectedProjectId)) {
       return;
     }
+    setPendingExpertIntroductions((pages) => {
+      if (!pages.has(selectedProjectId)) return pages;
+      const next = new Set(pages);
+      next.delete(selectedProjectId);
+      return next;
+    });
 
     void (async () => {
       try {
@@ -560,6 +596,8 @@ export default function AppShell({
               contentOverride={documentContent ?? expertContent}
               showCurrentPlace={!isExpertPage}
               showComposer={!isExpertPage || !hasUnsavedDocumentChanges}
+              expertInstallIntro={selectedProject?.expertInstanceId && pendingExpertIntroductions.has(selectedProject.id)
+                ? { needsModelSetup: modelSetupNeeded } : undefined}
               hostContent={shareReview && shareReview.pageId === selectedProject?.id ? (
                 <ShareExpertCard page={selectedProject} review={shareReview.review} onCancel={() => setShareReview(null)} />
               ) : updatedInstructions ? (
@@ -609,7 +647,10 @@ export default function AppShell({
           installMode={installMode}
           installLocation={installLocation}
           appVersion={appVersion}
-          onClose={() => setIsSettingsOpen(false)}
+          onClose={() => {
+            setIsSettingsOpen(false);
+            refreshModelSetupStatus();
+          }}
         />
       )}
       {pendingDocumentNavigation ? (

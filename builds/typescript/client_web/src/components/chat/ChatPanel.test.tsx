@@ -48,6 +48,27 @@ describe("ChatPanel typing indicator behavior", () => {
     useGatewayChatMock.mockReset();
   });
 
+  it("shows an installed Expert's first step without posting until the owner chooses it", async () => {
+    const user = userEvent.setup();
+    const chat = makeHookState();
+    const openSettings = vi.fn();
+    const metadata = { project: "installed-page" };
+    useGatewayChatMock.mockReturnValue(chat);
+    const { rerender } = render(<ChatPanel activeConversationId={null} messageMetadata={metadata}
+      expertInstallIntro={{ needsModelSetup: true }} onOpenSettings={openSettings} />);
+    const card = screen.getByRole("region", { name: "From BrainDrive: Expert installed" });
+    expect(card).toHaveTextContent("Its answers can be wrong");
+    await user.click(screen.getByRole("button", { name: "Open model settings" }));
+    expect(openSettings).toHaveBeenCalledOnce();
+    expect(chat.append).not.toHaveBeenCalled();
+
+    rerender(<ChatPanel activeConversationId={null} messageMetadata={metadata}
+      expertInstallIntro={{ needsModelSetup: false }} />);
+    expect(chat.append).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Show me the first step." }));
+    expect(chat.append).toHaveBeenCalledExactlyOnceWith("Show me the first step.", { metadata });
+  });
+
   it("shows typing indicator before first assistant delta", () => {
     useGatewayChatMock.mockReturnValue(
       makeHookState({

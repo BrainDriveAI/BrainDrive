@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 
 import { getConversation, type ConversationDetail } from "@/api/gateway-adapter";
 import { useGatewayChat } from "@/api/useGatewayChat";
+import { ExpertReviewCard } from "@/components/experts/ExpertPage";
 import { isRootAgentProjectId } from "@/lib/rootAgent";
 import { projectDisplayLabel } from "@/components/layout/sidebar-labels";
 import type { Message } from "@/types/ui";
@@ -26,6 +27,8 @@ const TOOL_STATUS_LABELS: Record<string, string> = {
   auth_check: "Checking permissions...",
 };
 
+const expertFirstStep = "Show me the first step.";
+
 function formatToolStatus(toolName: string): string {
   if (toolName.startsWith("Approval")) {
     return toolName;
@@ -48,6 +51,7 @@ type ChatPanelProps = {
   showComposer?: boolean;
   emptyContent?: ReactNode;
   hostContent?: ReactNode;
+  expertInstallIntro?: { needsModelSetup: boolean };
   onComposerCommand?: (message: string, includesTransferredText: boolean) => boolean;
   onSendMessage?: () => void;
   onOpenSettings?: () => void;
@@ -96,6 +100,7 @@ export default function ChatPanel({
   showComposer = true,
   emptyContent,
   hostContent,
+  expertInstallIntro,
   onComposerCommand,
   onSendMessage,
   onOpenSettings
@@ -324,6 +329,28 @@ export default function ChatPanel({
           {isYourAgent ? (
             <span className="text-xs text-bd-text-muted">Your general conversation with BrainDrive</span>
           ) : null}
+        </div>
+      ) : null}
+
+      {expertInstallIntro && shouldShowConversation ? (
+        <div className="shrink-0 px-4 pt-3 sm:px-6">
+          <div className="mx-auto max-w-[780px]">
+            <ExpertReviewCard label="From BrainDrive: Expert installed" tone="plain">
+              <h2 className="font-heading text-base text-bd-text-heading">Your Expert is installed.</h2>
+              <p>You’re working with AI. Its answers can be wrong. It uses your own model setup and costs.</p>
+              {expertInstallIntro.needsModelSetup ? <>
+                <p>Set up a model in Settings to start chatting with this Expert. Your Expert and page files are ready.</p>
+                <button type="button" className="min-h-11 rounded-md border border-bd-border px-3 py-2" onClick={onOpenSettings}>
+                  Open model settings
+                </button>
+              </> : !isLoading && lastUserMessage?.content !== expertFirstStep ? (
+                <button type="button" className="min-h-11 rounded-md border border-bd-border px-3 py-2" onClick={() => {
+                  onSendMessage?.();
+                  append(expertFirstStep, { metadata: messageMetadata });
+                }}>{expertFirstStep}</button>
+              ) : null}
+            </ExpertReviewCard>
+          </div>
         </div>
       ) : null}
 
