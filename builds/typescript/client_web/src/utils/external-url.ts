@@ -12,7 +12,7 @@ export function isHttpUrl(url: string): boolean {
 }
 
 export async function openExternalUrl(url: string): Promise<boolean> {
-  if (!isHttpUrl(url)) {
+  if (!parseExternalLink(url)) {
     return false;
   }
 
@@ -29,4 +29,13 @@ export async function openExternalUrl(url: string): Promise<boolean> {
 
   window.open(url, "_blank", "noopener,noreferrer");
   return true;
+}
+
+export function parseExternalLink(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return ["http:", "https:", "mailto:"].includes(parsed.protocol) ? parsed.href : null;
+  } catch {
+    return null;
+  }
 }

@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
-import ReactMarkdown from "react-markdown";
+import { Dialog } from "radix-ui";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
+import { Button } from "@/components/ui/button";
+import { openExternalUrl, parseExternalLink } from "@/utils/external-url";
 
 function CopyButton({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
@@ -25,6 +28,55 @@ function CopyButton({ code }: { code: string }) {
   );
 }
 
+function ReviewedLink({ address, children }: { address: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function continueToAddress() {
+    setOpening(true);
+    const opened = await openExternalUrl(address);
+    setOpening(false);
+    if (opened) setOpen(false);
+    else setFailed(true);
+  }
+
+  return (
+    <Dialog.Root open={open} onOpenChange={(next) => {
+      setFailed(false);
+      setOpen(next);
+    }}>
+      <Dialog.Trigger asChild>
+        <button type="button" className="break-all text-left text-bd-amber underline underline-offset-2 hover:text-bd-amber/80">
+          {children}
+        </button>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/60" />
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-[101] flex max-h-[90vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded-lg border border-bd-border bg-bd-bg-primary p-5 text-bd-text-primary shadow-xl">
+          <Dialog.Title className="text-lg font-semibold text-bd-text-heading">Open external link</Dialog.Title>
+          <Dialog.Description className="text-sm text-bd-text-secondary">
+            Review the full address before continuing.
+          </Dialog.Description>
+          <p dir="ltr" className="select-text break-all rounded bg-bd-bg-secondary p-3 text-sm">{address}</p>
+          {failed ? <p role="alert" className="text-sm">BrainDrive couldn’t open this address.</p> : null}
+          <div className="flex flex-wrap justify-end gap-2">
+            <Dialog.Close asChild>
+              <Button type="button" variant="outline">Cancel</Button>
+            </Dialog.Close>
+            <Button type="button" disabled={opening} onClick={() => void continueToAddress()}>Continue</Button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
+  const address = href && parseExternalLink(href);
+  return address ? <ReviewedLink key={address} address={address}>{children}</ReviewedLink> : <span>{children}</span>;
+}
+
 export default function MarkdownContent({ content }: { content: string }) {
   // Strip XML blocks that some models/proxies emit as plain text
   const cleaned = content
@@ -40,6 +92,8 @@ export default function MarkdownContent({ content }: { content: string }) {
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
       rehypePlugins={[rehypeHighlight]}
+      urlTransform={(value, key, node) =>
+        node.tagName === "img" && key === "src" ? value : defaultUrlTransform(value)}
       components={{
         pre({ children }) {
           let codeText = "";
@@ -125,16 +179,13 @@ export default function MarkdownContent({ content }: { content: string }) {
         td({ children }) {
           return <td className="border-t border-bd-border px-3 py-2">{children}</td>;
         },
-        a({ href, children }) {
+        a: MarkdownLink,
+        img({ src, alt }) {
           return (
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-bd-amber underline underline-offset-2 hover:text-bd-amber/80"
-            >
-              {children}
-            </a>
+            <span className="text-bd-text-secondary">
+              {alt}{alt && src ? " — " : null}
+              {src ? <span className="break-all">{src}</span> : null}
+            </span>
           );
         },
         hr() {

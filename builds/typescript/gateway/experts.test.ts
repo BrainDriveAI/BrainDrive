@@ -450,7 +450,7 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await readFile(skillGuidance, "utf8")).toBe(bundled!.skillGuidance);
     const sourceGuidance = path.join(memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH);
     expect(await experts.sharedGuidance()).toBe([bundled!.sourceGuidance, bundled!.skillGuidance].join("\n\n"));
-    const previous = bundled!.skillGuidance.split("\n## If a skill needs an unavailable tool")[0]!;
+    const previous = bundled!.skillGuidance.split(/\r?\n## If a skill needs an unavailable tool/u)[0]!;
     await writeFile(skillGuidance, previous);
     await commitMemoryChange(memoryRoot, "Record previous Expert skill guidance");
     await experts.provisionBundled(bundled!, false);
