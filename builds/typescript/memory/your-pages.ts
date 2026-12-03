@@ -1,0 +1,104 @@
+import { lstat, readFile, realpath } from "node:fs/promises";
+import path from "node:path";
+import { z } from "zod";
+
+import { auditLog } from "../logger.js";
+import { writeMemoryFileAtomically } from "./expert-setup.js";
+import { readPageJournal, restoreJournalAnchor } from "./page-journal.js";
+
+export const PAGE_WORK_FILES = {
+  "spec.md": "Your Goals",
+  "plan.md": "Your Plan",
+  "journal.md": "Your Journal",
+};
+
+const indexPath = "me/pages.md";
+const uuid = z.uuid();
+const page = z.object({ id: uuid, name: z.string(), expert_instance_id: uuid.nullable() });
+const expertDetails = z.object({ name: z.string().regex(/^[a-z0-9-]+$/u), description: z.string() });
+const install = z.object({ acquisition_source: z.string() });
+const pending = new Map<string, Promise<void>>();
+
+async function readMemoryText(root: string, relative: string): Promise<string | null> {
+  const file = path.join(root, relative);
+  try {
+    const details = await lstat(file);
+    if (!details.isFile() || details.nlink !== 1 || await realpath(file) !== file) return null;
+    return await readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function livePages(root: string) {
+  const source = await readMemoryText(root, "documents/projects.json");
+  const records: unknown = source ? JSON.parse(source) : [];
+  if (!Array.isArray(records)) return [];
+  return records.flatMap((record) => {
+    const result = page.safeParse(record);
+    return result.success ? [result.data] : [];
+  });
+}
+
+export async function activePageFile(memoryRoot: string, file: string): Promise<boolean> {
+  const match = /^documents\/([^/]+)\/(?:spec|plan|journal)\.md$/u.exec(path.relative(memoryRoot, file).split(path.sep).join("/"));
+  if (!match || !uuid.safeParse(match[1]).success) return false;
+  return (await livePages(await realpath(memoryRoot))).some((entry) => entry.id === match[1] && entry.expert_instance_id);
+}
+
+function normalized(text: string): string {
+  return text.replace(/\r\n/gu, "\n").trim();
+}
+
+function oneLine(text: string): string {
+  return text.replace(/\s+/gu, " ").trim();
+}
+
+function parseJson(text: string | null): unknown {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function refreshYourPages(memoryRoot: string): Promise<void> {
+  const update = (pending.get(memoryRoot) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    const root = await realpath(memoryRoot);
+    const lines = await Promise.all((await livePages(root)).map(async (entry) => {
+      const name = oneLine(entry.name);
+      if (!entry.expert_instance_id) return `- ${name}: no Expert yet.`;
+      const instance = `plugins/${entry.expert_instance_id}`;
+      const raw = await readMemoryText(root, `${instance}/package/plugin.json`);
+      const expert = expertDetails.safeParse(parseJson(raw));
+      const record = await readMemoryText(root, `${instance}/install-record.json`);
+      const source = install.safeParse(parseJson(record));
+      const states = await Promise.all(Object.entries(PAGE_WORK_FILES).map(async ([file, title]) => {
+        let content: string | null;
+        if (file === "journal.md") {
+          const journal = await readPageJournal(path.join(root, "documents", entry.id, file));
+          content = "content" in journal ? journal.content : null;
+        } else {
+          content = await readMemoryText(root, `documents/${entry.id}/${file}`);
+        }
+        const template = source.data?.acquisition_source === "included" && expert.success
+          ? await readMemoryText(root, `${instance}/package/skills/${expert.data.name}/assets/${file}`)
+          : null;
+        const baseline = template ?? `# ${title}`;
+        const hasContent = !!content?.trim() && normalized(content) !== normalized(baseline)
+          && (file !== "journal.md" || normalized(content) !== normalized(restoreJournalAnchor(`${baseline}\n\n`)));
+        return `${title.slice(5)}: ${hasContent ? "filled" : "not yet"}.`;
+      }));
+      const purpose = oneLine(expert.data?.description ?? "Expert details unavailable").replace(/\.+$/u, "");
+      return `- ${name}: ${purpose}. ${states.join(" ")}`;
+    }));
+    const content = ["# Your pages", "", ...lines, ""].join("\n");
+    if (content !== await readMemoryText(root, indexPath)) await writeMemoryFileAtomically(path.join(root, indexPath), content);
+  }).catch((error: unknown) => {
+    auditLog("memory.pages_index_update_failed", { error_code: (error as NodeJS.ErrnoException).code ?? "unknown" });
+  });
+  pending.set(memoryRoot, update);
+  void update.finally(() => { if (pending.get(memoryRoot) === update) pending.delete(memoryRoot); }).catch(() => {});
+  return update;
+}

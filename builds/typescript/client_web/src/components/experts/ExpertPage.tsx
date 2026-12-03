@@ -701,6 +701,12 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
   return (
     <div className="space-y-7">
       <p className="text-sm text-bd-text-secondary">What shapes this page.</p>
+      {expert.journal_status && expert.journal_status !== "ok" && (
+        <div role="status" className="rounded-lg border border-bd-amber/40 p-4 text-sm">
+          <p className="font-heading">Your Journal needs attention</p>
+          <p>Your Agent skips this page when summarizing until the journal is repaired. Ask Your Expert to check the journal.</p>
+        </div>
+      )}
       <section aria-label="About this Expert" className="rounded-lg border border-bd-border p-4">
         <FactList rows={about} />
       </section>
@@ -750,7 +756,7 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
           {deleteConfirm ? (
             <div role="alertdialog" aria-label={`Delete ${page.name}?`} className="space-y-3">
               <p className="font-medium">Delete {page.name}?</p>
-              <p className="text-sm text-bd-text-secondary">You’ll return Home. The page stops running its Expert and disappears from the sidebar. Your files and conversation stay in Your Memory.</p>
+              <p className="text-sm text-bd-text-secondary">You’ll return Home. The page stops running its Expert and disappears from the sidebar. Your files, including the Expert’s work, and your conversation stay readable in Your Memory. You can’t restore the page in this version.</p>
               <div className="flex flex-wrap gap-2">
               <button className={button} disabled={busy} onClick={() => void perform(async () => {
                 await deleteProject(page.id);

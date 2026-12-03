@@ -9,6 +9,7 @@ import { scaffoldProjectFiles } from "../memory/init.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../memory/paths.js";
 import { applyFileRestore, prepareFileRestore, type FileRestore } from "../memory/history.js";
 import { deleteWorkPath, readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
+import { PAGE_WORK_FILES, refreshYourPages } from "../memory/your-pages.js";
 import {
   ROOT_AGENT_CANONICAL_ID,
   ROOT_AGENT_DISPLAY_NAME,
@@ -119,6 +120,7 @@ export class GatewayProjectService {
         expert_instance_id: null,
       };
       await this.writeProjects([...projects, page]);
+      await refreshYourPages(this.memoryRoot);
       return page;
     });
   }
@@ -137,6 +139,7 @@ export class GatewayProjectService {
       const completed = { ...page, name: reviewedName, expert_instance_id: instanceId };
       projects[index] = completed;
       await this.writeProjects(projects);
+      await refreshYourPages(this.memoryRoot);
       return completed;
     });
   }
@@ -163,6 +166,7 @@ export class GatewayProjectService {
         name: projectName,
       };
       await this.writeProjects(projects);
+      await refreshYourPages(this.memoryRoot);
     });
   }
 
@@ -181,6 +185,7 @@ export class GatewayProjectService {
       this.rememberCurrentConversation(projects, projects[index]!);
       const nextProjects = projects.filter((project) => project.id !== projectId);
       await this.writeProjects(nextProjects);
+      await refreshYourPages(this.memoryRoot);
       return true;
     });
   }
@@ -244,8 +249,11 @@ export class GatewayProjectService {
         });
         const relativePath = toMemoryRelativePath(this.memoryRoot, resolvedPath);
         await recordWorkFileChange(this.memoryRoot, resolvedPath, current, next, `Update ${relativePath} via UI`, previousStat);
+        if (project.expert_instance_id && Object.hasOwn(PAGE_WORK_FILES, path.basename(resolvedPath))) {
+          await refreshYourPages(this.memoryRoot);
+        }
         return true;
-      });
+      }, Boolean(project.expert_instance_id));
     });
   }
 
@@ -290,9 +298,9 @@ export class GatewayProjectService {
     });
   }
 
-  private async changeWorkFile<T>(file: string, action: () => Promise<T>): Promise<T> {
+  private async changeWorkFile<T>(file: string, action: () => Promise<T>, includeCore = false): Promise<T> {
     try {
-      return await withWorkFileLock(this.memoryRoot, file, action);
+      return await withWorkFileLock(this.memoryRoot, file, action, includeCore);
     } catch (error) {
       if (error instanceof WorkFileConflictError) throw new ExpertPageFileError(409, error.message);
       if (error instanceof WorkFileHistoryError) throw new ExpertPageFileError(503, error.message);
@@ -335,7 +343,8 @@ export class GatewayProjectService {
       const file = await this.expertRestoreFile(projectId, restore.path);
       const physicalRoot = await realpath(this.memoryRoot);
       const logicalFile = path.join(this.memoryRoot, path.relative(physicalRoot, file));
-      await this.changeWorkFile(logicalFile, () => applyFileRestore(physicalRoot, file, restore));
+      await this.changeWorkFile(logicalFile, () => applyFileRestore(physicalRoot, file, restore), true);
+      if (Object.hasOwn(PAGE_WORK_FILES, path.basename(file))) await refreshYourPages(this.memoryRoot);
     });
   }
 

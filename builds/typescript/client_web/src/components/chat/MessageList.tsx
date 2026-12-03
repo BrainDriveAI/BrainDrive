@@ -80,6 +80,12 @@ export default function MessageList({
     >
       <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
         {messages.map((message) => {
+          if (message.role === "notice") {
+            return <section key={message.id} aria-label="Saved page change" className="rounded-lg border border-bd-border p-4 text-sm">
+              <p className="font-heading text-bd-text-heading">From BrainDrive</p>
+              <p className="break-words">{message.content}</p>
+            </section>;
+          }
           if (message.role === "assistant") {
             return (
               <article key={message.id} className="py-4">

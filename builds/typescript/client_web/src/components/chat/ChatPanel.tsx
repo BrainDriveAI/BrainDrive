@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type R
 import { createPortal } from "react-dom";
 
 import { getConversation, type ConversationDetail } from "@/api/gateway-adapter";
+import { storedPageWorkNotice } from "@/api/page-work-notice";
 import { useGatewayChat } from "@/api/useGatewayChat";
 import { ExpertReviewCard } from "@/components/experts/ExpertPage";
 import { isRootAgentProjectId } from "@/lib/rootAgent";
@@ -58,15 +59,17 @@ type ChatPanelProps = {
 };
 
 function mapConversationMessages(conversation: ConversationDetail): Message[] {
-  return conversation.messages
-    .filter((message): message is { role: "user" | "assistant"; content: string } =>
-      message.role === "user" || message.role === "assistant"
-    )
-    .map((message, index) => ({
-      id: `${conversation.id}-${index + 1}`,
-      role: message.role,
-      content: message.content
-    }));
+  return conversation.messages.flatMap<Message>((message, index) => {
+    const id = `${conversation.id}-${index + 1}`;
+    if (message.role === "tool") {
+      const content = storedPageWorkNotice(message.content);
+      return content ? [{ id, role: "notice", content }] : [];
+    }
+    if (message.role === "user" || message.role === "assistant") {
+      return [{ id, role: message.role, content: message.content }];
+    }
+    return [];
+  });
 }
 
 function readInstructionProposal(summary: string) {

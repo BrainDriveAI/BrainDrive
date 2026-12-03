@@ -505,6 +505,7 @@
     { "path": "builds/typescript/memory/starter-pack/base/AGENT.md", "classification": "product-agent-artifact", "status": "current", "ownerRole": "product-memory-maintainers" },
     { "path": "builds/typescript/memory/starter-pack/base/me/profile.md", "classification": "product-memory-artifact", "status": "current", "ownerRole": "product-memory-maintainers" },
     { "path": "builds/typescript/memory/starter-pack/base/me/todo.md", "classification": "product-memory-artifact", "status": "current", "ownerRole": "product-memory-maintainers" },
+    { "path": "builds/typescript/memory/starter-pack/experts/expert-page-work.md", "classification": "product-memory-artifact", "status": "current", "ownerRole": "product-memory-maintainers" },
     { "path": "builds/typescript/memory/starter-pack/experts/expert-skills.md", "classification": "product-memory-artifact", "status": "current", "ownerRole": "product-memory-maintainers" },
     { "path": "builds/typescript/memory/starter-pack/experts/expert-source-trust.md", "classification": "product-memory-artifact", "status": "current", "ownerRole": "product-memory-maintainers" },
     { "path": "builds/typescript/memory/starter-pack/experts/starter.md", "classification": "product-memory-artifact", "status": "current", "ownerRole": "product-memory-maintainers" },

@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 
 import type { ToolContext } from "../../contracts.js";
-import { ensureGitReady } from "../../git.js";
+import { commitMemoryChange, ensureGitReady, historyForPath } from "../../git.js";
 import { defaultFolderIndexContent, upsertProjectIndexEntryContent } from "../../memory/folder-index.js";
+import { PAGE_JOURNAL_ANCHOR } from "../../memory/page-journal.js";
 import { ToolExecutionFailure } from "../../tool-error.js";
 import { fileOpsTools } from "./server.js";
 
@@ -29,6 +30,75 @@ function toolContext(memoryRoot: string): ToolContext {
     },
   };
 }
+
+describe("Expert page work", () => {
+  it("commits an exact Plan edit and journal entry together, and restores both on a Git failure", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-page-work-"));
+    const pageId = "10000000-0000-4000-8000-000000000001";
+    const instanceId = "20000000-0000-4000-8000-000000000001";
+    const page = `documents/${pageId}`;
+    const plan = `${page}/plan.md`;
+    const journal = `${page}/journal.md`;
+    const original = "# Your Plan\n\nOwner note: keep a free evening.\n\nTarget: four walks.\n";
+    const history = `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n\n## 2025-03-01 - Baseline\n\n- Entry: Used the walking route.\n`;
+    const edit = fileOpsTools().find(({ name }) => name === "memory_update_page_work")!;
+    const args = { path: plan, find: "four walks", replace: "three walks", change: "Four walks → three walks", reason: "The owner has three free days" };
+    try {
+      await mkdir(path.join(root, page), { recursive: true });
+      await writeFile(path.join(root, "documents/projects.json"), JSON.stringify([{ id: pageId, name: "Walking", expert_instance_id: instanceId }]));
+      await writeFile(path.join(root, plan), original);
+      await writeFile(path.join(root, journal), history);
+      await ensureGitReady(root);
+      await commitMemoryChange(root, "Seed Expert page work");
+      await writeFile(path.join(root, ".git/index.lock"), "held");
+      await expect(edit.execute(toolContext(root), args)).rejects.toThrow(/could not be saved/u);
+      expect(await readFile(path.join(root, plan), "utf8")).toBe(original);
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(history);
+      await rm(path.join(root, ".git/index.lock"));
+      await expect(edit.execute(toolContext(root), args)).resolves.toMatchObject({
+        page_change: { document: "Your Plan", change: args.change }, journal_path: journal,
+      });
+      expect(await readFile(path.join(root, plan), "utf8")).toBe(original.replace(args.find, args.replace));
+      const newJournal = await readFile(path.join(root, journal), "utf8");
+      expect(newJournal).toContain(`- Change: ${args.change}. Reason: ${args.reason}`);
+      expect(newJournal).toContain(history.slice(history.indexOf("## 2025")));
+      const [planVersion] = await historyForPath(root, path.join(root, plan));
+      const [journalVersion] = await historyForPath(root, path.join(root, journal));
+      expect(planVersion.commit).toBe(journalVersion.commit);
+      expect(await readFile(path.join(root, "me/pages.md"), "utf8")).toContain("Plan: filled. Journal: filled.");
+      await expect(edit.execute(toolContext(root), args)).rejects.toThrow(/exactly one passage/u);
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(newJournal);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("withholds an invalid journal from the model until an authorized repair preserves the original wording", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-page-journal-"));
+    const pageId = "10000000-0000-4000-8000-000000000002";
+    const page = `documents/${pageId}`;
+    const journal = `${page}/journal.md`;
+    const original = "# Your Journal\n\n## 2025-03-01 - Baseline\n\nThe owner's original walking note.\n";
+    const tools = fileOpsTools();
+    const read = tools.find(({ name }) => name === "memory_read")!;
+    const repair = tools.find(({ name }) => name === "memory_repair_page_journal")!;
+    try {
+      await mkdir(path.join(root, page), { recursive: true });
+      await writeFile(path.join(root, "documents/projects.json"), JSON.stringify([{ id: pageId, name: "Walking", expert_instance_id: pageId }]));
+      await writeFile(path.join(root, journal), original);
+      await ensureGitReady(root);
+      await expect(read.execute(toolContext(root), { path: journal })).resolves.toMatchObject({ journal_status: "needs_repair" });
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(original);
+      await expect(repair.execute(toolContext(root), { path: journal })).resolves.toMatchObject({ status: "repaired" });
+      expect(await read.execute(toolContext(root), { path: journal })).toMatchObject({ content: expect.stringContaining("The owner's original walking note.") });
+      const repaired = await readFile(path.join(root, journal), "utf8");
+      expect(repaired.indexOf(PAGE_JOURNAL_ANCHOR)).toBeLessThan(repaired.indexOf("## 2025"));
+      expect(repaired).toContain("- Entry:");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("file ops memory_delete", () => {
   it("does not report success for a missing path", async () => {

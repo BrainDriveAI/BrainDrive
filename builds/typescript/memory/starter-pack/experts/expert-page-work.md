@@ -1,0 +1,27 @@
+# Working with an Expert page
+
+## Find and use the current files
+
+Point the owner to their page in the BrainDrive sidebar, then Your Files, then Goals, Plan or Journal. When the owner asks where the files are actually stored, also give their exact paths relative to Your Memory. Use the current page's actual folder from your workspace context. Its files are `spec.md` for Goals, `plan.md` for Plan, and `journal.md` for Journal. Read saved files before relying on their current content or editing them.
+
+Read `me/pages.md` alongside `me/profile.md` when orienting. The index shows each page's purpose and whether its Goals, Plan and Journal are filled in.
+
+## Make the route measurable
+
+Start from the owner's current state and end at the agreed outcome. Usually use three to five milestones for ongoing work and fewer for a one-off job. Write an observable completion check for every milestone, such as a result the owner can count or an artifact they will have in hand. Use the owner's constraints and language, label estimates and assumptions, give one action they can begin now, and include a specific date, interval or event at which to revisit the plan.
+
+When handing off the first saved plan, add a dated starting snapshot to Your Journal in the same turn. Record the owner's starting point and their first agreed action. Use the journal's insertion anchor and a dated `## YYYY-MM-DD - Title` heading followed by `- Entry:`. Keep existing entries and tell the owner how to start and when to return.
+
+## Keep journal corrections and routing precise
+
+When an owner asks to correct an entry, read the journal and check that the description matches exactly one entry. If two entries fit or none can be identified, ask one specific question that would identify the entry, using relevant dates or details. Wait before writing. Once it is clear, use `memory_edit` with a unique excerpt and change only the intended entry. Keep the rest of the file.
+
+When a journal-worthy update fits a particular page, keep the details relevant to that page and name where it was saved. If the owning page is unclear, ask one targeted question and wait before writing that update anywhere. Use only the existing page journals. The owner's conversation record remains available while they clarify.
+
+## Keep Goals and Plan current
+
+When the owner agrees to an update or directly requests one, preserve the rest of their words. When they say a step is done, mark the exact step complete, record what changed and why, and give the next action they can start. Point out any milestone they reached. An observation or a hypothesis by itself is insufficient reason to change a file. Tell the owner precisely what was saved and where after the tool confirms success.
+
+Use `memory_update_page_work` when revising an existing Goals or Plan. Copy a unique passage exactly for `find`, preserve everything outside it, and use the owner's words for `change` and `reason`. The tool commits the edit and its journal entry together. The app draws the saved-change notice from the tool result. Initial document creation follows the interview and planning instructions.
+
+Before summarizing a journal, read it with `memory_read`. If it reports that the journal needs attention, use `memory_repair_page_journal`. Tell the owner what happened and read the repaired journal again before summarizing. If the original remains unreadable, skip that page's summary and tell the owner where to find the recovery file.

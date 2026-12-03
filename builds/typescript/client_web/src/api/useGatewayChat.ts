@@ -12,6 +12,7 @@ import {
   updateProjectSkills,
 } from "./gateway-adapter";
 import type { ActivityEvent, ApprovalDecision, ContextWindowWarning, PendingApproval } from "./types";
+import { pageWorkNotice } from "./page-work-notice";
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_ACTIVITY: ActivityEvent[] = [];
@@ -612,6 +613,12 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
             case "tool-result": {
               const toolName = pendingToolCalls.get(event.id);
               const { output } = event;
+              const note = pageWorkNotice(toolName, event.status, output);
+              if (note) {
+                const message: Message = { id: `saved-${event.id}`, role: "notice", content: note };
+                if (isActive()) setMessages((current) => [...current, message]);
+                else updateBackground((background) => ({ messages: [...background.messages, message] }));
+              }
               const confirmedPage = event.status === "ok" && requestProjectId !== null
                 && typeof output === "object" && output !== null
                 && "page_id" in output && output.page_id === requestProjectId;
@@ -622,7 +629,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                   && "updated" in output && typeof output.updated === "string") {
                 changedInstructions = output.updated;
               }
-              if (savedExpert || changedInstructions || (event.status === "ok" &&
+              if (savedExpert || changedInstructions || note || (event.status === "ok" &&
                   (toolName === "memory_write" || toolName === "memory_edit" || toolName === "memory_restore"))) {
                 confirmedSavedWork = true;
                 confirmedOwnerWorkRef.current = true;

@@ -20,6 +20,7 @@ const bundles = {
   starter: "# BrainDrive Starter\n",
   skillGuidance: "# Expert skills\n",
   sourceGuidance: "# Expert source trust\n",
+  pageGuidance: "# Expert page work\n",
   packages: new Map(DEFAULT_EXPERTS.map((name) => [name, {
     files: newExpertFiles(name, "Run a setup fixture", "Use fixture inputs."),
     pageFiles: [
@@ -516,7 +517,7 @@ describe("Phase 1 Expert package workflow", () => {
     const skillGuidance = path.join(memoryRoot, EXPERT_SKILL_GUIDANCE_PATH);
     expect(await readFile(skillGuidance, "utf8")).toBe(bundled!.skillGuidance);
     const sourceGuidance = path.join(memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH);
-    expect(await experts.sharedGuidance()).toBe([bundled!.sourceGuidance, bundled!.skillGuidance].join("\n\n"));
+    expect(await experts.sharedGuidance()).toBe([bundled!.sourceGuidance, bundled!.skillGuidance, bundled!.pageGuidance].join("\n\n"));
     const previous = bundled!.skillGuidance.split(/\r?\n## If a skill needs an unavailable tool/u)[0]!;
     await writeFile(skillGuidance, previous);
     await commitMemoryChange(memoryRoot, "Record previous Expert skill guidance");
@@ -526,7 +527,7 @@ describe("Phase 1 Expert package workflow", () => {
     await writeFile(sourceGuidance, "Owner-edited source guidance\n");
     await writeFile(skillGuidance, "Owner-edited skill guidance\n");
     await experts.provisionBundled(bundled!, false);
-    expect(await experts.sharedGuidance()).toBe("Owner-edited source guidance\n\n\nOwner-edited skill guidance\n");
+    expect(await experts.sharedGuidance()).toBe(["Owner-edited source guidance\n", "Owner-edited skill guidance\n", bundled!.pageGuidance].join("\n\n"));
     expect(await readFile(skillGuidance, "utf8")).toBe("Owner-edited skill guidance\n");
   });
 

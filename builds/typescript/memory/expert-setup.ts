@@ -10,6 +10,7 @@ export const EXPERT_SETUP_PATH = "preferences/experts-setup-v1.json";
 export const EXPERT_STARTER_PATH = "starter/starter.md";
 export const EXPERT_SKILL_GUIDANCE_PATH = "starter/expert-skills.md";
 export const EXPERT_SOURCE_GUIDANCE_PATH = "starter/expert-source-trust.md";
+export const EXPERT_PAGE_GUIDANCE_PATH = "starter/expert-page-work.md";
 
 const identitySchema = z.object({ page_id: z.uuid(), instance_id: z.uuid() }).strict();
 export const DEFAULT_EXPERTS = ["finance", "fitness", "career", "relationships", "start-a-business"] as const;

@@ -15,6 +15,7 @@ export type ExpertInstallReview = {
   source: InstallSource;
 } & ({ install_blocked: true; review_token: null } | { install_blocked: false; review_token: string });
 export type ExpertSettings = {
+  journal_status?: "ok" | "needs_repair" | "missing" | "unreadable";
   manifest: { name: string; description?: string; author?: { name?: string }; license?: string };
   instructions_path: string;
   instructions_revision: string;

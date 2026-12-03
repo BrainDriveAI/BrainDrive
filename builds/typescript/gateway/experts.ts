@@ -13,11 +13,13 @@ import {
   type ExpertFile,
 } from "../memory/expert-package.js";
 import {
-  bundledExpertsDirectory, DEFAULT_EXPERTS, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, EXPERT_STARTER_PATH,
+  bundledExpertsDirectory, DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, EXPERT_STARTER_PATH,
   provisionDefaultExperts, readExpertSetup, writeMemoryFileAtomically,
 } from "../memory/expert-setup.js";
 import { resolveStarterPackDir } from "../memory/init.js";
 import { resolveMemoryPath } from "../memory/paths.js";
+import { PAGE_JOURNAL_ANCHOR, readPageJournal } from "../memory/page-journal.js";
+import { refreshYourPages } from "../memory/your-pages.js";
 import { GatewayProjectService, type GatewayProject } from "./projects.js";
 
 const transactionFolder = "preferences/expert-transactions";
@@ -36,13 +38,14 @@ export type InstallSource = "forum" | "elsewhere";
 const blankPageFiles = [
   ["spec.md", "# Your Goals\n"],
   ["plan.md", "# Your Plan\n"],
-  ["journal.md", "# Your Journal\n"],
+  ["journal.md", `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n`],
 ] as const;
 type PageFiles = ReadonlyArray<readonly [typeof blankPageFiles[number][0], string]>;
 type BundledExperts = {
   starter: string;
   skillGuidance: string;
   sourceGuidance: string;
+  pageGuidance: string;
   packages: Map<string, { files: ExpertFile[]; pageFiles: PageFiles }>;
 };
 
@@ -72,7 +75,9 @@ export async function loadBundledExperts(rootDir: string): Promise<BundledExpert
   if (!skillGuidance.trim()) throw new Error("The bundled Expert skill guidance is empty.");
   const sourceGuidance = await readFile(path.join(directory, path.basename(EXPERT_SOURCE_GUIDANCE_PATH)), "utf8");
   if (!sourceGuidance.trim()) throw new Error("The bundled Expert source guidance is empty.");
-  return { starter, skillGuidance, sourceGuidance, packages };
+  const pageGuidance = await readFile(path.join(directory, path.basename(EXPERT_PAGE_GUIDANCE_PATH)), "utf8");
+  if (!pageGuidance.trim()) throw new Error("The bundled Expert page guidance is empty.");
+  return { starter, skillGuidance, sourceGuidance, pageGuidance, packages };
 }
 
 async function seedStarterFile(memoryRoot: string, relativePath: string, content: string, priorDigest?: string): Promise<void> {
@@ -161,6 +166,7 @@ export class GatewayExpertService {
     await this.change(async () => {
       await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance, previousSkillGuidanceDigest);
       await seedStarterFile(this.memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH, bundled.sourceGuidance);
+      await seedStarterFile(this.memoryRoot, EXPERT_PAGE_GUIDANCE_PATH, bundled.pageGuidance);
       await provisionDefaultExperts(this.memoryRoot, {
         fresh,
         prepare: () => seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter),
@@ -181,6 +187,7 @@ export class GatewayExpertService {
           await this.finish(page.id, label, expert.files, "included", identity.instance_id, expert.pageFiles);
         },
       });
+      await refreshYourPages(this.memoryRoot);
     });
   }
 
@@ -235,8 +242,10 @@ export class GatewayExpertService {
 
   async editorSettings(pageId: string) {
     const expert = await this.settings(pageId);
+    const journal = await readPageJournal(path.join(await realpath(this.memoryRoot), "documents", pageId, "journal.md"));
     return {
       ...expert,
+      journal_status: journal.status,
       instructions_revision: this.instructionsRevision(pageId, expert),
       package_revision: this.packageRevision(pageId, expert),
     };
@@ -292,6 +301,7 @@ export class GatewayExpertService {
     const files = await Promise.all([
       this.readStarterGuidance(EXPERT_SOURCE_GUIDANCE_PATH),
       this.readStarterGuidance(EXPERT_SKILL_GUIDANCE_PATH),
+      this.readStarterGuidance(EXPERT_PAGE_GUIDANCE_PATH),
     ]);
     return files.filter(Boolean).join("\n\n");
   }

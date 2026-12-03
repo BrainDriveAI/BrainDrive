@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, ArrowLeft, History, LoaderCircle, PencilLine, Plus, Save, Trash2, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, LoaderCircle, PencilLine, Plus, Save, Trash2, X } from "lucide-react";
 
 import { readFileContent, writeFileContent, type FileContentResponse } from "@/api/gateway-adapter";
-import { copyExpertWorkFile, deleteExpertWorkFile, getExpertFileHistory, readExpertFileVersion, type ExpertFileVersion } from "@/api/expert-adapter";
+import { copyExpertWorkFile, deleteExpertWorkFile } from "@/api/expert-adapter";
 import type { InterfaceDocumentState } from "@/api/interface-context";
 import { GatewayError } from "@/api/types";
 import { Button } from "@/components/ui/button";
@@ -56,8 +56,6 @@ export default function DocumentView({
   const [latestSaved, setLatestSaved] = useState<FileContentResponse | null>(null);
   const [showDiscardConfirmation, setShowDiscardConfirmation] = useState(false);
   const [hasSavedChanges, setHasSavedChanges] = useState(false);
-  const [versions, setVersions] = useState<ExpertFileVersion[] | null>(null);
-  const [earlier, setEarlier] = useState<{ date: string; content: string } | null>(null);
   const [confirmAction, setConfirmAction] = useState<"copy" | { revision: string } | null>(null);
   const [fileNotice, setFileNotice] = useState("");
   const [fileActionBusy, setFileActionBusy] = useState(false);
@@ -148,8 +146,6 @@ export default function DocumentView({
     setDraft(content);
     setError(null);
     setHasSavedChanges(false);
-    setEarlier(null);
-    setVersions(null);
     setConfirmAction(null);
     setIsEditing(true);
     onStateChange?.("editing");
@@ -167,16 +163,6 @@ export default function DocumentView({
     } finally {
       setFileActionBusy(false);
     }
-  }
-
-  function toggleHistory() {
-    if (versions) {
-      setEarlier(null);
-      setVersions(null);
-      return;
-    }
-    setConfirmAction(null);
-    void runFileAction(async () => setVersions((await getExpertFileHistory(projectId, file.path)).versions));
   }
 
   function confirmFileAction() {
@@ -205,8 +191,6 @@ export default function DocumentView({
     void runFileAction(async () => {
       if (conflictAction === "delete") {
         if (await loadContent()) {
-          setEarlier(null);
-          setVersions(null);
           setConflictAction(null);
         }
       } else {
@@ -285,13 +269,7 @@ export default function DocumentView({
                 Edit
               </Button>
             )}
-            {expertPage && !isEditing ? (
-              <Button type="button" variant="ghost" size="sm" aria-expanded={versions !== null} disabled={isLoading || fileActionBusy} onClick={toggleHistory}
-                className="text-bd-text-secondary hover:bg-bd-bg-secondary hover:text-bd-text-heading">
-                <History size={16} /> Earlier versions
-              </Button>
-            ) : null}
-            {isWorkFile && !isEditing && !earlier ? (
+            {isWorkFile && !isEditing ? (
               <>
                 <Button type="button" variant="ghost" size="sm" disabled={isLoading || fileActionBusy || Boolean(error && !content)}
                   onClick={() => setConfirmAction("copy")} className="text-bd-text-secondary hover:bg-bd-bg-secondary hover:text-bd-text-heading">
@@ -385,36 +363,6 @@ export default function DocumentView({
             </section>
           ) : null}
           {fileNotice ? <p role="status" className="mb-4 rounded-xl border border-bd-border p-4 text-sm text-bd-text-secondary">{fileNotice}</p> : null}
-          {versions && !earlier ? <section aria-label="Earlier versions" className="mb-4 rounded-xl border border-bd-border px-4 py-3 text-sm">
-            <h2 className="mb-2 font-heading text-bd-text-heading">Earlier versions</h2>
-            {versions.length ? <ul className="divide-y divide-bd-border">
-              {versions.map((version) => <li key={version.commit}>
-                <button type="button" disabled={fileActionBusy} className="flex min-h-11 w-full items-center text-left text-bd-text-secondary hover:text-bd-text-heading"
-                  onClick={() => void runFileAction(async () => {
-                    const result = await readExpertFileVersion(projectId, file.path, version.commit);
-                    setEarlier({ date: version.date, content: result.content });
-                  })}>Saved {formatFileSavedAt(version.date)}</button>
-              </li>)}
-            </ul> : <p className="text-bd-text-secondary">No earlier saved versions.</p>}
-          </section> : null}
-          {earlier ? <section aria-label="Earlier version" className="mb-4 rounded-xl border border-bd-amber/60 bg-bd-bg-secondary p-4 text-sm">
-            <p>You’re reading the version saved {formatFileSavedAt(earlier.date)}.</p>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <Button type="button" size="sm" disabled={fileActionBusy} className="bg-bd-amber text-bd-bg-primary hover:bg-bd-amber-hover"
-                onClick={() => void runFileAction(async () => {
-                  if (!revision && (await readFileContent(projectId, file.path)).content !== content) {
-                    throw new Error("The current file changed. Reopen it before restoring a version.");
-                  }
-                  await writeFileContent(projectId, file.path, earlier.content, revision);
-                  setEarlier(null);
-                  setVersions(null);
-                  await loadContent();
-                  onFileChanged?.();
-                  setFileNotice("Earlier version restored.");
-                })}>Make this the current version</Button>
-              <Button type="button" variant="ghost" size="sm" onClick={() => setEarlier(null)}>Back to current version</Button>
-            </div>
-          </section> : null}
           {confirmAction ? (
             <section role="alertdialog" aria-label={confirmAction === "copy" ? "Put this file inside the Expert?" : "Delete this file?"}
               className="mb-4 space-y-3 rounded-xl border border-bd-amber/60 bg-bd-bg-secondary p-4 text-sm">
@@ -447,7 +395,7 @@ export default function DocumentView({
               }}
             />
           ) : (
-            <DocumentSurface mode="read" content={earlier?.content ?? content} />
+            <DocumentSurface mode="read" content={content} />
           )}
         </div>
       </div>
