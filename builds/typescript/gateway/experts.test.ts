@@ -167,7 +167,7 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await readFile(path.join(dir, "journal.md"), "utf8")).toContain(`- Entry: ${draft.work.journal}`);
     const preview = await experts.reviewExport(blank.id);
     expect((await readExpertArchive(preview.archive)).files.map((file) => file.path))
-      .toEqual(["plugin.json", "skills/puzzle-swap/SKILL.md"]);
+      .toEqual(["LICENSE", "plugin.json", "skills/puzzle-swap/SKILL.md"]);
   });
 
   it("allows shipped BrainDrive contents and blocks altered or unrecognized packages claiming that creator", async () => {
