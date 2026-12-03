@@ -22,7 +22,7 @@ The release bundles the five Expert ZIPs and the shared BrainDrive Starter in `b
 
 The shared Starter file defines how the interview grounds examples in owner Memory, offers an existing Expert when the request overlaps, and suggests an alternative for an unavailable capability. Owners can adopt updated guidance by editing `starter/starter.md` in their own Memory and retaining their custom instructions.
 
-The Fitness package's primary instructions define how it selects its packaged skills, responds to an unavailable skill name, and handles requests for an unavailable tracker or other capability. Fitness points owners to the community forum for those requests and uses Your Journal for progress and follow-through. Existing owners can install an updated Fitness ZIP on a separate page while retaining their current Fitness page and files.
+The Fitness package's primary instructions define how it selects its packaged skills, responds to an unavailable skill name, and handles requests for an unavailable tracker or other capability. Fitness answers tracking questions with the capability limit, the community forum link, and a way to follow up in Your Journal. Existing owners can install an updated Fitness ZIP on a separate page while retaining their current Fitness page and files.
 
 The Finance package's primary skill defines the major-purchase intake and when to save a provisional plan. Existing owners can install the current Finance ZIP on a separate page and retain their installed Finance skill and work on the original page.
 
@@ -31,6 +31,8 @@ The Career package's primary skill routes confirmed Career decisions to Your Goa
 The Start a Business package's primary skill uses the page registry and authorized Memory reads to find relevant Career and Finance context. It saves the confirmed customer and problem in Your Goals before writing Your Plan. A requested plan can be saved as provisional while the owner reviews the proposed checkpoint. Existing owners can install the current Start a Business ZIP on a separate page and retain their installed skill and work on the original page.
 
 The bundled `starter/expert-skills.md` file supplies shared guidance for skill requests on installed Expert pages. BrainDrive seeds it when missing during Expert provisioning and updates the previous bundled copy when its contents match the known revision. Owner edits take precedence. The model can use `memory_resolve_expert_skill` to look up an explicitly named skill on the active Expert page. The authorized read-only tool uses the validated package inventory shown in Settings. It returns a skill file path on a match and the full list of available names on a miss. When a skill needs an unavailable tool, the guidance asks the model to name the tool and offer a manual next step.
+
+The bundled `starter/expert-page-work.md` file directs the model to keep advice and look-back replies in chat. It tells the model what to save when the owner supplies a new report, makes a new decision, or asks for a change. Expert provisioning refreshes recognized earlier bundled copies and preserves owner edits.
 
 Expert archive review uses the local package catalog bundled with the runtime. A package claiming BrainDrive as creator can be installed when its validated file paths and contents match a bundled Expert. Other packages making that claim remain inspectable in the review card and cannot be confirmed. The fingerprint shown in the card identifies the exact uploaded ZIP.
 

@@ -23,7 +23,10 @@ import { refreshYourPages } from "../memory/your-pages.js";
 import { GatewayProjectService, type GatewayProject } from "./projects.js";
 
 const transactionFolder = "preferences/expert-transactions";
-const previousPageGuidanceDigest = "a80f0acf39f6bad23922c4dca377488dc01633070d0ff2fc8378d3eb4dd1aca9";
+const previousPageGuidanceDigests = [
+  "a80f0acf39f6bad23922c4dca377488dc01633070d0ff2fc8378d3eb4dd1aca9",
+  "989ec6c57428b185d279d75c7a04021df9a56fbc63cdeb69c4a6731f8ed4a0a8",
+];
 const previousStarterDigest = "0396c8b37112ac17434315fb39e9a2cb6169c04ac7b8b7697340ced546be3063";
 const previousSkillGuidanceDigest = "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31";
 const transactionSchema = z.object({ page_id: z.uuid(), instance_id: z.uuid() }).strict();
@@ -83,7 +86,7 @@ export async function loadBundledExperts(rootDir: string): Promise<BundledExpert
   return { starter, skillGuidance, sourceGuidance, pageGuidance, packages };
 }
 
-async function seedStarterFile(memoryRoot: string, relativePath: string, content: string, priorDigest?: string): Promise<void> {
+async function seedStarterFile(memoryRoot: string, relativePath: string, content: string, priorDigests: readonly string[] = []): Promise<void> {
   const target = resolveMemoryPath(memoryRoot, relativePath);
   const directory = path.dirname(target);
   await mkdir(directory, { recursive: true });
@@ -93,10 +96,10 @@ async function seedStarterFile(memoryRoot: string, relativePath: string, content
   try {
     const existing = await lstat(target);
     if (!existing.isFile()) throw new Error("The Starter instructions must be a file.");
-    if (priorDigest && existing.nlink === 1 && existing.size <= 64 * 1024) {
+    if (priorDigests.length > 0 && existing.nlink === 1 && existing.size <= 64 * 1024) {
       const previous = await readFile(target, "utf8");
       const digest = createHash("sha256").update(previous.replace(/\r\n/gu, "\n")).digest("hex");
-      if (digest === priorDigest) {
+      if (priorDigests.includes(digest)) {
         await writeMemoryFileAtomically(target, content);
         await commitMemoryChange(memoryRoot, `Update bundled guidance: ${relativePath}`, relativePath).catch(() => {});
       }
@@ -167,10 +170,10 @@ export class GatewayExpertService {
 
   async provisionBundled(bundled: BundledExperts, fresh: boolean, omittedInstances?: ReadonlySet<string>): Promise<void> {
     await this.change(async () => {
-      await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance, previousSkillGuidanceDigest);
+      await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance, [previousSkillGuidanceDigest]);
       await seedStarterFile(this.memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH, bundled.sourceGuidance);
-      await seedStarterFile(this.memoryRoot, EXPERT_PAGE_GUIDANCE_PATH, bundled.pageGuidance, previousPageGuidanceDigest);
-      await seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter, previousStarterDigest);
+      await seedStarterFile(this.memoryRoot, EXPERT_PAGE_GUIDANCE_PATH, bundled.pageGuidance, previousPageGuidanceDigests);
+      await seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter, [previousStarterDigest]);
       await provisionDefaultExperts(this.memoryRoot, {
         fresh,
         provision: async (name, identity) => {

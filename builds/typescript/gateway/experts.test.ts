@@ -8,7 +8,7 @@ import type { AuthContext, PaaAuthContext } from "../contracts.js";
 import { ToolExecutor } from "../engine/tool-executor.js";
 import { commitMemoryChange, ensureGitReady, historyForPath } from "../git.js";
 import { newExpertFiles, readExpertArchive, writeExpertArchive } from "../memory/expert-package.js";
-import { DEFAULT_EXPERTS, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
+import { DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
 import { initializeMemoryLayout } from "../memory/init.js";
 import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
 import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
@@ -553,6 +553,28 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.provisionBundled(bundled!, false);
     expect(await experts.sharedGuidance()).toBe(["Owner-edited source guidance\n", "Owner-edited skill guidance\n", bundled!.pageGuidance].join("\n\n"));
     expect(await readFile(skillGuidance, "utf8")).toBe("Owner-edited skill guidance\n");
+  });
+
+  it("updates the previous bundled Page guidance and preserves customized copies", async () => {
+    const bundled = (await loadBundledExperts(path.resolve(".")))!;
+    await experts.provisionBundled(bundled, false);
+    const pageGuidance = path.join(memoryRoot, EXPERT_PAGE_GUIDANCE_PATH);
+    const previous = bundled.pageGuidance.replace(
+      /^## Give advice without writing page files\n[\s\S]*?(?=^## Make the route measurable)/mu,
+      "",
+    );
+    expect(previous).not.toBe(bundled.pageGuidance);
+
+    const customized = previous + "\nOwner-edited Page guidance\n";
+    await writeFile(pageGuidance, customized);
+    await experts.provisionBundled(bundled, false);
+    expect(await readFile(pageGuidance, "utf8")).toBe(customized);
+
+    await writeFile(pageGuidance, previous);
+    await commitMemoryChange(memoryRoot, "Record previous Page guidance");
+    await experts.provisionBundled(bundled, false);
+    expect(await readFile(pageGuidance, "utf8")).toBe(bundled.pageGuidance);
+    expect((await historyForPath(memoryRoot, pageGuidance))[0]?.message).toBe(`Update bundled guidance: ${EXPERT_PAGE_GUIDANCE_PATH}`);
   });
 
   it("replaces destination setup with imported IDs, edits and deletions", async () => {
