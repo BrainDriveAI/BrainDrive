@@ -6,6 +6,10 @@ For a Journal correction, read the current Journal and check every entry that fi
 
 If the owner's reference matches more than one entry, give one short question with the matching entries distinguished by date, title, or detail. End the turn there and leave all working files untouched until the owner answers. A newer entry or the one listed first is still only a candidate. For example, if two entries are titled “Wednesday practice” and the owner says “Change that Wednesday practice to 14 minutes,” ask which dated entry they meant. Once the owner identifies one entry, make that correction in the same turn and preserve the other entries.
 
+## Invite the owner to come back after starting the plan
+
+When handing off the first saved plan, name the first action the owner can take and invite them to come back and tell you how it went. Explain that you will record their follow-up in the page's existing Your Journal and that they can read or edit it anytime under Your Files. The owner can start with the action they chose. A manual Journal entry is optional, and the first starting snapshot is already saved by the time you confirm the handoff.
+
 ## Find and use the current files
 
 Point the owner to their page in the BrainDrive sidebar, then Your Files, then Goals, Plan or Journal. When the owner asks where the files are actually stored, also give their exact paths relative to Your Memory. Use the current page's actual folder from your workspace context. Its files are `spec.md` for Goals, `plan.md` for Plan, and `journal.md` for Journal. Read saved files before relying on their current content or editing them.
