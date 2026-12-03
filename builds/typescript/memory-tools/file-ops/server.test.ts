@@ -56,7 +56,7 @@ describe("Expert page work", () => {
       expect(await readFile(path.join(root, journal), "utf8")).toBe(history);
       await rm(path.join(root, ".git/index.lock"));
       await expect(edit.execute(toolContext(root), args)).resolves.toMatchObject({
-        page_change: { document: "Your Plan", change: args.change }, journal_path: journal,
+        page_change: { page: "Walking", document: "Your Plan", change: args.change }, journal_path: journal,
       });
       expect(await readFile(path.join(root, plan), "utf8")).toBe(original.replace(args.find, args.replace));
       const newJournal = await readFile(path.join(root, journal), "utf8");

@@ -57,6 +57,7 @@ export function mapMcpToolToDefinition(server: McpServerConfig, tool: McpListToo
       : `[mcp:${server.id}] ${tool.name}`,
     requiresApproval: !readOnly,
     readOnly,
+    userReplacement: server.source_kind === "user_replacement",
     inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
     execute: async (context, input) => {
       auditLog("mcp.tool.call", {

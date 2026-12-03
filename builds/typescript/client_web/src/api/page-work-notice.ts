@@ -4,7 +4,8 @@ export function pageWorkNotice(tool: string | undefined, status: unknown, output
   const change = output.page_change;
   if (typeof change !== "object" || change === null || !("document" in change) || !("change" in change)
       || (change.document !== "Your Plan" && change.document !== "Your Goals") || typeof change.change !== "string") return null;
-  return `${change.document}: ${change.change} · Recorded in Your Journal`;
+  const page = "page" in change && typeof change.page === "string" ? `${change.page} · ` : "";
+  return `${page}${change.document}: ${change.change} · Recorded in Your Journal`;
 }
 
 export function storedPageWorkNotice(content: string): string | null {

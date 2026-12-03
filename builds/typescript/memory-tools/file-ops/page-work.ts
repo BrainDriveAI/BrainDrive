@@ -8,7 +8,7 @@ import { writeMemoryFileAtomically } from "../../memory/expert-setup.js";
 import { correctJournalEntry, PAGE_JOURNAL_ANCHOR, prependJournalEntry, readPageJournal, repairReadableJournal } from "../../memory/page-journal.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../../memory/paths.js";
 import { readExistingFile, WorkFileHistoryError } from "../../memory/work-file-history.js";
-import { activePageFile, PAGE_WORK_FILES, refreshYourPages } from "../../memory/your-pages.js";
+import { activePageFile, activePageWorkFile, PAGE_WORK_FILES, refreshYourPages } from "../../memory/your-pages.js";
 import { ToolExecutionFailure, toToolFailure } from "../../tool-error.js";
 
 const sentence = z.string().trim().min(1).max(500).regex(/^[^\r\n\x00-\x1f]+$/u);
@@ -33,9 +33,11 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
   const { path: _filePath, ...fields } = input;
   const parsed = changePayload.safeParse(fields);
   const name = path.basename(file);
-  if (!parsed.success || (name !== "spec.md" && name !== "plan.md") || !await activePageFile(memoryRoot, file)) {
-    throw new ToolExecutionFailure("invalid_input", "Choose Goals or Plan on an active Expert page and include an exact edit, a change and a reason.");
+  if (!parsed.success || (name !== "spec.md" && name !== "plan.md")) {
+    throw new ToolExecutionFailure("invalid_input", "Choose Goals or Plan and include an exact edit, a change and a reason.");
   }
+  const page = await activePageWorkFile(memoryRoot, file);
+  if (!page) throw new ToolExecutionFailure("invalid_input", "Choose Goals or Plan on an active Expert page.");
   const { find, replace, change, reason, journal_correction } = parsed.data;
   return withWorkFileLock(memoryRoot, file, async () => {
     const root = await realpath(memoryRoot);
@@ -72,7 +74,7 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
       { file: journalFile, relative: journalRelative, before: "bytes" in journal ? journal.bytes : null, next: journalNext },
     ]);
     await refreshYourPages(memoryRoot);
-    return { path: relative, page_change: { document: title, change }, journal_path: journalRelative };
+    return { path: relative, page_change: { page: page.name, document: title, change }, journal_path: journalRelative };
   }, true);
 }
 
@@ -169,7 +171,7 @@ export function pageWorkTools(): ToolDefinition[] {
     },
     {
       name: "memory_update_page_work",
-      description: "Apply a targeted update to an Expert page's existing Goals or Plan. Saves the edit and its journal reason together and returns a BrainDrive change notice. Read the file first and use one uniquely matching exact passage.",
+      description: "Apply a targeted update to an Expert page's existing Goals or Plan from Your Agent or from an Expert page. Saves the edit and its journal reason together and returns a BrainDrive change notice. Read the file first and use one uniquely matching exact passage.",
       requiresApproval: true,
       readOnly: false,
       inputSchema: {

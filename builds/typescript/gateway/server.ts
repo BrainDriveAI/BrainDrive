@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
-import { createReadStream, existsSync, lstatSync } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { mkdtemp, open as openFile, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -66,7 +66,7 @@ import { exportMemory } from "../memory/export.js";
 import { createPromptAuditRecorder } from "../memory/prompt-audit-store.js";
 import { restoreMemoryBackup } from "../memory/backup-restore.js";
 import { importMigrationArchive } from "../memory/migration.js";
-import { resolveMemoryPath, toMemoryRelativePath } from "../memory/paths.js";
+import { resolveMemoryPath } from "../memory/paths.js";
 import {
   createSupportBundle,
   listSupportBundles,
@@ -94,8 +94,9 @@ import {
 } from "./provider-activation.js";
 import { ExpertPageFileError, GatewayProjectService, isProjectMetadata, projectFileRevision, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
-import { EXPERT_SETUP_PATH, EXPERT_STARTER_PATH } from "../memory/expert-setup.js";
+import { EXPERT_STARTER_PATH } from "../memory/expert-setup.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
+import { createChatMemoryGuard } from "../memory-tools/chat-policy.js";
 import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { GatewaySkillService } from "./skills.js";
 import { prepareContextWindow, type PreparedContextWindow } from "./context-window.js";
@@ -530,12 +531,12 @@ export async function buildServer(rootDir = process.cwd()) {
         })
       : null;
   const authService = createLocalPaaAuthService(() => authState, runtimeConfig.memory_root);
-  const toolExecutor = new ToolExecutor(tools, { authService, requireDurableAudit: true });
-  const localExpertTools = await discoverTools(rootDir, runtimeConfig.memory_root, [
+  const chatMemoryGuard = createChatMemoryGuard(runtimeConfig.memory_root);
+  const localStarterTools = await discoverTools(rootDir, runtimeConfig.memory_root, [
     "memory-tools/file-ops/server.ts",
     "builtin/memory-tools",
   ]);
-  const expertTools = localExpertTools.filter((tool) => tool.name !== "memory_export");
+  const starterReadTools = localStarterTools.filter((tool) => tool.readOnly && tool.name !== "memory_export");
   let migrationInProgress = false;
   let activeMemoryWork = 0;
   // Use an atomic OS lock as well as the in-process flag so a second worker
@@ -928,30 +929,29 @@ export async function buildServer(rootDir = process.cwd()) {
     }
     const isExpertTurn = activePage?.expert_instance_id !== undefined;
     const isStarterTurn = activePage?.expert_instance_id === null;
-    let turnExecutor = isStarterTurn
-      ? new ToolExecutor([
-          ...expertTools.filter((tool) => tool.readOnly),
-          expertDraftTool(experts, activePage.id),
-        ], { authService, requireDurableAudit: true })
-      : toolExecutor;
+    let expertContext: Awaited<ReturnType<GatewayExpertService["chatContext"]>> | undefined;
+    const scopedExpertId = activePage?.expert_instance_id ? activePage.id : undefined;
     let expertInstructions = "";
     let expertSharedGuidance = "";
-    if (activePage?.expert_instance_id) {
+    if (scopedExpertId) {
       try {
-        const context = await experts.chatContext(activePage.id);
-        expertInstructions = context.prompt;
+        expertContext = await experts.chatContext(scopedExpertId);
+        expertInstructions = expertContext.prompt;
         expertSharedGuidance = await experts.sharedGuidance();
-        turnExecutor = new ToolExecutor([
-          ...expertTools,
-          createExpertSkillTool(() => experts.settings(activePage.id)),
-          expertInstructionChangeTool(experts, activePage.id, context),
-          expertFileRestoreTool(projects, activePage.id),
-        ], { authService, requireDurableAudit: true });
       } catch {
         reply.code(409).send({ error: "This Expert's package is damaged. Open Page Settings to review it." });
         return;
       }
     }
+    const chatTools = isStarterTurn
+      ? [...starterReadTools, expertDraftTool(experts, activePage.id)]
+      : [
+          ...tools.filter((tool) => !scopedExpertId || !tool.userReplacement),
+          createExpertSkillTool(() => scopedExpertId ? experts.settings(scopedExpertId) : Promise.resolve(null)),
+          expertInstructionChangeTool(experts, scopedExpertId, expertContext),
+          expertFileRestoreTool(projects, scopedExpertId),
+        ];
+    const turnExecutor = new ToolExecutor(chatTools, { authService, requireDurableAudit: true });
     const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);
     if (isStarterTurn) {
       const starter = await readFile(starterFile, "utf8").catch(() => "");
@@ -1130,7 +1130,7 @@ export async function buildServer(rootDir = process.cwd()) {
           signal: streamClosed.signal,
           approvalMode: isStarterTurn ? "ask-on-write" : livePreferences.approval_mode,
           safetyIterationLimit: runtimeConfig.safety_iteration_limit,
-          toolExecutionGuard: createExpertMemoryGuard(runtimeConfig.memory_root, isExpertTurn),
+          toolExecutionGuard: chatMemoryGuard,
           authService,
           ...(promptAuditRecorder
             ? {
@@ -5114,42 +5114,6 @@ async function fetchCreditsStatus(url: string, init: RequestInit): Promise<Respo
   } finally {
     clearTimeout(timeout);
   }
-}
-
-function createExpertMemoryGuard(memoryRoot: string, expertTurn: boolean): ToolExecutionGuard {
-  return (tool, input) => {
-    if (tool !== "memory_write" && tool !== "memory_edit" && tool !== "memory_delete") {
-      return null;
-    }
-    let target = "";
-    let linkedAncestor = false;
-    try {
-      const absolute = resolveMemoryPath(memoryRoot, String(input.path ?? ""));
-      target = toMemoryRelativePath(memoryRoot, absolute).toLowerCase();
-      const root = path.resolve(memoryRoot);
-      for (let current = absolute; current !== root; current = path.dirname(current)) {
-        if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
-          linkedAncestor = true;
-          break;
-        }
-      }
-    } catch {
-      target = "";
-    }
-    const lifecyclePath = target === EXPERT_SETUP_PATH ||
-      /^(?:plugins|starter|preferences\/expert-transactions)(?:\/|$)/u.test(target) ||
-      /^(?:preferences|documents(?:\/projects\.json)?|me\/pages\.md)$/u.test(target);
-    const steeringPath = /^(?:preferences\/|safety-rules\.md$|agent(?:-user)?\.md$|me$)/u.test(target) ||
-      /^documents\/[^/]+(?:$|\/agent(?:-user)?\.md$)/u.test(target);
-    if (!target || linkedAncestor || lifecyclePath || (expertTurn && steeringPath)) {
-      return {
-        status: "denied",
-        recoverable: false,
-        output: { code: "owner_action_required", message: "Only an owner action can change protected BrainDrive files." },
-      };
-    }
-    return null;
-  };
 }
 
 export function createBrainDriveMemorySafetyGuard(

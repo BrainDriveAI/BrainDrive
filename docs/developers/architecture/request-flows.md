@@ -45,7 +45,7 @@ For the PAA v1 boundary, the gateway also asks the Auth service to authorize eac
 - Memory tools may write/delete owner memory and create Git commits. Their declarations and auth context determine approval and permission behavior.
 - Provider credentials are resolved from environment references or the encrypted vault and are passed to the adapter in memory; they are not conversation content.
 
-An Expert turn uses the page's validated instructions and the local Memory tool set. The Starter can propose a draft on a blank page. The host saves it only after the owner selects Save Expert in the draft card. An explicit chat request to restore a named page file uses its saved Memory history.
+Your Agent and Expert chat use the same shipped tools. The Expert's validated page binding identifies its instructions and skill inventory. The chat Memory policy reserves changes to steering files and configuration for owner actions. The model can use the page-work tool from either chat to save an existing Goals or Plan change with its Journal reason. The client draws the notice from that tool's confirmed result. The Starter can propose a draft on a blank page. The host saves it only after the owner selects Save Expert in the draft card. An explicit chat request to restore a named file uses the owning Expert page’s saved Memory history. An Expert chat confines the restore to that page. Your Agent uses the exact owning page from the file path. Both require owner approval for the restore.
 
 
 ## Trace B — public `/config` mode discovery bypasses auth and the engine

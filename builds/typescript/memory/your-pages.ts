@@ -41,10 +41,14 @@ async function livePages(root: string) {
   });
 }
 
-export async function activePageFile(memoryRoot: string, file: string): Promise<boolean> {
+export async function activePageWorkFile(memoryRoot: string, file: string) {
   const match = /^documents\/([^/]+)\/(?:spec|plan|journal)\.md$/u.exec(path.relative(memoryRoot, file).split(path.sep).join("/"));
-  if (!match || !uuid.safeParse(match[1]).success) return false;
-  return (await livePages(await realpath(memoryRoot))).some((entry) => entry.id === match[1] && entry.expert_instance_id);
+  if (!match || !uuid.safeParse(match[1]).success) return undefined;
+  return (await livePages(await realpath(memoryRoot))).find((entry) => entry.id === match[1] && entry.expert_instance_id);
+}
+
+export async function activePageFile(memoryRoot: string, file: string): Promise<boolean> {
+  return Boolean(await activePageWorkFile(memoryRoot, file));
 }
 
 function normalized(text: string): string {

@@ -52,7 +52,10 @@ const STARTER_PACK_RELATIVE_PATH = "memory/starter-pack";
 
 const ROOT_DIRECTORIES = ["conversations", "documents", "preferences", "exports", "skills", "diagnostics"];
 const ROOT_AGENT_RELATIVE_PATH = "AGENT.md";
-const PREVIOUS_ROOT_AGENT_DIGEST = "7ad5fb0bc9d646475bfa2d994ed3ed60dffbda13bf4e76b4ee1d2e96c4ac2343";
+const PREVIOUS_ROOT_AGENT_DIGESTS = new Set([
+  "7ad5fb0bc9d646475bfa2d994ed3ed60dffbda13bf4e76b4ee1d2e96c4ac2343",
+  "0590cf5f81289a7c4198bed492e51810feb30a044ad832a82369d58f19e12248",
+]);
 const PREFERENCES_RELATIVE_PATH = "preferences/default.json";
 const PROFILE_RELATIVE_PATH = "me/profile.md";
 const CONVERSATIONS_INDEX_RELATIVE_PATH = "conversations/index.json";
@@ -198,7 +201,7 @@ export async function initializeMemoryLayout(
     if (info.isFile() && info.nlink === 1 && info.size < 64 * 1024) {
       const current = await readFile(file, "utf8");
       const digest = createHash("sha256").update(current.replace(/\r\n/gu, "\n")).digest("hex");
-      if (digest === PREVIOUS_ROOT_AGENT_DIGEST) {
+      if (PREVIOUS_ROOT_AGENT_DIGESTS.has(digest)) {
         if (!dryRun) await writeMemoryFileAtomically(file, await readFile(rootAgentTemplate), { mode: info.mode & 0o777 });
         summary.skipped = summary.skipped.filter((name) => name !== ROOT_AGENT_RELATIVE_PATH);
         summary.updated.push(ROOT_AGENT_RELATIVE_PATH);

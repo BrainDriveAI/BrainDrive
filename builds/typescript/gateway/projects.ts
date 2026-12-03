@@ -331,14 +331,14 @@ export class GatewayProjectService {
     return { versions: history.slice(latestSaved === current ? 1 : 0).map(({ commit, timestamp }) => ({ commit, date: timestamp })) };
   }
 
-  async prepareExpertFileRestore(projectId: string, requestedPath: string, version: string): Promise<FileRestore> {
+  async prepareExpertFileRestore(projectId: string | undefined, requestedPath: string, version: string): Promise<FileRestore> {
     await this.pendingChange;
     const physicalFile = await this.expertRestoreFile(projectId, requestedPath);
     const physicalRoot = await realpath(this.memoryRoot);
     return prepareFileRestore(physicalRoot, physicalFile, version);
   }
 
-  async restoreExpertFile(projectId: string, restore: FileRestore): Promise<void> {
+  async restoreExpertFile(projectId: string | undefined, restore: FileRestore): Promise<void> {
     await this.changeProjects(async () => {
       const file = await this.expertRestoreFile(projectId, restore.path);
       const physicalRoot = await realpath(this.memoryRoot);
@@ -348,11 +348,16 @@ export class GatewayProjectService {
     });
   }
 
-  private async expertRestoreFile(projectId: string, requestedPath: string): Promise<string> {
+  private async expertRestoreFile(projectId: string | undefined, requestedPath: string): Promise<string> {
     const relative = path.isAbsolute(requestedPath)
       ? toMemoryRelativePath(this.memoryRoot, resolveMemoryPath(this.memoryRoot, requestedPath))
       : requestedPath;
-    const file = await this.expertPageFile(projectId, relative);
+    const canonical = toMemoryRelativePath(this.memoryRoot, resolveMemoryPath(this.memoryRoot, relative));
+    const owningPage = /^documents\/([^/]+)\/.+/u.exec(canonical)?.[1];
+    if (!owningPage || (projectId !== undefined && owningPage !== projectId)) {
+      throw new ExpertPageFileError(400, "Choose a work file on the owning Expert page.");
+    }
+    const file = await this.expertPageFile(owningPage, canonical);
     if (PAGE_STEERING_FILE.test(path.basename(file))) {
       throw new ExpertPageFileError(400, "Use the owner editor to change protected instructions.");
     }
