@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -6,6 +7,58 @@ type GitResult = {
   stdout: string;
   stderr: string;
 };
+
+export class WorkFileConflictError extends Error {}
+
+/** Cooperating Gateway and MCP writers use the same prepared ref transaction. */
+export async function withWorkFileLock<T>(
+  memoryRoot: string,
+  file: string,
+  action: (isWorkFile: boolean) => Promise<T>,
+): Promise<T> {
+  const [area, page, folder] = path.relative(memoryRoot, file).replace(/\\/g, "/").toLowerCase().split("/");
+  if (area !== "documents" || !page || (folder !== "added" && folder !== undefined)) {
+    return action(false);
+  }
+
+  const key = createHash("sha256").update(page.normalize("NFC")).digest("hex");
+  const ref = `refs/braindrive/work-files/${key}`;
+  const git = spawn("git", ["-c", `safe.directory=${memoryRoot}`, "update-ref", "--stdin"], {
+    cwd: memoryRoot,
+    env: { ...process.env, LC_ALL: "C" },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  git.stdin.on("error", () => {});
+  let stderr = "";
+  git.stderr.on("data", (chunk) => { stderr += String(chunk); });
+  const finished = new Promise<void>((resolve) => {
+    git.once("close", () => resolve());
+  });
+  const locked = new Promise<boolean>((resolve) => {
+    let stdout = "";
+    git.stdout.on("data", (chunk) => {
+      stdout += String(chunk);
+      if (stdout.includes("prepare: ok")) resolve(true);
+    });
+    git.once("error", () => resolve(false));
+    void finished.then(() => resolve(false));
+  });
+  git.stdin.write(`start\nverify ${ref}\nprepare\n`);
+
+  try {
+    if (!await locked) {
+      if (stderr.includes("cannot lock ref") && stderr.includes("File exists")) {
+        throw new WorkFileConflictError("Work files on this page are being saved. Try again.");
+      }
+      throw new Error("The Work file lock could not be opened.");
+    }
+    return await action(folder === "added");
+  } finally {
+    // Ending the session aborts the transaction and releases the lock without creating a ref.
+    git.stdin.end();
+    await finished;
+  }
+}
 
 const MEMORY_GITIGNORE_ENTRIES = [
   "conversations/*.db-wal",

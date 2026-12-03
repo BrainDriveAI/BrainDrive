@@ -2,9 +2,11 @@ import path from "node:path";
 import { access, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 
 import type { ToolContext, ToolDefinition } from "../../contracts.js";
-import { commitMemoryChange } from "../../git.js";
+import { commitMemoryChange, withWorkFileLock, WorkFileConflictError } from "../../git.js";
 import { auditLog } from "../../logger.js";
 import { removeProjectIndexEntry } from "../../memory/folder-index.js";
+import { writeMemoryFileAtomically } from "../../memory/expert-setup.js";
+import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../../memory/work-file-history.js";
 import { isReservedMemoryPath, resolveMemoryPath, toMemoryRelativePath } from "../../memory/paths.js";
 import { ToolExecutionFailure, toToolFailure } from "../../tool-error.js";
 
@@ -37,17 +39,23 @@ async function writeTool(context: ToolContext, input: Record<string, unknown>): 
 
   try {
     const absolutePath = resolveToolPath(context, targetPath);
-    await mkdir(path.dirname(absolutePath), { recursive: true });
-    await writeFile(absolutePath, content, "utf8");
+    await withWorkFileLock(context.memoryRoot, absolutePath, async (isWorkFile) => {
+      if (isWorkFile) {
+        await saveWorkFile(context, absolutePath, await readExistingFile(absolutePath), content, "Write");
+      } else {
+        await mkdir(path.dirname(absolutePath), { recursive: true });
+        await writeFile(absolutePath, content, "utf8");
+        await commitMemoryChange(context.memoryRoot, `Write ${toMemoryRelativePath(context.memoryRoot, absolutePath)}`);
+      }
+    });
     auditLog("memory.write", {
       action: "file.write",
       path: absolutePath,
       correlation_id: context.correlationId,
     });
-    await commitMemoryChange(context.memoryRoot, `Write ${toMemoryRelativePath(context.memoryRoot, absolutePath)}`);
     return { path: absolutePath, bytes_written: Buffer.byteLength(content) };
   } catch (error) {
-    throw toToolFailure(error);
+    throw workFileToolFailure(error);
   }
 }
 
@@ -58,33 +66,48 @@ async function editTool(context: ToolContext, input: Record<string, unknown>): P
 
   try {
     const absolutePath = resolveToolPath(context, targetPath);
-    const original = await readFile(absolutePath, "utf8");
+    await withWorkFileLock(context.memoryRoot, absolutePath, async (isWorkFile) => {
+      const previous = await readFile(absolutePath);
+      const original = previous.toString("utf8");
+      if (find.length === 0) throw new ToolExecutionFailure("invalid_input", "Edit target must not be empty");
+      const matchCount = countOccurrences(original, find);
+      if (matchCount === 0) throw new ToolExecutionFailure("invalid_input", "Edit target not found");
+      if (matchCount > 1) {
+        throw new ToolExecutionFailure("invalid_input", `Edit target appears ${matchCount} times; add surrounding context`);
+      }
 
-    if (find.length === 0) {
-      throw new ToolExecutionFailure("invalid_input", "Edit target must not be empty");
-    }
-
-    const matchCount = countOccurrences(original, find);
-    if (matchCount === 0) {
-      throw new ToolExecutionFailure("invalid_input", "Edit target not found");
-    }
-
-    if (matchCount > 1) {
-      throw new ToolExecutionFailure("invalid_input", `Edit target appears ${matchCount} times; add surrounding context`);
-    }
-
-    const updated = original.replace(find, replace);
-    await writeFile(absolutePath, updated, "utf8");
+      const updated = original.replace(find, replace);
+      if (isWorkFile) {
+        await saveWorkFile(context, absolutePath, previous, updated, "Edit");
+      } else {
+        await writeFile(absolutePath, updated, "utf8");
+        await commitMemoryChange(context.memoryRoot, `Edit ${toMemoryRelativePath(context.memoryRoot, absolutePath)}`);
+      }
+    });
     auditLog("memory.write", {
       action: "file.edit",
       path: absolutePath,
       correlation_id: context.correlationId,
     });
-    await commitMemoryChange(context.memoryRoot, `Edit ${toMemoryRelativePath(context.memoryRoot, absolutePath)}`);
     return { path: absolutePath, updated: true };
   } catch (error) {
-    throw toToolFailure(error);
+    throw workFileToolFailure(error);
   }
+}
+
+async function saveWorkFile(context: ToolContext, file: string, before: Buffer | null, content: string, action: string) {
+  const details = before ? await stat(file) : undefined;
+  const next = Buffer.from(content);
+  await writeMemoryFileAtomically(file, next, { exclusive: before === null, mode: details && (details.mode & 0o777) });
+  await recordWorkFileChange(context.memoryRoot, file, before, next,
+    `${action} ${toMemoryRelativePath(context.memoryRoot, file)}`, details);
+}
+
+function workFileToolFailure(error: unknown): ToolExecutionFailure {
+  if (error instanceof WorkFileConflictError || error instanceof WorkFileHistoryError) {
+    return new ToolExecutionFailure("execution_failed", error.message);
+  }
+  return toToolFailure(error);
 }
 
 function countOccurrences(value: string, search: string): number {
@@ -106,22 +129,24 @@ async function deleteTool(context: ToolContext, input: Record<string, unknown>):
 
   try {
     const absolutePath = resolveToolPath(context, targetPath);
-    await access(absolutePath);
-    const details = await stat(absolutePath);
-    const indexTarget = projectIndexTargetForDeletedPath(context.memoryRoot, absolutePath, details.isFile());
-    await rm(absolutePath, { recursive: true });
-    if (indexTarget) {
-      await removeProjectIndexEntry(context.memoryRoot, indexTarget.projectId, indexTarget.fileName);
-    }
+    await withWorkFileLock(context.memoryRoot, absolutePath, async () => {
+      await access(absolutePath);
+      const details = await stat(absolutePath);
+      const indexTarget = projectIndexTargetForDeletedPath(context.memoryRoot, absolutePath, details.isFile());
+      await rm(absolutePath, { recursive: true });
+      if (indexTarget) {
+        await removeProjectIndexEntry(context.memoryRoot, indexTarget.projectId, indexTarget.fileName);
+      }
+      await commitMemoryChange(context.memoryRoot, `Delete ${toMemoryRelativePath(context.memoryRoot, absolutePath)}`);
+    });
     auditLog("memory.write", {
       action: "file.delete",
       path: absolutePath,
       correlation_id: context.correlationId,
     });
-    await commitMemoryChange(context.memoryRoot, `Delete ${toMemoryRelativePath(context.memoryRoot, absolutePath)}`);
     return { path: absolutePath, deleted: true };
   } catch (error) {
-    throw toToolFailure(error);
+    throw workFileToolFailure(error);
   }
 }
 

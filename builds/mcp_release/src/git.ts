@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,6 +8,58 @@ type GitResult = {
   stdout: string;
   stderr: string;
 };
+
+export class WorkFileConflictError extends Error {}
+
+/** Cooperating Gateway and MCP writers use the same prepared ref transaction. */
+export async function withWorkFileLock<T>(
+  memoryRoot: string,
+  file: string,
+  action: (isWorkFile: boolean) => Promise<T>,
+): Promise<T> {
+  const [area, page, folder] = path.relative(memoryRoot, file).replace(/\\/g, "/").toLowerCase().split("/");
+  if (area !== "documents" || !page || (folder !== "added" && folder !== undefined)) {
+    return action(false);
+  }
+
+  const key = createHash("sha256").update(page.normalize("NFC")).digest("hex");
+  const ref = `refs/braindrive/work-files/${key}`;
+  const git = spawn("git", ["-c", `safe.directory=${memoryRoot}`, "update-ref", "--stdin"], {
+    cwd: memoryRoot,
+    env: { ...process.env, LC_ALL: "C" },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  git.stdin.on("error", () => {});
+  let stderr = "";
+  git.stderr.on("data", (chunk) => { stderr += String(chunk); });
+  const finished = new Promise<void>((resolve) => {
+    git.once("close", () => resolve());
+  });
+  const locked = new Promise<boolean>((resolve) => {
+    let stdout = "";
+    git.stdout.on("data", (chunk) => {
+      stdout += String(chunk);
+      if (stdout.includes("prepare: ok")) resolve(true);
+    });
+    git.once("error", () => resolve(false));
+    void finished.then(() => resolve(false));
+  });
+  git.stdin.write(`start\nverify ${ref}\nprepare\n`);
+
+  try {
+    if (!await locked) {
+      if (stderr.includes("cannot lock ref") && stderr.includes("File exists")) {
+        throw new WorkFileConflictError("Work files on this page are being saved. Try again.");
+      }
+      throw new Error("The Work file lock could not be opened.");
+    }
+    return await action(folder === "added");
+  } finally {
+    // Ending the session aborts the transaction and releases the lock without creating a ref.
+    git.stdin.end();
+    await finished;
+  }
+}
 
 async function runGit(args: string[], cwd: string): Promise<GitResult> {
   const safeArgs = ["-c", `safe.directory=${cwd}`, ...args];
@@ -100,6 +153,21 @@ export async function commitMemoryChange(memoryRoot: string, message: string): P
       throw error;
     }
   });
+}
+
+export async function commitWorkFileChange(memoryRoot: string, relativePath: string, message: string): Promise<void> {
+  const scope = ["--", `:(literal)${relativePath}`];
+  const { stdout } = await runGit(["status", "--porcelain", ...scope], memoryRoot);
+  if (!stdout.trim()) return;
+
+  const untracked = stdout.startsWith("?? ");
+  if (untracked) await runGit(["add", "--intent-to-add", ...scope], memoryRoot);
+  try {
+    await runGit(["commit", "-m", message, ...scope], memoryRoot);
+  } catch (error) {
+    if (untracked) await runGit(["reset", "--quiet", ...scope], memoryRoot).catch(() => {});
+    throw error;
+  }
 }
 
 export async function historyForPath(

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { execFile as execFileCallback } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -6,8 +6,8 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
-import { commitMemoryChange, ensureGitReady } from "../../src/git.js";
-import { listProjects, readMemoryFile } from "../../src/memory-core.js";
+import { commitMemoryChange, ensureGitReady, withWorkFileLock } from "../../src/git.js";
+import { editMemoryFile, listProjects, readMemoryFile, writeMemoryFile } from "../../src/memory-core.js";
 
 const execFileAsync = promisify(execFileCallback);
 
@@ -29,6 +29,37 @@ describe("memory git checkpoints", () => {
       ]);
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects overlapping Work file saves and rolls back when history cannot be recorded", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "mcp-work-file-test-"));
+    const file = "documents/fitness/added/weekly.md";
+    const newFile = "documents/fitness/added/later.md";
+    const indexLock = path.join(root, ".git", "index.lock");
+
+    try {
+      await writeMemoryFile(root, file, "original\n");
+      await withWorkFileLock(root, path.join(root, file), async () => {
+        await expect(editMemoryFile(root, file, "original", "overlap")).rejects.toMatchObject({
+          message: "Work files on this page are being saved. Try again.", recoverable: true,
+        });
+      });
+
+      await writeFile(indexLock, "");
+      await expect(editMemoryFile(root, file, "original", "failed")).rejects.toMatchObject({
+        message: "File history could not be saved. Try again.", recoverable: true,
+      });
+      await expect(writeMemoryFile(root, newFile, "failed\n")).rejects.toMatchObject({ recoverable: true });
+      await expect(readFile(path.join(root, file), "utf8")).resolves.toBe("original\n");
+      await expect(readFile(path.join(root, newFile))).rejects.toMatchObject({ code: "ENOENT" });
+
+      await rm(indexLock);
+      await editMemoryFile(root, file, "original", "retried");
+      const saved = await execFileAsync("git", ["-C", root, "show", `HEAD:${file}`]);
+      expect(saved.stdout.replace(/\r\n/g, "\n")).toBe("retried\n");
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 });

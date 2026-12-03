@@ -1,13 +1,14 @@
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { cp, lstat, mkdir, readdir, readFile, realpath, stat, unlink, utimes, writeFile } from "node:fs/promises";
-import { existsSync, type Stats } from "node:fs";
+import { cp, lstat, mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 
-import { commitMemoryPathWithNewFiles, historyForPath, readFileAtCommit } from "../git.js";
+import { historyForPath, readFileAtCommit, withWorkFileLock, WorkFileConflictError } from "../git.js";
 import { writeMemoryFileAtomically } from "../memory/expert-setup.js";
 import { scaffoldProjectFiles } from "../memory/init.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../memory/paths.js";
 import { applyFileRestore, prepareFileRestore, type FileRestore } from "../memory/history.js";
+import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
 import {
   ROOT_AGENT_CANONICAL_ID,
   ROOT_AGENT_DISPLAY_NAME,
@@ -37,14 +38,6 @@ export function projectFileRevision(content: string): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
-async function readExistingFile(file: string): Promise<Buffer | null> {
-  try {
-    return await readFile(file);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-}
 
 export type GatewayProjectFile = {
   name: string;
@@ -239,18 +232,20 @@ export class GatewayProjectService {
         throw new Error("Invalid path");
       }
 
-      const current = await readExistingFile(resolvedPath);
-      if (expectedRevision !== undefined && (!current || expectedRevision !== projectFileRevision(current.toString("utf8")))) {
-        throw new ExpertPageFileError(409, "The saved file changed while you were editing.", "file_conflict");
-      }
-      const next = Buffer.from(content, "utf8");
-      const previousStat = current ? await stat(resolvedPath) : undefined;
-      await writeMemoryFileAtomically(resolvedPath, next, {
-        exclusive: current === null, mode: previousStat && (previousStat.mode & 0o777),
+      return this.changeWorkFile(resolvedPath, async () => {
+        const current = await readExistingFile(resolvedPath);
+        if (expectedRevision !== undefined && (!current || expectedRevision !== projectFileRevision(current.toString("utf8")))) {
+          throw new ExpertPageFileError(409, "The saved file changed while you were editing.", "file_conflict");
+        }
+        const next = Buffer.from(content, "utf8");
+        const previousStat = current ? await stat(resolvedPath) : undefined;
+        await writeMemoryFileAtomically(resolvedPath, next, {
+          exclusive: current === null, mode: previousStat && (previousStat.mode & 0o777),
+        });
+        const relativePath = toMemoryRelativePath(this.memoryRoot, resolvedPath);
+        await recordWorkFileChange(this.memoryRoot, resolvedPath, current, next, `Update ${relativePath} via UI`, previousStat);
+        return true;
       });
-      const relativePath = toMemoryRelativePath(this.memoryRoot, resolvedPath);
-      await this.recordFileChange(resolvedPath, current, next, `Update ${relativePath} via UI`, previousStat);
-      return true;
     });
   }
 
@@ -266,45 +261,41 @@ export class GatewayProjectService {
         throw new ExpertPageFileError(400, "Your work points outside the page.");
       }
       const file = path.join(directory, name);
-      try {
-        await writeMemoryFileAtomically(file, content, { exclusive: true });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-          throw new ExpertPageFileError(409, "A file with this name already exists. Choose another name.");
+      const logicalFile = path.join(this.memoryRoot, path.relative(await realpath(this.memoryRoot), file));
+      return this.changeWorkFile(logicalFile, async () => {
+        try {
+          await writeMemoryFileAtomically(file, content, { exclusive: true });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+            throw new ExpertPageFileError(409, "A file with this name already exists. Choose another name.");
+          }
+          throw error;
         }
-        throw error;
-      }
-      await this.recordFileChange(file, null, Buffer.from(content, "utf8"), `Add page file ${name}`);
+        await recordWorkFileChange(this.memoryRoot, logicalFile, null, Buffer.from(content, "utf8"), `Add page file ${name}`);
+      });
     });
   }
 
   async deleteExpertWorkFile(projectId: string, requestedPath: string): Promise<void> {
     await this.changeProjects(async () => {
       const file = await this.expertPageFile(projectId, requestedPath, true);
-      const current = await readFile(file);
-      const previousStat = await stat(file);
-      await unlink(file);
-      await this.recordFileChange(file, current, null, `Delete page file ${path.basename(file)}`, previousStat);
+      const logicalFile = path.join(this.memoryRoot, path.relative(await realpath(this.memoryRoot), file));
+      return this.changeWorkFile(logicalFile, async () => {
+        const current = await readFile(file);
+        const previousStat = await stat(file);
+        await unlink(file);
+        await recordWorkFileChange(this.memoryRoot, logicalFile, current, null, `Delete page file ${path.basename(file)}`, previousStat);
+      });
     });
   }
 
-  private async recordFileChange(file: string, before: Buffer | null, after: Buffer | null, message: string, previousStat?: Stats): Promise<void> {
+  private async changeWorkFile<T>(file: string, action: () => Promise<T>): Promise<T> {
     try {
-      await commitMemoryPathWithNewFiles(this.memoryRoot, message, toMemoryRelativePath(this.memoryRoot, file));
-    } catch {
-      const current = await readExistingFile(file);
-      // Preserve a change written by another Memory process while Git was running.
-      if (current === after || (current && after && current.equals(after))) {
-        if (before) {
-          await writeMemoryFileAtomically(file, before, {
-            exclusive: after === null, mode: previousStat && (previousStat.mode & 0o777),
-          });
-          if (previousStat) await utimes(file, previousStat.atime, previousStat.mtime);
-        } else {
-          await unlink(file);
-        }
-      }
-      throw new ExpertPageFileError(503, "File history could not be saved. Try again.");
+      return await withWorkFileLock(this.memoryRoot, file, action);
+    } catch (error) {
+      if (error instanceof WorkFileConflictError) throw new ExpertPageFileError(409, error.message);
+      if (error instanceof WorkFileHistoryError) throw new ExpertPageFileError(503, error.message);
+      throw error;
     }
   }
 
@@ -341,7 +332,9 @@ export class GatewayProjectService {
   async restoreExpertFile(projectId: string, restore: FileRestore): Promise<void> {
     await this.changeProjects(async () => {
       const file = await this.expertRestoreFile(projectId, restore.path);
-      await applyFileRestore(await realpath(this.memoryRoot), file, restore);
+      const physicalRoot = await realpath(this.memoryRoot);
+      const logicalFile = path.join(this.memoryRoot, path.relative(physicalRoot, file));
+      await this.changeWorkFile(logicalFile, () => applyFileRestore(physicalRoot, file, restore));
     });
   }
 

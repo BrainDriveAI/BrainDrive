@@ -1,7 +1,8 @@
 import path from "node:path";
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 
-import { commitMemoryChange, ensureGitReady, exportMemoryArchive, historyForPath, readFileAtCommit } from "./git.js";
+import { commitMemoryChange, commitWorkFileChange, ensureGitReady, exportMemoryArchive, historyForPath,
+  readFileAtCommit, withWorkFileLock, WorkFileConflictError } from "./git.js";
 import { ownerPermissions, type PermissionSet } from "./request-context.js";
 
 const reservedMemoryRoots = new Set([".git"]);
@@ -153,10 +154,16 @@ export async function writeMemoryFile(
 ): Promise<{ path: string; bytes_written: number }> {
   try {
     const absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
-    await mkdir(path.dirname(absolutePath), { recursive: true });
-    await writeFile(absolutePath, content, "utf8");
     await ensureGitReady(memoryRoot);
-    await commitMemoryChange(memoryRoot, `Write ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
+    await withWorkFileLock(memoryRoot, absolutePath, async (isWorkFile) => {
+      if (isWorkFile) {
+        await saveWorkFile(memoryRoot, absolutePath, await readExistingFile(absolutePath), content, "Write");
+      } else {
+        await mkdir(path.dirname(absolutePath), { recursive: true });
+        await writeFile(absolutePath, content, "utf8");
+        await commitMemoryChange(memoryRoot, `Write ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
+      }
+    });
     return { path: absolutePath, bytes_written: Buffer.byteLength(content) };
   } catch (error) {
     throw toToolFailure(error);
@@ -175,16 +182,22 @@ export async function editMemoryFile(
 
   try {
     const absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
-    const original = await readFile(absolutePath, "utf8");
-
-    if (!original.includes(find)) {
-      throw new ToolFailure("invalid_input", "Edit target not found");
-    }
-
-    const updated = original.replace(find, replace);
-    await writeFile(absolutePath, updated, "utf8");
     await ensureGitReady(memoryRoot);
-    await commitMemoryChange(memoryRoot, `Edit ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
+    await withWorkFileLock(memoryRoot, absolutePath, async (isWorkFile) => {
+      const previous = await readFile(absolutePath);
+      const original = previous.toString("utf8");
+      if (!original.includes(find)) throw new ToolFailure("invalid_input", "Edit target not found");
+      if (isWorkFile && original.indexOf(find, original.indexOf(find) + find.length) >= 0) {
+        throw new ToolFailure("invalid_input", "Edit target appears more than once; add surrounding context");
+      }
+      const updated = original.replace(find, replace);
+      if (isWorkFile) {
+        await saveWorkFile(memoryRoot, absolutePath, previous, updated, "Edit");
+      } else {
+        await writeFile(absolutePath, updated, "utf8");
+        await commitMemoryChange(memoryRoot, `Edit ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
+      }
+    });
     return { path: absolutePath, updated: true };
   } catch (error) {
     throw toToolFailure(error);
@@ -194,17 +207,62 @@ export async function editMemoryFile(
 export async function deleteMemoryPath(memoryRoot: string, requestedPath: string): Promise<{ path: string; deleted: true }> {
   try {
     const absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
-    const details = await stat(absolutePath).catch(() => null);
-    const indexTarget = details ? projectIndexTargetForDeletedPath(memoryRoot, absolutePath, details.isFile()) : null;
-    await rm(absolutePath, { recursive: true, force: true });
-    if (indexTarget) {
-      await removeProjectIndexEntry(memoryRoot, indexTarget.projectId, indexTarget.fileName);
-    }
     await ensureGitReady(memoryRoot);
-    await commitMemoryChange(memoryRoot, `Delete ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
+    await withWorkFileLock(memoryRoot, absolutePath, async () => {
+      const details = await stat(absolutePath).catch(() => null);
+      const indexTarget = details ? projectIndexTargetForDeletedPath(memoryRoot, absolutePath, details.isFile()) : null;
+      await rm(absolutePath, { recursive: true, force: true });
+      if (indexTarget) {
+        await removeProjectIndexEntry(memoryRoot, indexTarget.projectId, indexTarget.fileName);
+      }
+      await commitMemoryChange(memoryRoot, `Delete ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
+    });
     return { path: absolutePath, deleted: true };
   } catch (error) {
     throw toToolFailure(error);
+  }
+}
+
+async function readExistingFile(file: string): Promise<Buffer | null> {
+  try {
+    return await readFile(file);
+  } catch (error) {
+    if (getErrnoCode(error) === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function writeWorkFileAtomically(file: string, content: Buffer, mode: number) {
+  const directory = path.dirname(file);
+  await mkdir(directory, { recursive: true });
+  const staging = await mkdtemp(path.join(directory, ".work-file-"));
+  try {
+    const temporary = path.join(staging, "content");
+    await writeFile(temporary, content, { mode });
+    await rename(temporary, file);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
+async function saveWorkFile(memoryRoot: string, file: string, before: Buffer | null, content: string, action: string) {
+  const details = before ? await stat(file) : undefined;
+  const mode = details ? details.mode & 0o777 : 0o600;
+  const next = Buffer.from(content);
+  await writeWorkFileAtomically(file, next, mode);
+  const relative = toMemoryRelativePath(memoryRoot, file);
+  try {
+    await commitWorkFileChange(memoryRoot, relative, `${action} ${relative}`);
+  } catch {
+    if ((await readExistingFile(file))?.equals(next)) {
+      if (before && details) {
+        await writeWorkFileAtomically(file, before, mode);
+        await utimes(file, details.atime, details.mtime);
+      } else {
+        await unlink(file);
+      }
+    }
+    throw new ToolFailure("execution_failed", "File history could not be saved. Try again.");
   }
 }
 
@@ -495,6 +553,10 @@ async function projectEntryForId(documentsRoot: string, projectId: string): Prom
 export function toToolFailure(error: unknown): ToolFailure {
   if (error instanceof ToolFailure) {
     return error;
+  }
+
+  if (error instanceof WorkFileConflictError) {
+    return new ToolFailure("execution_failed", error.message);
   }
 
   const systemCode = getErrnoCode(error);
