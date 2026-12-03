@@ -13,6 +13,19 @@ import type { Project, ProjectFile } from "@/types/ui";
 
 export type ExpertPageView = "chat" | "files" | "settings";
 
+const shareCommandPrefix = "(?:(?:please|(?:can|could|would) you) )?";
+const shareCommandTarget = "(?:this|my) expert";
+const shareCommandFormat = " as (?:an? )?(?:(?:agent )?plugin(?: file)?|zip(?: file| archive)?)";
+const shareCommand = new RegExp(
+  `^${shareCommandPrefix}(?:(?:share|export) ${shareCommandTarget}(?:${shareCommandFormat})?|save ${shareCommandTarget}${shareCommandFormat})(?:,? please)?[.!?]?$`,
+  "iu",
+);
+
+export function isExpertShareCommand(message: string): boolean {
+  // Match complete, direct composer commands. Quoted text and mixed requests belong in chat.
+  return shareCommand.test(message.trim().replace(/[ \t]+/gu, " "));
+}
+
 const focus = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-bd-amber";
 const button = `min-h-11 rounded-lg border border-bd-border px-4 py-2 text-sm hover:bg-bd-bg-hover disabled:opacity-50 ${focus}`;
 const primary = `min-h-11 rounded-lg bg-bd-amber px-4 py-2 text-sm font-medium text-bd-bg-primary hover:bg-bd-amber-hover disabled:opacity-50 ${focus}`;
@@ -662,7 +675,7 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
       </details>
       <ContentSection title="Share this Expert">
           <div className="rounded-lg border border-bd-border p-5">
-            <p className="text-sm leading-relaxed text-bd-text-secondary">Save this Expert as one plugin file you can give to someone else or post on the BrainDrive forum. You see every file before saving. Only the files inside the Expert travel.</p>
+            <p className="text-sm leading-relaxed text-bd-text-secondary">Save this Expert as one plugin file you can give to someone else or post on the BrainDrive forum. You see every file before saving. In chat, type “share this Expert” to open the same review.</p>
             <button className={`${button} mt-3`} disabled={busy} onClick={() => void perform(async () => {
               const review = await reviewExpertExport(page.id);
               if (displayedPage.current === page.id) onShare(review);

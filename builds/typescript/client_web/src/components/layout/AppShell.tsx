@@ -2,12 +2,12 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { Menu } from "lucide-react";
 import { createPortal } from "react-dom";
 
-import { openBlankExpertPage, type ExpertExportReview } from "@/api/expert-adapter";
+import { openBlankExpertPage, reviewExpertExport, type ExpertExportReview } from "@/api/expert-adapter";
 import { getOnboardingStatus } from "@/api/gateway-adapter";
 import { buildInterfaceContext, type InterfaceDocumentState } from "@/api/interface-context";
 import ChatPanel from "@/components/chat/ChatPanel";
 import DocumentView from "@/components/document/DocumentView";
-import { ExpertPage, ExpertReviewCard, ShareExpertCard, type ExpertPageView } from "@/components/experts/ExpertPage";
+import { ExpertPage, ExpertReviewCard, isExpertShareCommand, ShareExpertCard, type ExpertPageView } from "@/components/experts/ExpertPage";
 import SettingsModal from "@/components/settings/SettingsModal";
 import { useProjects } from "@/hooks/useProjects";
 import { ROOT_AGENT_PROJECT_ID, isRootAgentProjectId } from "@/lib/rootAgent";
@@ -49,7 +49,9 @@ export default function AppShell({
   const [updatedExpertInstructions, setUpdatedExpertInstructions] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [showExpertInterview, setShowExpertInterview] = useState(false);
   const [startExpertInstall, setStartExpertInstall] = useState(false);
-  const [shareReview, setShareReview] = useState<ExpertExportReview | null>(null);
+  const [shareReview, setShareReview] = useState<{ pageId: string; review: ExpertExportReview } | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const pendingShareRequest = useRef<AbortController | null>(null);
   const [creatingPage, setCreatingPage] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
   const [activeFile, setActiveFile] = useState<ProjectFile | null>(null);
@@ -141,7 +143,10 @@ export default function AppShell({
     setShowExpertInterview(false);
     setStartExpertInstall(false);
     setShareReview(null);
+    setShareError(null);
   }, [selectedProjectId]);
+
+  useEffect(() => () => pendingShareRequest.current?.abort(), [selectedProjectId, activeConversationId, expertView, activeFile]);
 
   useEffect(() => {
     if (!mobileHeaderRef.current) {
@@ -319,6 +324,28 @@ export default function AppShell({
     setExpertView("chat");
   }
 
+  function handleComposerCommand(message: string, includesTransferredText: boolean): boolean {
+    if (!selectedProject?.expertInstanceId || !isExpertShareCommand(message)) return false;
+    if (includesTransferredText) {
+      setShareError("Pasted or dropped text can’t open the export review. Type your request or use Page Settings.");
+      return true;
+    }
+    setShareError(null);
+    setShareReview(null);
+    pendingShareRequest.current?.abort();
+    const request = new AbortController();
+    pendingShareRequest.current = request;
+    const pageId = selectedProject.id;
+    void reviewExpertExport(pageId, undefined, request.signal).then((review) => {
+      if (!request.signal.aborted) setShareReview({ pageId, review });
+    }).catch((error: unknown) => {
+      if (!request.signal.aborted) setShareError(error instanceof Error ? error.message : "BrainDrive couldn’t open the export review.");
+    }).finally(() => {
+      if (pendingShareRequest.current === request) pendingShareRequest.current = null;
+    });
+    return true;
+  }
+
   function handleConversationComplete() {
     refreshProjects();
 
@@ -382,7 +409,8 @@ export default function AppShell({
       }}
       onCancelInstall={() => setStartExpertInstall(false)}
       onShare={(review) => {
-        setShareReview(review);
+        setShareError(null);
+        setShareReview({ pageId: selectedProject.id, review });
         navigateExpertView("chat");
       }}
       onCreate={() => {
@@ -510,6 +538,7 @@ export default function AppShell({
           className="flex min-h-0 flex-1 flex-col overflow-hidden pt-[var(--mobile-header-height)] md:pt-0"
         >
           {pageError ? <p role="alert" className="px-4 py-2 text-sm text-red-400">{pageError}</p> : null}
+          {shareError && expertView === "chat" ? <p role="alert" className="px-4 py-2 text-sm text-red-400">{shareError}</p> : null}
           {selectedProject && isExpertPage ? (
             <div aria-label="Current place" className="shrink-0 px-4 pb-2 pt-3 sm:px-8 md:px-4 md:pb-3 md:pt-5">
               <p className="font-heading text-sm font-semibold text-bd-text-heading">{selectedProject.expertInstanceId === null ? "New page" : selectedProject.name}</p>
@@ -531,8 +560,8 @@ export default function AppShell({
               contentOverride={documentContent ?? expertContent}
               showCurrentPlace={!isExpertPage}
               showComposer={!isExpertPage || !hasUnsavedDocumentChanges}
-              hostContent={shareReview && selectedProject ? (
-                <ShareExpertCard page={selectedProject} review={shareReview} onCancel={() => setShareReview(null)} />
+              hostContent={shareReview && shareReview.pageId === selectedProject?.id ? (
+                <ShareExpertCard page={selectedProject} review={shareReview.review} onCancel={() => setShareReview(null)} />
               ) : updatedInstructions ? (
                 <p role="status" className="whitespace-pre-wrap break-words text-sm text-bd-text-primary">Updated: {updatedInstructions}</p>
               ) : selectedProject?.expertInstanceId && savedExpertPages.has(selectedProject.id) ? (
@@ -560,7 +589,9 @@ export default function AppShell({
                   </ExpertReviewCard>
                 </div>
               ) : undefined}
+              onComposerCommand={expertView === "chat" && !activeFile ? handleComposerCommand : undefined}
               onSendMessage={() => {
+                setShareError(null);
                 if (selectedProject?.expertInstanceId === null) {
                   setShowExpertInterview(true);
                 }

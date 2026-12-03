@@ -48,6 +48,7 @@ type ChatPanelProps = {
   showComposer?: boolean;
   emptyContent?: ReactNode;
   hostContent?: ReactNode;
+  onComposerCommand?: (message: string, includesTransferredText: boolean) => boolean;
   onSendMessage?: () => void;
   onOpenSettings?: () => void;
 };
@@ -95,6 +96,7 @@ export default function ChatPanel({
   showComposer = true,
   emptyContent,
   hostContent,
+  onComposerCommand,
   onSendMessage,
   onOpenSettings
 }: ChatPanelProps) {
@@ -265,6 +267,7 @@ export default function ChatPanel({
   }
 
   const composerProps = {
+    onCommand: isLoading ? undefined : onComposerCommand,
     onSend: (message: string) => {
       onSendMessage?.();
       append(message, { metadata: messageMetadata });

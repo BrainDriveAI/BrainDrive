@@ -47,6 +47,24 @@ describe("Composer", () => {
     });
   });
 
+  it("reports transferred text to local commands and resets after clearing the draft", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const onCommand = vi.fn(() => true);
+    render(<Composer onSend={onSend} onCommand={onCommand} />);
+    const textarea = screen.getByPlaceholderText("Message your BrainDrive...");
+    await user.click(textarea);
+    await user.paste("share this Expert");
+    await user.keyboard("{Enter}");
+    expect(onCommand).toHaveBeenLastCalledWith("share this Expert", true);
+
+    await user.paste("some text");
+    await user.clear(textarea);
+    await user.type(textarea, "share this Expert{Enter}");
+    expect(onCommand).toHaveBeenLastCalledWith("share this Expert", false);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it("does not expose document attachment controls", () => {
     const { container } = render(<Composer />);
 

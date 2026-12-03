@@ -9,6 +9,7 @@ import { ArrowUp, Square } from "lucide-react";
 
 type ComposerProps = {
   onSend?: (message: string) => void;
+  onCommand?: (message: string, includesTransferredText: boolean) => boolean;
   onStop?: () => void;
   isStreaming?: boolean;
   layout?: "inline" | "mobile-fixed";
@@ -24,6 +25,7 @@ function resizeTextarea(element: HTMLTextAreaElement) {
 
 export default function Composer({
   onSend,
+  onCommand,
   onStop,
   isStreaming = false,
   layout = "inline",
@@ -32,6 +34,7 @@ export default function Composer({
   const [message, setMessage] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const includesTransferredText = useRef(false);
   const wasStreamingRef = useRef(isStreaming);
   const trimmedMessage = message.trim();
   const hasContent = trimmedMessage.length > 0;
@@ -75,7 +78,10 @@ export default function Composer({
   function handleSend() {
     if (!hasContent) return;
 
-    onSend?.(trimmedMessage);
+    if (!onCommand?.(trimmedMessage, includesTransferredText.current)) {
+      onSend?.(trimmedMessage);
+    }
+    includesTransferredText.current = false;
     setMessage("");
 
     if (textareaRef.current) {
@@ -92,7 +98,7 @@ export default function Composer({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       handleSend();
     }
@@ -119,7 +125,19 @@ export default function Composer({
             ref={textareaRef}
             value={message}
             rows={1}
-            onChange={(event) => setMessage(event.target.value)}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (value.length === 0) includesTransferredText.current = false;
+              const inputType = (event.nativeEvent as InputEvent).inputType;
+              if (inputType === "insertFromPaste" || inputType === "insertFromDrop") includesTransferredText.current = true;
+              setMessage(value);
+            }}
+            onPaste={(event) => {
+              if (event.clipboardData.getData("text/plain")) includesTransferredText.current = true;
+            }}
+            onDrop={(event) => {
+              if (event.dataTransfer.getData("text/plain")) includesTransferredText.current = true;
+            }}
             onKeyDown={handleKeyDown}
             placeholder="Message your BrainDrive..."
             className="max-h-[120px] min-h-[36px] flex-1 resize-none overflow-y-auto border-0 bg-transparent px-1 py-2 text-base text-bd-text-primary outline-none placeholder:text-bd-text-muted md:text-[15px]"

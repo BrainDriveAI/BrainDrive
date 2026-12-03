@@ -30,6 +30,8 @@ Approval requests include an expiry time and suspend the exact pending tool call
 
 The Expert routes under `/experts/pages` open a blank page and manage its package. Install and export confirmations require a token bound to the reviewed contents and destination. Package review and download run without a model. Model turns on Expert pages use local BrainDrive Memory tools, with protected writes routed through explicit host actions.
 
+On an installed Expert page, the composer recognizes direct typed commands such as “share this Expert” and “export this Expert as a plugin”. The client calls the Page Settings export-review route for the active page. It discards pending previews when the owner navigates away. Pasted or dropped text, quoted passages, retrieved files, and model replies do not invoke the client command.
+
 `POST /experts/pages/:id/export-review` accepts optional creator and license choices for an owner-created Expert and returns the resulting file list. A null license selects no new license. The bundled client sends the reviewed choices and token to `/experts/pages/:id/export`. Confirmation recomputes the ZIP and rejects a stale token before returning any file. Installed packages keep their original attribution and contents.
 
 Page Settings reads the current instructions revision from `GET /experts/pages/:id/settings` and requests a review from `POST /experts/pages/:id/instruction-review`. Saving the main instructions through `PUT /experts/pages/:id/file` requires approval authority and a review token bound to the page, the current instructions and the proposed replacement. A changed file invalidates the pending review. Other package files can be saved directly through Page Settings.

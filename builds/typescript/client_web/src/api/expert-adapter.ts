@@ -40,9 +40,10 @@ function expertPagePath(id: string, action: string) {
   return `/experts/pages/${encodeURIComponent(id)}/${action}`;
 }
 
-async function callExpert(path: string, method: string, body?: object): Promise<Response> {
+async function callExpert(path: string, method: string, body?: object, signal?: AbortSignal): Promise<Response> {
   const response = await authenticatedFetch(GATEWAY_BASE_URL + path, {
     method,
+    signal,
     ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
   });
   if (!response.ok) {
@@ -114,8 +115,8 @@ export async function copyExpertWorkFile(pageId: string, file: ExpertFile): Prom
   await callExpert(expertPagePath(pageId, "copy-reference"), "POST", file);
 }
 
-export async function reviewExpertExport(pageId: string, options?: ExpertExportOptions): Promise<ExpertExportReview> {
-  return (await callExpert(expertPagePath(pageId, "export-review"), "POST", options)).json();
+export async function reviewExpertExport(pageId: string, options?: ExpertExportOptions, signal?: AbortSignal): Promise<ExpertExportReview> {
+  return (await callExpert(expertPagePath(pageId, "export-review"), "POST", options, signal)).json();
 }
 
 export async function downloadExpertExport(pageId: string, reviewToken: string, options: ExpertExportOptions): Promise<void> {
