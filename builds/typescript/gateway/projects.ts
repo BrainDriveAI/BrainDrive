@@ -276,11 +276,17 @@ export class GatewayProjectService {
     });
   }
 
-  async deleteExpertWorkFile(projectId: string, requestedPath: string): Promise<void> {
+  async deleteExpertWorkFile(projectId: string, requestedPath: string, expectedRevision: string): Promise<void> {
     await this.changeProjects(async () => {
       const file = await this.expertPageFile(projectId, requestedPath, true);
       const logicalFile = path.join(this.memoryRoot, path.relative(await realpath(this.memoryRoot), file));
-      return this.changeWorkFile(logicalFile, () => deleteWorkPath(this.memoryRoot, logicalFile));
+      return this.changeWorkFile(logicalFile, async () => {
+        const current = await readExistingFile(logicalFile);
+        if (!current || projectFileRevision(current.toString("utf8")) !== expectedRevision) {
+          throw new ExpertPageFileError(409, "This file changed. Review the latest version before deleting it.", "file_conflict");
+        }
+        await deleteWorkPath(this.memoryRoot, logicalFile);
+      });
     });
   }
 

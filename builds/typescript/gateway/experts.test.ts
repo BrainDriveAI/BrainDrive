@@ -62,6 +62,10 @@ describe("Phase 1 Expert package workflow", () => {
       { status: "rejected", reason: { statusCode: 409, code: "file_conflict" } },
     ]);
     const versions = await historyForPath(memoryRoot, absoluteFile);
+    await expect(projects.deleteExpertWorkFile(page.id, file, revision))
+      .rejects.toMatchObject({ statusCode: 409, code: "file_conflict" });
+    expect(await readFile(absoluteFile, "utf8")).toBe("First edit\n");
+    expect(await historyForPath(memoryRoot, absoluteFile)).toEqual(versions);
     const lock = path.join(memoryRoot, ".git", "index.lock");
     await writeFile(lock, "", { flag: "wx" });
     try {
@@ -69,7 +73,7 @@ describe("Phase 1 Expert package workflow", () => {
         .rejects.toMatchObject({ statusCode: 503 });
       await expect(projects.createExpertWorkFile(page.id, "second.md", "Draft"))
         .rejects.toMatchObject({ statusCode: 503 });
-      await expect(projects.deleteExpertWorkFile(page.id, file))
+      await expect(projects.deleteExpertWorkFile(page.id, file, projectFileRevision("First edit\n")))
         .rejects.toMatchObject({ statusCode: 503 });
       expect(await readFile(absoluteFile, "utf8")).toBe("First edit\n");
       await expect(readFile(path.join(path.dirname(absoluteFile), "second.md"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -286,8 +290,9 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.copyWorkFileAsReference(page.id, work, "First finding");
     await expect(experts.copyWorkFileAsReference(page.id, work, "First finding")).rejects.toThrow(/already has/);
     expect(await projects.readProjectFile(page.id, work)).toBe("First finding");
-    await expect(projects.deleteExpertWorkFile(page.id, `documents/${page.id}/spec.md`)).rejects.toThrow(/protected/);
-    await projects.deleteExpertWorkFile(page.id, work);
+    const revision = projectFileRevision("First finding");
+    await expect(projects.deleteExpertWorkFile(page.id, `documents/${page.id}/spec.md`, revision)).rejects.toThrow(/protected/);
+    await projects.deleteExpertWorkFile(page.id, work, revision);
     expect((await projects.listProjectFiles(page.id))?.files.some((file) => file.path === work)).toBe(false);
     expect((await experts.reviewExport(page.id)).expert.files).toContainEqual({
       path: "skills/research/references/findings.md",

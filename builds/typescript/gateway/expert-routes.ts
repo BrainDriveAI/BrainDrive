@@ -173,7 +173,7 @@ export async function registerExpertRoutes(
       return reply.code(400).send({ error: error.message });
     }
     if (error instanceof ExpertPageFileError) {
-      return reply.code(error.statusCode).send({ error: error.message });
+      return reply.code(error.statusCode).send({ error: error.message, code: error.code });
     }
     if (error instanceof Error && "statusCode" in error && typeof error.statusCode === "number" && error.statusCode < 500) {
       return reply.send(error);
@@ -260,7 +260,10 @@ export async function registerExpertRoutes(
 
   app.delete("/pages/:id/work-file", async (request, reply) => {
     const { id } = pageParams.parse(request.params);
-    await projects.deleteExpertWorkFile(id, workFilePath.parse(request.body).path);
+    const { path, expected_revision } = workFilePath.extend({
+      expected_revision: z.string().regex(/^[a-f0-9]{64}$/u),
+    }).parse(request.body);
+    await projects.deleteExpertWorkFile(id, path, expected_revision);
     return reply.code(204).send();
   });
 

@@ -1,5 +1,6 @@
 import { authenticatedFetch } from "./auth-adapter";
 import { GATEWAY_BASE_URL } from "./gateway-adapter";
+import { GatewayError } from "./types";
 
 export type ExpertFile = { path: string; content: string };
 export type InstallSource = "forum" | "elsewhere";
@@ -48,8 +49,8 @@ async function callExpert(path: string, method: string, body?: object, signal?: 
     ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
   });
   if (!response.ok) {
-    const failure = await response.json().catch(() => null) as { error?: string } | null;
-    throw new Error(failure?.error || "BrainDrive couldn't complete that Expert action.");
+    const failure = await response.json().catch(() => null) as { error?: string; code?: string } | null;
+    throw new GatewayError(failure?.error || "BrainDrive couldn't complete that Expert action.", response.status, failure?.code);
   }
   return response;
 }
@@ -106,8 +107,8 @@ export async function createExpertWorkFile(pageId: string, name: string, content
   await callExpert(expertPagePath(pageId, "work-file"), "POST", { name, content });
 }
 
-export async function deleteExpertWorkFile(pageId: string, path: string): Promise<void> {
-  await callExpert(expertPagePath(pageId, "work-file"), "DELETE", { path });
+export async function deleteExpertWorkFile(pageId: string, path: string, revision: string): Promise<void> {
+  await callExpert(expertPagePath(pageId, "work-file"), "DELETE", { path, expected_revision: revision });
 }
 
 export async function getExpertFileHistory(pageId: string, path: string): Promise<{ versions: ExpertFileVersion[] }> {

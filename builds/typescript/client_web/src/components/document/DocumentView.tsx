@@ -52,13 +52,13 @@ export default function DocumentView({
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [hasConflict, setHasConflict] = useState(false);
+  const [conflictAction, setConflictAction] = useState<"save" | "delete" | null>(null);
   const [latestSaved, setLatestSaved] = useState<FileContentResponse | null>(null);
   const [showDiscardConfirmation, setShowDiscardConfirmation] = useState(false);
   const [hasSavedChanges, setHasSavedChanges] = useState(false);
   const [versions, setVersions] = useState<ExpertFileVersion[] | null>(null);
   const [earlier, setEarlier] = useState<{ date: string; content: string } | null>(null);
-  const [confirmAction, setConfirmAction] = useState<"copy" | "delete" | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"copy" | { revision: string } | null>(null);
   const [fileNotice, setFileNotice] = useState("");
   const [fileActionBusy, setFileActionBusy] = useState(false);
 
@@ -77,8 +77,10 @@ export default function DocumentView({
       setDraft(nextContent.content);
       onStateChange?.("viewing");
       onDirtyChange?.(false);
+      return true;
     } catch (loadError) {
       setError(getErrorMessage(loadError));
+      return false;
     } finally {
       setIsLoading(false);
     }
@@ -89,8 +91,9 @@ export default function DocumentView({
     setContent("");
     setRevision(undefined);
     setDraft("");
-    setHasConflict(false);
+    setConflictAction(null);
     setLatestSaved(null);
+    setConfirmAction(null);
     setError(null);
     void loadContent();
   }, [loadContent]);
@@ -98,7 +101,7 @@ export default function DocumentView({
   async function handleSave() {
     setIsSaving(true);
     setError(null);
-    setHasConflict(false);
+    setConflictAction(null);
     setLatestSaved(null);
 
     try {
@@ -111,7 +114,7 @@ export default function DocumentView({
       onFileChanged?.();
     } catch (saveError) {
       const message = getErrorMessage(saveError);
-      setHasConflict(saveError instanceof GatewayError && saveError.code === "file_conflict");
+      setConflictAction(saveError instanceof GatewayError && saveError.code === "file_conflict" ? "save" : null);
       setError(
         /401|403|auth|permission|session|unauthorized/i.test(message)
           ? "Your session no longer allows this edit. Your changes are still here. Sign in again, then choose Save again."
@@ -125,7 +128,7 @@ export default function DocumentView({
   function handleCancel() {
     setDraft(content);
     setError(null);
-    setHasConflict(false);
+    setConflictAction(null);
     setLatestSaved(null);
     setIsEditing(false);
     onStateChange?.("viewing");
@@ -182,10 +185,32 @@ export default function DocumentView({
         await copyExpertWorkFile(projectId, { path: file.path, content });
         setConfirmAction(null);
         setFileNotice("A copy is now inside this Expert, listed in Page Settings. It will travel when you share the Expert.");
-      } else if (confirmAction === "delete") {
-        await deleteExpertWorkFile(projectId, file.path);
+      } else if (confirmAction) {
+        try {
+          await deleteExpertWorkFile(projectId, file.path, confirmAction.revision);
+        } catch (failure) {
+          if (failure instanceof GatewayError && failure.code === "file_conflict") {
+            setConfirmAction(null);
+            setConflictAction("delete");
+          }
+          throw failure;
+        }
         onFileChanged?.();
         onBack();
+      }
+    });
+  }
+
+  function reviewLatestSavedVersion() {
+    void runFileAction(async () => {
+      if (conflictAction === "delete") {
+        if (await loadContent()) {
+          setEarlier(null);
+          setVersions(null);
+          setConflictAction(null);
+        }
+      } else {
+        setLatestSaved(await readFileContent(projectId, file.path));
       }
     });
   }
@@ -240,7 +265,7 @@ export default function DocumentView({
                   type="button"
                   size="sm"
                   onClick={handleSave}
-                  disabled={isSaving || fileActionBusy || hasConflict}
+                  disabled={isSaving || fileActionBusy || conflictAction === "save"}
                   className="bg-bd-amber text-bd-bg-primary hover:bg-bd-amber-hover"
                 >
                   {isSaving ? <LoaderCircle size={16} className="animate-spin" /> : <Save size={16} />}
@@ -253,7 +278,7 @@ export default function DocumentView({
                 variant="ghost"
                 size="sm"
                 onClick={startEditing}
-                disabled={isLoading || fileActionBusy}
+                disabled={isLoading || fileActionBusy || conflictAction === "delete"}
                 className="text-bd-text-secondary hover:bg-bd-bg-secondary hover:text-bd-text-heading"
               >
                 <PencilLine size={16} />
@@ -272,8 +297,8 @@ export default function DocumentView({
                   onClick={() => setConfirmAction("copy")} className="text-bd-text-secondary hover:bg-bd-bg-secondary hover:text-bd-text-heading">
                   <Plus size={16} /> Put inside the Expert
                 </Button>
-                <Button type="button" variant="ghost" size="sm" disabled={isLoading || fileActionBusy}
-                  onClick={() => setConfirmAction("delete")} className="text-bd-danger hover:bg-bd-danger-bg">
+                <Button type="button" variant="ghost" size="sm" disabled={isLoading || fileActionBusy || !revision || conflictAction === "delete"}
+                  onClick={() => revision && setConfirmAction({ revision })} className="text-bd-danger hover:bg-bd-danger-bg">
                   <Trash2 size={16} /> Delete file
                 </Button>
               </>
@@ -330,15 +355,15 @@ export default function DocumentView({
         style={{ WebkitOverflowScrolling: "touch", touchAction: "pan-y" }}
       >
         <div className="mx-auto flex h-full w-full max-w-[780px] flex-col">
-          {error && (
+          {(error || conflictAction) && (
             <div role="alert" className="mb-4 flex items-start gap-3 rounded-xl border border-bd-danger-border bg-bd-danger-bg px-4 py-3 text-sm text-bd-danger">
               <AlertCircle size={16} className="mt-0.5 shrink-0" />
               <div className="min-w-0 flex-1">
-                <div>{error}</div>
-                {hasConflict ? (
+                {error ? <div>{error}</div> : null}
+                {conflictAction ? (
                   <Button type="button" variant="outline" size="sm" disabled={fileActionBusy}
                     className="mt-2"
-                    onClick={() => void runFileAction(async () => setLatestSaved(await readFileContent(projectId, file.path)))}>
+                    onClick={reviewLatestSavedVersion}>
                     Review latest saved version
                   </Button>
                 ) : null}
@@ -354,7 +379,7 @@ export default function DocumentView({
                 setContent(latestSaved.content);
                 setRevision(latestSaved.revision);
                 setLatestSaved(null);
-                setHasConflict(false);
+                setConflictAction(null);
                 onDirtyChange?.(draft !== latestSaved.content);
               }}>Keep editing against this version</Button>
             </section>
