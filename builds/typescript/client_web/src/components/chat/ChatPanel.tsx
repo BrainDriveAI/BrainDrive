@@ -5,7 +5,7 @@ import { getConversation, type ConversationDetail } from "@/api/gateway-adapter"
 import { storedPageWorkNotice } from "@/api/page-work-notice";
 import type { ConversationReview } from "@/api/types";
 import { useGatewayChat } from "@/api/useGatewayChat";
-import { ExpertReviewCard } from "@/components/experts/ExpertPage";
+import { ExpertReviewCard, ExpertSavedNotice } from "@/components/experts/ExpertPage";
 import { isRootAgentProjectId } from "@/lib/rootAgent";
 import { projectDisplayLabel } from "@/components/layout/sidebar-labels";
 import type { Message } from "@/types/ui";
@@ -53,6 +53,8 @@ type ChatPanelProps = {
   showComposer?: boolean;
   emptyContent?: ReactNode;
   hostContent?: ReactNode;
+  liveReviewOutcome?: string;
+  onOpenExpertInstructions?: () => void;
   expertInstallIntro?: { needsModelSetup: boolean };
   onComposerCommand?: (message: string, includesTransferredText: boolean) => boolean;
   onSendMessage?: () => boolean | void;
@@ -139,6 +141,8 @@ export default function ChatPanel({
   showComposer = true,
   emptyContent,
   hostContent,
+  liveReviewOutcome,
+  onOpenExpertInstructions,
   expertInstallIntro,
   onComposerCommand,
   onSendMessage,
@@ -277,6 +281,12 @@ export default function ChatPanel({
   const visibleRecoveryMessage = isProviderError
     ? "The model connection was interrupted. Try again, or open BrainDrive settings if this keeps happening."
     : visibleChatError;
+  const archivedReviews = history?.id === activeConversationId && history?.reviews
+    ? history.reviews.map((review) => ({ review, text: savedReviewText(review, history) }))
+    : [];
+  const liveReviewCopy = liveReviewOutcome
+    ? [...archivedReviews].reverse().find(({ text }) => text === liveReviewOutcome)
+    : undefined;
   const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading && !hostContent;
   const shouldShowConversation = contentOverride === undefined;
 
@@ -410,10 +420,12 @@ export default function ChatPanel({
               typingStatus={typingStatus}
             >
               {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
-              {history?.id === activeConversationId && history?.reviews?.map((review) =>
-                <ExpertReviewCard key={review.request_id} label={reviewLabel(review.tool_name)} tone="plain">
-                  <p role="status" className="whitespace-pre-wrap break-words">{savedReviewText(review, history)}</p>
-                </ExpertReviewCard>
+              {archivedReviews.filter((entry) => entry !== liveReviewCopy).map(({ review, text }) =>
+                review.tool_name === "expert_save_draft" && text === "Your Expert is saved." && onOpenExpertInstructions
+                  ? <ExpertSavedNotice key={review.request_id} onOpenInstructions={onOpenExpertInstructions} />
+                  : <ExpertReviewCard key={review.request_id} label={reviewLabel(review.tool_name)} tone="plain">
+                      <p role="status" className="whitespace-pre-wrap break-words">{text}</p>
+                    </ExpertReviewCard>
               )}
               {pendingApprovals.map((approval) => {
                 const draft = approval.toolName === "expert_save_draft";

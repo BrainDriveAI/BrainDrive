@@ -500,6 +500,14 @@ export function ExpertReviewCard({ label, children, tone = "review" }: { label: 
   </section>;
 }
 
+export function ExpertSavedNotice({ onOpenInstructions }: { onOpenInstructions: () => void }) {
+  return <ExpertReviewCard label="From BrainDrive" tone="plain">
+    <h2 className="font-heading text-base text-bd-text-heading">Your Expert is saved.</h2>
+    <p>Its instructions are in this page’s Settings, where you can read and change them. Give it a real task to try it out.</p>
+    <button type="button" className={button} onClick={onOpenInstructions}>Open instructions</button>
+  </ExpertReviewCard>;
+}
+
 function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstructions }: {
   page: Project; onDeleted: () => void; onDirtyChange: (dirty: boolean) => void; onShare: (review: ExpertExportReview) => void;
   openInstructions: boolean;

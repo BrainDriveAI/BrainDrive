@@ -8,7 +8,7 @@ import { buildInterfaceContext, type InterfaceDocumentState } from "@/api/interf
 import type { GatewayOnboardingStatus } from "@/api/types";
 import ChatPanel from "@/components/chat/ChatPanel";
 import DocumentView from "@/components/document/DocumentView";
-import { ExpertPage, ExpertReviewCard, isExpertShareCommand, ShareExpertCard, type ExpertPageView } from "@/components/experts/ExpertPage";
+import { ExpertPage, ExpertReviewCard, ExpertSavedNotice, isExpertShareCommand, ShareExpertCard, type ExpertPageView } from "@/components/experts/ExpertPage";
 import SettingsModal from "@/components/settings/SettingsModal";
 import { useProjects } from "@/hooks/useProjects";
 import { ROOT_AGENT_PROJECT_ID, isRootAgentProjectId } from "@/lib/rootAgent";
@@ -115,6 +115,11 @@ export default function AppShell({
   const chatDraftKey = selectedProjectId ?? null;
   const isExpertPage = selectedProject?.expertInstanceId !== undefined;
   const updatedInstructions = selectedProject ? updatedExpertInstructions.get(selectedProject.id) : undefined;
+  const showShareReview = shareReview && shareReview.pageId === selectedProject?.id;
+  const showSavedNotice = Boolean(selectedProject?.expertInstanceId && savedExpertPages.has(selectedProject.id));
+  const liveReviewOutcome = showShareReview ? undefined
+    : updatedInstructions ? `Updated: ${updatedInstructions}`
+    : showSavedNotice ? "Your Expert is saved." : undefined;
   const blankInterview = expertInterview ?? (activeConversationId ? "typed" : null);
   const showModelSetupReply = modelSetupNeeded && modelSetupPage === (selectedProjectId ?? ROOT_AGENT_PROJECT_ID);
 
@@ -616,19 +621,15 @@ export default function AppShell({
               showComposer={(!selectedProjectId || Boolean(selectedProject)) && (!isExpertPage || !hasUnsavedDocumentChanges)}
               expertInstallIntro={selectedProject?.expertInstanceId && pendingExpertIntroductions.has(selectedProject.id)
                 ? { needsModelSetup: modelSetupNeeded } : undefined}
-              hostContent={shareReview && shareReview.pageId === selectedProject?.id ? (
+              liveReviewOutcome={liveReviewOutcome}
+              onOpenExpertInstructions={selectedProject?.expertInstanceId
+                ? () => navigateExpertView("settings", true) : undefined}
+              hostContent={showShareReview ? (
                 <ShareExpertCard page={selectedProject} review={shareReview.review} onCancel={() => setShareReview(null)} />
               ) : updatedInstructions ? (
-                <p role="status" className="whitespace-pre-wrap break-words text-sm text-bd-text-primary">Updated: {updatedInstructions}</p>
-              ) : selectedProject?.expertInstanceId && savedExpertPages.has(selectedProject.id) ? (
-                <ExpertReviewCard label="From BrainDrive" tone="plain">
-                  <h2 className="font-heading text-base text-bd-text-heading">Your Expert is saved.</h2>
-                  <p>Its instructions are in this page’s Settings, where you can read and change them. Give it a real task to try it out.</p>
-                  <button type="button" onClick={() => navigateExpertView("settings", true)}
-                    className="min-h-11 rounded-md border border-bd-border px-3 py-2 text-sm text-bd-text-primary">
-                    Open instructions
-                  </button>
-                </ExpertReviewCard>
+                <p role="status" className="whitespace-pre-wrap break-words text-sm text-bd-text-primary">{liveReviewOutcome}</p>
+              ) : showSavedNotice ? (
+                <ExpertSavedNotice onOpenInstructions={() => navigateExpertView("settings", true)} />
               ) : modelSetupReply ?? (selectedProject?.expertInstanceId === null && blankInterview ? (
                 <ExpertReviewCard label="From BrainDrive" tone="plain">
                   <p>{blankInterview === "typed"
