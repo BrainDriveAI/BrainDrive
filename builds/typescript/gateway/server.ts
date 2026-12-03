@@ -954,14 +954,7 @@ export async function buildServer(rootDir = process.cwd()) {
     const turnExecutor = new ToolExecutor(chatTools, { authService, requireDurableAudit: true });
     const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);
     if (isStarterTurn) {
-      const starter = await readFile(starterFile, "utf8").catch(() => "");
-      expertInstructions = [
-        "You are helping the owner create an Expert for this blank page.",
-        "Use what the owner has already told you or saved in Memory. Ask one necessary question at a time.",
-        "Offer a draft where possible. If the owner asks to write it now, draft from the information available.",
-        "Use expert_save_draft to propose the exact name, purpose, and instructions. The owner must approve before anything is saved.",
-        starter,
-      ].join("\n");
+      expertInstructions = await experts.starterGuidance();
     }
     const conversationSkillIds = conversations.getConversationSkills(conversationId) ?? [];
     const projectSkillIds = projectId ? (await projects.getProjectSkills(projectId)) ?? [] : [];

@@ -6,7 +6,7 @@ export type ExpertFile = { path: string; content: string };
 export type InstallSource = "forum" | "elsewhere";
 export type ExpertDraft = { name: string; description: string; instructions: string };
 export type ExpertInstallReview = {
-  manifest: { name: string; author?: { name?: string }; license?: string };
+  manifest: { name: string; description?: string; author?: { name?: string }; license?: string };
   instructions_path: string;
   skills: { name: string; description: string; path: string }[];
   files: ExpertFile[];

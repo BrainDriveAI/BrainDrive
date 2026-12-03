@@ -23,6 +23,8 @@ import { refreshYourPages } from "../memory/your-pages.js";
 import { GatewayProjectService, type GatewayProject } from "./projects.js";
 
 const transactionFolder = "preferences/expert-transactions";
+const previousPageGuidanceDigest = "a80f0acf39f6bad23922c4dca377488dc01633070d0ff2fc8378d3eb4dd1aca9";
+const previousStarterDigest = "0396c8b37112ac17434315fb39e9a2cb6169c04ac7b8b7697340ced546be3063";
 const previousSkillGuidanceDigest = "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31";
 const transactionSchema = z.object({ page_id: z.uuid(), instance_id: z.uuid() }).strict();
 const installRecordSchema = z.object({
@@ -41,6 +43,7 @@ const blankPageFiles = [
   ["journal.md", `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n`],
 ] as const;
 type PageFiles = ReadonlyArray<readonly [typeof blankPageFiles[number][0], string]>;
+export type ExpertInitialWork = { goal: string; first_step: string; journal: string };
 type BundledExperts = {
   starter: string;
   skillGuidance: string;
@@ -95,7 +98,7 @@ async function seedStarterFile(memoryRoot: string, relativePath: string, content
       const digest = createHash("sha256").update(previous.replace(/\r\n/gu, "\n")).digest("hex");
       if (digest === priorDigest) {
         await writeMemoryFileAtomically(target, content);
-        await commitMemoryChange(memoryRoot, "Update bundled Expert skill guidance", relativePath).catch(() => {});
+        await commitMemoryChange(memoryRoot, `Update bundled guidance: ${relativePath}`, relativePath).catch(() => {});
       }
     }
     return;
@@ -166,10 +169,10 @@ export class GatewayExpertService {
     await this.change(async () => {
       await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance, previousSkillGuidanceDigest);
       await seedStarterFile(this.memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH, bundled.sourceGuidance);
-      await seedStarterFile(this.memoryRoot, EXPERT_PAGE_GUIDANCE_PATH, bundled.pageGuidance);
+      await seedStarterFile(this.memoryRoot, EXPERT_PAGE_GUIDANCE_PATH, bundled.pageGuidance, previousPageGuidanceDigest);
+      await seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter, previousStarterDigest);
       await provisionDefaultExperts(this.memoryRoot, {
         fresh,
-        prepare: () => seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter),
         provision: async (name, identity) => {
           if (omittedInstances?.has(identity.instance_id)) return;
           const page = await this.projects.createBlankExpertPage(identity.page_id);
@@ -218,11 +221,22 @@ export class GatewayExpertService {
     });
   }
 
-  async create(pageId: string, name: string, description: string, instructions: string) {
+  async create(pageId: string, name: string, description: string, instructions: string, work?: ExpertInitialWork) {
     return this.change(async () => {
       await this.requireBlankPage(pageId);
-      return this.finish(pageId, await this.availableName(name), newExpertFiles(slug(name), description, instructions), "owner_created");
+      const date = new Date().toISOString().slice(0, 10);
+      const files: PageFiles = work ? [
+        ["spec.md", `# Your Goals\n\n${work.goal}\n`],
+        ["plan.md", `# Your Plan\n\n${work.first_step}\n`],
+        ["journal.md", `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n\n## ${date} - First save\n\n- Entry: ${work.journal}\n`],
+      ] : blankPageFiles;
+      return this.finish(pageId, await this.availableName(name), newExpertFiles(slug(name), description, instructions),
+        "owner_created", undefined, files);
     });
+  }
+
+  async starterGuidance(): Promise<string> {
+    return this.readStarterGuidance(EXPERT_STARTER_PATH);
   }
 
   async settings(pageId: string) {

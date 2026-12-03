@@ -14,6 +14,8 @@ When handing off the first saved plan, add a dated starting snapshot to Your Jou
 
 ## Keep journal corrections and routing precise
 
+When the owner gives separate facts for several files at once, keep the goal, current state, constraints and success criteria in Goals. Keep action wording, schedule and decisions in Plan. Put the follow-up event itself in Journal and cross-page preferences in Your Profile. Reference the other files by name where the context matters. The initial dated handoff snapshot records the starting point and first action when completing a first interview. For later updates, record the reported event and any reason for the change without copying unrelated goal, plan, or Profile facts.
+
 When an owner asks to correct an entry, read the journal and check that the description matches exactly one entry. If two entries fit or none can be identified, ask one specific question that would identify the entry, using relevant dates or details. Wait before writing. Once it is clear, use `memory_edit` with a unique excerpt and change only the intended entry. Keep the rest of the file.
 
 Keep the check-in in its original entry when the owner corrects it. If the same incorrect fact was also saved in Goals or Plan, include `journal_correction` in `memory_update_page_work`. Use a distinctive phrase from the original entry as `entry_contains`, then copy the old fact into `find` and give its replacement. The tool updates occurrences within that single entry only. If the tool cannot match the target, read the files and retry with `journal_correction`, or ask the owner to clarify. Keep future targets unless the owner changed them. Omit any phrase the owner said to drop from all Memory writes, including notes about the correction.

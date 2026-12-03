@@ -351,6 +351,7 @@ function BlankExpertPage({
       ) : result && review ? (
         <>
           <h2 className="font-heading text-lg text-bd-text-heading">Review {result.page_name}</h2>
+          <p className="whitespace-pre-wrap break-words">{result.manifest.description?.trim() || "This Expert has no description. Read its instructions below."}</p>
           <p className="font-semibold text-bd-text-heading">These instructions will guide this page’s Expert.</p>
           <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-bd-bg-primary p-3 text-xs leading-relaxed">
             {result.files.find((file) => file.path === result.instructions_path)?.content}
@@ -389,7 +390,7 @@ function BlankExpertPage({
         <>
           <p>Install an Expert from the BrainDrive community forum.</p>
           <p className="text-sm text-bd-text-secondary">
-            Experts posted on the <a href="https://community.braindrive.ai" target="_blank" rel="noreferrer" className="text-bd-amber underline underline-offset-2">BrainDrive forum</a> have been reviewed by the BrainDrive team,
+            Experts posted on the <a href="https://community.braindrive.ai" target="_blank" rel="noreferrer" className="text-bd-amber underline underline-offset-2">BrainDrive forum (community.braindrive.ai)</a> have been reviewed by the BrainDrive team,
             including an AI review. Download the file from the post, then choose it here.
           </p>
           {!elsewhere && <button className={primary} disabled={busy} onClick={() => {
@@ -404,7 +405,11 @@ function BlankExpertPage({
           {elsewhere ? (
             <div className="space-y-2 rounded-lg border border-bd-amber/60 p-3 text-sm">
               <p className="text-bd-amber">BrainDrive has not reviewed files from anywhere else, including GitHub.</p>
-              <p>An Expert can read Your Memory and shape what the AI tells you. Only install it if you trust who made it.</p>
+              <ul className="list-disc space-y-1 pl-5">
+                <li>It can read all of Your Memory.</li>
+                <li>It can shape what the AI tells you, and may try to get you to open a link or share a file.</li>
+                <li>Only install it if you trust who made it.</li>
+              </ul>
               <label>
                 <input type="checkbox" checked={understood} onChange={(event) => setUnderstood(event.target.checked)} />
                 {" "}I understand. Install at my own risk.

@@ -12,7 +12,7 @@ import { DEFAULT_EXPERTS, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_
 import { initializeMemoryLayout } from "../memory/init.js";
 import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
 import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
-import { expertFileRestoreTool, expertInstructionChangeTool } from "./expert-routes.js";
+import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool } from "./expert-routes.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
 import { GatewayProjectService, projectFileRevision } from "./projects.js";
 
@@ -143,6 +143,31 @@ describe("Phase 1 Expert package workflow", () => {
     ]);
     expect((await experts.settings(second.id)).record.acquisition_source).toBe("installed");
     expect(await experts.instructions(second.id)).toBe(await experts.instructions(first.id));
+  });
+
+  it("reviews the exact first-save files and stores them as page work outside the Expert package", async () => {
+    const blank = await projects.createBlankExpertPage();
+    const tool = expertDraftTool(experts, blank.id);
+    const draft = {
+      name: "Puzzle Swap", description: "Organize a neighborhood exchange.", instructions: "Track exchanges.",
+      work: {
+        goal: "Help neighbors exchange puzzles fairly.",
+        first_step: "List the five puzzles available for the first swap.",
+        journal: "Meeting frequency is undecided.",
+      },
+    };
+    expect(await tool.approvalSummary?.(draft)).toContain(draft.work.journal);
+    expect(await projects.listProjectFiles(blank.id)).toEqual({ files: [] });
+    const auth = { permissions: { administration: true, memory_access: true } } as AuthContext;
+    await expect(tool.execute({ memoryRoot, auth, correlationId: "first-save" }, draft))
+      .resolves.toMatchObject({ page_id: blank.id, saved: true });
+    const dir = path.join(memoryRoot, "documents", blank.id);
+    expect(await readFile(path.join(dir, "spec.md"), "utf8")).toBe(`# Your Goals\n\n${draft.work.goal}\n`);
+    expect(await readFile(path.join(dir, "plan.md"), "utf8")).toBe(`# Your Plan\n\n${draft.work.first_step}\n`);
+    expect(await readFile(path.join(dir, "journal.md"), "utf8")).toContain(`- Entry: ${draft.work.journal}`);
+    const preview = await experts.reviewExport(blank.id);
+    expect((await readExpertArchive(preview.archive)).files.map((file) => file.path))
+      .toEqual(["plugin.json", "skills/puzzle-swap/SKILL.md"]);
   });
 
   it("allows shipped BrainDrive contents and blocks altered or unrecognized packages claiming that creator", async () => {
@@ -426,7 +451,6 @@ describe("Phase 1 Expert package workflow", () => {
     const first = new Set<string>();
     await expect(provisionDefaultExperts(memoryRoot, {
       fresh: true,
-      prepare: async () => {},
       provision: async (name) => {
         first.add(name);
         if (name === "career") {
@@ -523,7 +547,7 @@ describe("Phase 1 Expert package workflow", () => {
     await commitMemoryChange(memoryRoot, "Record previous Expert skill guidance");
     await experts.provisionBundled(bundled!, false);
     expect(await readFile(skillGuidance, "utf8")).toBe(bundled!.skillGuidance);
-    expect((await historyForPath(memoryRoot, skillGuidance))[0]?.message).toBe("Update bundled Expert skill guidance");
+    expect((await historyForPath(memoryRoot, skillGuidance))[0]?.message).toBe(`Update bundled guidance: ${EXPERT_SKILL_GUIDANCE_PATH}`);
     await writeFile(sourceGuidance, "Owner-edited source guidance\n");
     await writeFile(skillGuidance, "Owner-edited skill guidance\n");
     await experts.provisionBundled(bundled!, false);

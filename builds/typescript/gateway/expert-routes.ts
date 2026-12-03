@@ -15,6 +15,14 @@ const createRequest = z.object({
   description: z.string().trim().min(1).max(1024),
   instructions: z.string().trim().min(1).max(240_000),
 });
+const workLine = z.string().trim().min(1).max(2000).regex(/^[^\x00-\x1f\x7f]+$/u);
+const draftRequest = createRequest.extend({
+  work: z.object({
+    goal: workLine,
+    first_step: workLine,
+    journal: workLine,
+  }).strict(),
+});
 const token = z.string().regex(/^[a-f0-9]{64}$/u);
 const encodedLimit = 4 * Math.ceil(EXPERT_ARCHIVE_LIMIT / 3);
 const archiveRequest = z.object({
@@ -42,20 +50,32 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
           maxLength: 12000,
           description: "Complete instructions for future turns. Preserve the owner's explicit formatting, where and when to apply it, and any exact wording.",
         },
+        work: {
+          type: "object",
+          properties: {
+            goal: { type: "string", maxLength: 2000, description: "The provisional goal in one line. Mark unconfirmed assumptions." },
+            first_step: { type: "string", maxLength: 2000, description: "One concrete immediate next step, with any unconfirmed timing clearly marked." },
+            journal: { type: "string", maxLength: 2000, description: "A one-line opening Journal note specific to the Expert’s job, including any open assumption." },
+          },
+          required: ["goal", "first_step", "journal"],
+          additionalProperties: false,
+        },
       },
-      required: ["name", "description", "instructions"],
+      required: ["name", "description", "instructions", "work"],
+      additionalProperties: false,
     },
     approvalSummary: (input) => {
-      const parsed = createRequest.safeParse(input);
-      return parsed.success
-        ? `${parsed.data.name}\n${parsed.data.description}\n\n${parsed.data.instructions}`
-        : "The proposed draft is incomplete.";
+      const parsed = draftRequest.safeParse(input);
+      if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Include the Expert's instructions, goal, first step, and opening Journal note.");
+      const { name, description, instructions, work } = parsed.data;
+      return [name, description, `Instructions: ${instructions}`, `Your Goals: ${work.goal}`,
+        `Your Plan: ${work.first_step}`, `Your Journal: ${work.journal}`].join("\n\n");
     },
     execute: async (context, input) => {
       authorize(context.auth, "administration");
       authorize(context.auth, "memory_access");
-      const draft = createRequest.parse(input);
-      const page = await experts.create(pageId, draft.name, draft.description, draft.instructions);
+      const draft = draftRequest.parse(input);
+      const page = await experts.create(pageId, draft.name, draft.description, draft.instructions, draft.work);
       return { page_id: page.id, name: page.name, saved: true };
     },
   };

@@ -92,10 +92,17 @@ function checkContentPath(fileName: string): void {
   const leaf = parts.at(-1) ?? "";
   const openAiMetadata = parts.length === 4 && parts[0] === "skills" &&
     parts[2] === "agents" && leaf === "openai.yaml";
-  if ((!openAiMetadata && parts.some((part) => /^(?:agents|commands|hooks|lsp|bin|scripts)$/u.test(part))) ||
-      /^(?:\.?mcp|\.?lsp)\.json$/u.test(leaf) ||
-      /\.(?:zip|gz|tar|tgz|xz|bz2|rar|7z|exe|dll|so|dylib|bat|cmd|com|msi|app|py|sh|bash|zsh|js|mjs|cjs|ts|ps1|rb|pl|php|wasm|jar|class|lnk|desktop)$/u.test(leaf)) {
-    invalid("Experts cannot include executable components, scripts, or nested archives.");
+  if (parts.some((part) => part === "scripts" || part === "bin") ||
+      /\.(?:exe|dll|so|dylib|bat|cmd|com|msi|app|py|sh|bash|zsh|js|mjs|cjs|ts|ps1|rb|pl|php|wasm|jar|class|lnk|desktop)$/u.test(leaf)) {
+    invalid("Scripts are not supported in this version.");
+  }
+  const component = parts.find((part) => /^(?:agents|commands|hooks|mcp|lsp)$/u.test(part)) ??
+    leaf.match(/^\.?(mcp|lsp)\.json$/u)?.[1];
+  if (component && !openAiMetadata) {
+    invalid(`The Expert contains ${component}. This version installs skills only.`);
+  }
+  if (/\.(?:zip|gz|tar|tgz|xz|bz2|rar|7z)$/u.test(leaf)) {
+    invalid("Experts cannot include nested archives.");
   }
 }
 

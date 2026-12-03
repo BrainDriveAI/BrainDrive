@@ -72,3 +72,5 @@ When the in-process first-party memory file tool source is configured, its built
 General audit logs default under memory `diagnostics/audit`; optional prompt audits use `diagnostics/prompt-audit`. Both are memory data and can enter exports/backups. Path validation is not a claim of sandbox-grade or symlink-proof filesystem isolation.
 
 Source evidence: `builds/typescript/memory/{init,paths,history,export,backup,backup-git,backup-restore,migration}.ts`, `builds/typescript/secrets/{paths,key-provider,crypto,vault,resolver}.ts`, gateway backup/import routes and schedulers, in-process first-party memory file tools, and their tests. Safe verification uses unit tests with synthetic temporary roots; it does not read owner state.
+
+The shared BrainDrive Starter is stored at `starter/starter.md`. Initialization refreshes the recognized prior bundled copy and preserves owner-edited text. The Expert’s first-save transaction writes the approved page files together with the package and install record. Page work remains in `documents/`.

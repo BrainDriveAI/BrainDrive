@@ -431,7 +431,7 @@ export default function AppShell({
     />
   ) : undefined;
 
-  const modelSetupReply = showModelSetupReply ? (
+  const modelSetupReply = (showModelSetupReply || (modelSetupNeeded && selectedProject?.expertInstanceId === null && !blankInterview)) ? (
     <ExpertReviewCard label="From BrainDrive" tone="plain">
       <div aria-live="polite" className="space-y-3">
         <h2 className="font-heading text-base text-bd-text-heading">Choose a model to get started</h2>
@@ -639,18 +639,19 @@ export default function AppShell({
                     <li>Follow your instructions.</li>
                     <li>Work from files you give it.</li>
                     <li>Learn how you like a task done and do it that way every time.</li>
-                    <li>Use what’s already in your BrainDrive.</li>
+                    <li>Use what is already in your BrainDrive.</li>
                   </ul>
                   <p>Coming later: looking things up on the web, connecting to your other apps, and working on its own.</p>
+                  {blankInterview === "create" ? <p>What would you like it to help with?</p> : null}
                   {modelSetupNeeded ? (
                     <>
-                      <p>Set up a model in BrainDrive settings to continue the interview.</p>
+                      <p>Set up a model in BrainDrive Settings to continue the interview.</p>
                       <button type="button" onClick={() => setIsSettingsOpen(true)}
                         className="min-h-11 rounded-md border border-bd-border px-3 py-2 text-sm text-bd-text-primary">
                         Open Settings
                       </button>
                     </>
-                  ) : blankInterview === "create" ? <p>What would you like it to help with?</p> : null}
+                  ) : null}
                 </ExpertReviewCard>
               ) : undefined)}
               onComposerCommand={expertView === "chat" && !activeFile ? handleComposerCommand : undefined}

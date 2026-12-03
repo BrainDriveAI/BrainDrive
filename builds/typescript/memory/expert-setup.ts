@@ -113,7 +113,6 @@ export async function provisionDefaultExperts(
   memoryRoot: string,
   options: {
     fresh: boolean;
-    prepare: () => Promise<void>;
     provision: (name: DefaultExpertName, identity: z.infer<typeof identitySchema>) => Promise<void>;
   },
 ): Promise<ExpertSetupRecord | null> {
@@ -121,7 +120,6 @@ export async function provisionDefaultExperts(
   if (!record || record.status === "complete") {
     return record;
   }
-  await options.prepare();
   for (const name of DEFAULT_EXPERTS) {
     await options.provision(name, record.defaults[name]);
   }
