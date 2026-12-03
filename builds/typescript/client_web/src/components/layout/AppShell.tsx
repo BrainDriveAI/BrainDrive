@@ -641,7 +641,11 @@ export default function AppShell({
                     <li>Learn how you like a task done and do it that way every time.</li>
                     <li>Use what is already in your BrainDrive.</li>
                   </ul>
-                  <p>Coming later: looking things up on the web, connecting to your other apps, and working on its own.</p>
+                  <p>
+                    <span>Coming later: looking things up on the web, connecting to your other apps, and working on its own.</span>{" "}
+                    <a href="https://community.braindrive.ai" target="_blank" rel="noreferrer"
+                      className="text-bd-amber underline underline-offset-2">BrainDrive community forum</a>
+                  </p>
                   {blankInterview === "create" ? <p>What would you like it to help with?</p> : null}
                   {modelSetupNeeded ? (
                     <>
