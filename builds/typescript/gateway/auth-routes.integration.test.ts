@@ -1233,6 +1233,17 @@ describe("gateway auth route integration", { concurrent: false }, () => {
       overlay_content: null,
     });
 
+    const index = "# Your pages\n\n- Finance: Organize your finances. Goals: not yet. Plan: not yet. Journal: not yet.\n";
+    await mkdir(path.join(memoryRoot, "me"), { recursive: true });
+    await writeFile(path.join(memoryRoot, "me", "pages.md"), index, "utf8");
+    const readWithIndex = await context.app.inject({
+      method: "GET",
+      url: "/agent",
+      headers: localOwnerAdminHeaders(),
+    });
+    expect(readWithIndex.statusCode).toBe(200);
+    expect(parseJson<{ pages_index: string }>(readWithIndex.body).pages_index).toBe(index);
+
     vi.mocked(readBootstrapPromptConfigMock).mockClear();
     const updateResponse = await context.app.inject({
       method: "PUT",

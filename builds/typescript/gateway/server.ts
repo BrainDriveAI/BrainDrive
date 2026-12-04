@@ -2584,10 +2584,11 @@ export async function buildServer(rootDir = process.cwd()) {
 
     const managedContent = await readFile(managedPath, "utf8");
     const overlayContent = existsSync(overlayPath) ? await readFile(overlayPath, "utf8") : null;
+    const pagesIndex = await readYourPages(runtimeConfig.memory_root);
     return {
       managed_content: managedContent,
       overlay_content: overlayContent,
-      pages_index: await readYourPages(runtimeConfig.memory_root),
+      ...(pagesIndex === null ? {} : { pages_index: pagesIndex }),
     };
   });
 
