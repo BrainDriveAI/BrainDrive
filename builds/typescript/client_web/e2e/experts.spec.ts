@@ -86,7 +86,8 @@ test("round-trips an Expert and approves a restore using a local model fixture",
   await expect(page.getByRole("button", { name: "Instructions", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Workshop notes", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Share this Expert" }).click();
-  await expect(page.getByRole("region", { name: "From BrainDrive: share this Expert" })).toBeVisible();
+  const share = page.getByRole("region", { name: "From BrainDrive: share this Expert" });
+  await expect(share.getByText("BrainDrive pages, Your Memory and BrainDrive's tools don't travel with this Expert.", { exact: true })).toBeVisible();
   await expect(page.locator("main summary").filter({ hasText: /^plugin.json$/ })).toBeVisible();
   const downloadEvent = page.waitForEvent("download");
   await page.getByRole("button", { name: "Save as a plugin" }).click();

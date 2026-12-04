@@ -831,6 +831,7 @@ export function ShareExpertCard({ page, review: initialReview, onCancel }: { pag
     <h2 className="font-heading text-lg text-bd-text-heading">{page.name}</h2>
     <p className="text-bd-amber">Everything inside this Expert goes with it. If you're not sure what it's sharing, don't share it.</p>
     <p className="text-bd-text-secondary">Every listed file is readable by anyone who installs it. Review the text for private details before you share.</p>
+    <p className="text-bd-text-secondary">BrainDrive pages, Your Memory and BrainDrive's tools don't travel with this Expert.</p>
     <p className="text-bd-text-secondary">The BrainDrive forum accepts MIT only.</p>
     {review.notice ? <p role="status" className="text-bd-amber">{review.notice}</p> : null}
     {saved ? <>
