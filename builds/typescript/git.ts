@@ -19,11 +19,12 @@ export async function withWorkFileLock<T>(
 ): Promise<T> {
   const [area, page, folder, nested] = path.relative(memoryRoot, file).replace(/\\/g, "/").toLowerCase().split("/");
   const core = includeCore && nested === undefined && (folder === "spec.md" || folder === "plan.md" || folder === "journal.md");
-  if (area !== "documents" || !page || (folder !== "added" && folder !== undefined && !core)) {
+  const profile = area === "me" && page === "profile.md" && folder === undefined;
+  if (!profile && (area !== "documents" || !page || (folder !== "added" && folder !== undefined && !core))) {
     return action(false);
   }
 
-  const key = createHash("sha256").update(page.normalize("NFC")).digest("hex");
+  const key = createHash("sha256").update((profile ? "me/profile.md" : page).normalize("NFC")).digest("hex");
   const ref = `refs/braindrive/work-files/${key}`;
   const git = spawn("git", ["-c", `safe.directory=${memoryRoot}`, "update-ref", "--stdin"], {
     cwd: memoryRoot,
@@ -50,7 +51,7 @@ export async function withWorkFileLock<T>(
   try {
     if (!await locked) {
       if (stderr.includes("cannot lock ref") && stderr.includes("File exists")) {
-        throw new WorkFileConflictError("Work files on this page are being saved. Try again.");
+        throw new WorkFileConflictError(profile ? "The profile is being saved. Try again." : "Work files on this page are being saved. Try again.");
       }
       throw new Error("The Work file lock could not be opened.");
     }

@@ -103,6 +103,11 @@ describe("memory git checkpoints", () => {
     const file = "me/profile.md";
     try {
       await writeMemoryFile(root, file, "Previous preference\n");
+      await withWorkFileLock(root, path.join(root, file), async () => {
+        await expect(editMemoryFile(root, file, "Previous", "Concurrent")).rejects.toMatchObject({
+          message: "The profile is being saved. Try again.",
+        });
+      });
       await writeFile(path.join(root, ".git", "index.lock"), "");
       await expect(editMemoryFile(root, file, "Previous", "Rejected")).rejects.toMatchObject({
         message: "File history could not be saved. Try again.",

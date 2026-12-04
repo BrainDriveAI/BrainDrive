@@ -52,7 +52,7 @@ Your Agent may use relevant context from other pages. It names the source page, 
 
 Project interview templates may instruct the owner agent to retain a grounded, stable fact in the owner profile without asking for routine confirmation, then tell the owner in the same turn. This applies only when the owner stated the fact directly and it is suitable for durable profile memory. Sensitive details, uncertain or inferred claims, and conflicting information require a clarifying question before they are treated as profile facts. These instructions are starter-pack guidance; they do not create an automatic startup migration or overwrite existing customized owner files. The Your Agent orientation also explains to the owner why profile facts may be retained and how to correct them.
 
-A Profile write or edit through the Memory tools records a scoped history entry. If the entry cannot be recorded, the tool restores the previous content and reports the failure.
+A Profile save from Settings or the Memory tools records a scoped history entry. These writes use the same lock, including when the tools run in a separate process. If history recording fails, BrainDrive restores the previous content and reports the failure.
 
 Preferences may store `secret_ref` and optional environment-reference names, never provider secret values. At provider startup/request time the resolver checks an allowed environment reference, then the encrypted vault, then an optional one-time prompt according to policy. Missing required material fails closed.
 

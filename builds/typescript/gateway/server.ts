@@ -57,7 +57,7 @@ import { runAgentLoop, type ToolExecutionGuard } from "../engine/loop.js";
 import { classifyProviderError } from "../engine/errors.js";
 import { formatSseEvent } from "../engine/stream.js";
 import { ToolExecutor } from "../engine/tool-executor.js";
-import { commitMemoryChange, ensureGitReady } from "../git.js";
+import { commitMemoryChange, ensureGitReady, withWorkFileLock, WorkFileConflictError } from "../git.js";
 import { auditLog, auditLogRequired, configureAuditFileSink, disableAuditFileSink } from "../logger.js";
 import { ensureAuthState, saveAuthState } from "../memory/auth-state.js";
 import type { ConversationRepository } from "../memory/conversation-repository.js";
@@ -95,7 +95,8 @@ import {
 } from "./provider-activation.js";
 import { ExpertPageFileError, GatewayProjectService, isProjectMetadata, projectFileRevision, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
-import { EXPERT_STARTER_PATH } from "../memory/expert-setup.js";
+import { EXPERT_STARTER_PATH, writeMemoryFileAtomically } from "../memory/expert-setup.js";
+import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
 import { createChatMemoryGuard } from "../memory-tools/chat-policy.js";
 import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
@@ -2558,18 +2559,28 @@ export async function buildServer(rootDir = process.cwd()) {
     return { content };
   });
 
-  app.put("/profile", async (request) => {
+  app.put("/profile", async (request, reply) => {
     authorize(request.authContext, "memory_access");
     const body = request.body as { content?: string };
     if (typeof body?.content !== "string") {
       throw new Error("Invalid request body");
     }
-    const profileDir = path.join(runtimeConfig.memory_root, "me");
-    const profilePath = path.join(profileDir, "profile.md");
-    const { mkdir, writeFile: writeFileAsync } = await import("node:fs/promises");
-    await mkdir(profileDir, { recursive: true });
-    await writeFileAsync(profilePath, body.content, "utf8");
-    await commitMemoryChange(runtimeConfig.memory_root, "Update owner profile via UI").catch(() => {});
+    const memoryRoot = runtimeConfig.memory_root;
+    const profilePath = path.join(memoryRoot, "me", "profile.md");
+    const content = Buffer.from(body.content);
+    try {
+      await withWorkFileLock(memoryRoot, profilePath, async () => {
+        const before = await readExistingFile(profilePath);
+        const previous = before && await stat(profilePath);
+        await writeMemoryFileAtomically(profilePath, content, { mode: previous ? previous.mode & 0o777 : undefined });
+        await recordWorkFileChange(memoryRoot, profilePath, before, content, "Update owner profile via UI", previous || undefined);
+      });
+    } catch (error) {
+      if (error instanceof WorkFileConflictError || error instanceof WorkFileHistoryError) {
+        return reply.code(error instanceof WorkFileConflictError ? 409 : 503).send({ error: error.message });
+      }
+      throw error;
+    }
     return { ok: true };
   });
 
