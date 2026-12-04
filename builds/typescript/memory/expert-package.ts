@@ -74,7 +74,7 @@ function secureZipPath(fileName: string): string[] {
   for (const part of segments) {
     const normalized = part.normalize("NFKC");
     if (!normalized || normalized === "." || normalized === ".." ||
-        /[<>:"\\|?*/\x00-\x1f\x7f]/u.test(normalized) || /[. ]$/u.test(normalized) ||
+        /[<>:"\\|?*/\p{Cc}]/u.test(normalized) || /[. ]$/u.test(normalized) ||
         /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(normalized) ||
         /^(?:\.git|\.hg|\.svn|\.env(?:\..*)?)$/iu.test(normalized)) {
       invalid("The Expert contains a reserved or unsafe file path.");
@@ -152,6 +152,10 @@ function parseManifest(text: string) {
   const raw = JSON.parse(text) as { name?: unknown; extensions?: Record<string, unknown> } | null;
   if (!raw || typeof raw.name !== "string") {
     invalid("This version installs Experts only.");
+  }
+  if (Object.hasOwn(raw, "extensions") &&
+      (raw.extensions === null || typeof raw.extensions !== "object" || Array.isArray(raw.extensions))) {
+    invalid("The Expert manifest extensions field must be an object.");
   }
   if (!Object.hasOwn(raw.extensions ?? {}, "ai.braindrive")) {
     throw new MissingExpertDeclarationError("This version installs Experts only.");
@@ -264,6 +268,10 @@ export async function readExpertDirectory(root: string): Promise<ExpertPackage> 
 }
 
 function zipEntryPath(entry: Entry): { path: string; directory: boolean } {
+  // ZIP readers can map legacy filename bytes below 0x20 to printable characters.
+  if (entry.fileNameRaw.some((byte) => byte < 0x20 || byte === 0x7f)) {
+    invalid("The Expert contains a control character in a file path.");
+  }
   const directory = entry.fileName.endsWith("/");
   const mode = entry.externalFileAttributes >>> 16;
   const kind = mode & 0o170000;
@@ -287,7 +295,7 @@ export async function readExpertArchive(archive: Buffer): Promise<ReviewedExpert
   }
   try {
     const zip = await fromBufferPromise(archive, {
-      lazyEntries: true, validateEntrySizes: true, strictFileNames: true, autoClose: false,
+      lazyEntries: true, validateEntrySizes: false, strictFileNames: true, autoClose: false,
     });
     try {
       if (zip.entryCount > ENTRY_LIMIT) {
@@ -310,13 +318,29 @@ export async function readExpertArchive(archive: Buffer): Promise<ReviewedExpert
         if (entry.uncompressedSize > 100 * entry.compressedSize || total > 100 * archive.length) {
           invalid("The Expert ZIP exceeds the permitted compression ratio.");
         }
+        if (entry.compressionMethod === 0 && entry.compressedSize !== entry.uncompressedSize) {
+          invalid("An Expert file has conflicting ZIP sizes.");
+        }
         const header = await zip.readLocalFileHeaderPromise(entry);
         if (!header.fileName.equals(entry.fileNameRaw) ||
             header.generalPurposeBitFlag !== entry.generalPurposeBitFlag ||
             header.compressionMethod !== entry.compressionMethod) {
           invalid("The Expert ZIP contains conflicting file headers.");
         }
-        const bytes = await buffer(await zip.openReadStreamPromise(entry));
+        const chunks: Buffer[] = [];
+        let length = 0;
+        // Bound actual output as it is read, even when the ZIP reports a smaller size.
+        for await (const chunk of await zip.openReadStreamPromise(entry)) {
+          length += chunk.length;
+          if (length > entry.uncompressedSize) {
+            invalid("An Expert file exceeds its declared ZIP size.");
+          }
+          chunks.push(chunk);
+        }
+        if (length !== entry.uncompressedSize) {
+          invalid("An Expert file does not match its declared ZIP size.");
+        }
+        const bytes = Buffer.concat(chunks, length);
         if (crc32(bytes) !== entry.crc32) {
           invalid("An Expert file failed its ZIP integrity check.");
         }
@@ -335,6 +359,9 @@ export async function readExpertArchive(archive: Buffer): Promise<ReviewedExpert
   } catch (error) {
     if (error instanceof ExpertPackageError) {
       throw error;
+    }
+    if (error instanceof Error && error.message === "strong encryption is not supported") {
+      invalid("The Expert contains an encrypted ZIP entry.");
     }
     invalid("The Expert is not a valid ZIP file.");
   }

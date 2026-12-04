@@ -636,17 +636,19 @@ export default function AppShell({
                     ? "Got it. Here's what an Expert can do today:"
                     : "Let's create your Expert. Here's what an Expert can do today:"}</p>
                   <ul className="list-disc space-y-1 pl-5">
-                    <li>Follow your instructions.</li>
-                    <li>Work from files you give it.</li>
-                    <li>Learn how you like a task done and do it that way every time.</li>
-                    <li>Use what is already in your BrainDrive.</li>
+                    <li>Follow your instructions: what it's for, how it works with you, how it talks</li>
+                    <li>Work from files you give it, like a price list, your notes or a checklist</li>
+                    <li>Learn how you like a task done and do it that way every time</li>
+                    <li>Use what's already in your BrainDrive.</li>
                   </ul>
                   <p>
                     <span>Coming later: looking things up on the web, connecting to your other apps, and working on its own.</span>{" "}
                     <a href="https://community.braindrive.ai" target="_blank" rel="noreferrer"
                       className="text-bd-amber underline underline-offset-2">BrainDrive community forum</a>
                   </p>
-                  {blankInterview === "create" ? <p>What would you like it to help with?</p> : null}
+                  <p>{blankInterview === "create"
+                    ? "What would you like it to help with?"
+                    : "Let me ask a couple of questions to shape it."}</p>
                   {modelSetupNeeded ? (
                     <>
                       <p>Set up a model in BrainDrive Settings to continue the interview.</p>

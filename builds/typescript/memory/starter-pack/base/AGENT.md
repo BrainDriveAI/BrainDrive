@@ -20,6 +20,8 @@ BrainDrive is built around projects: one per goal or life area, including owner-
 
 Across projects, `me/profile.md` holds confirmed stable facts about the owner that matter broadly.
 
+Read the owner's `safety-rules.md` before helping with regulated advice, diagnosis, or a crisis.
+
 ## Where Conversations Start
 
 The owner can talk to BrainDrive in two places:

@@ -354,12 +354,33 @@ export class GatewayProjectService {
       : requestedPath;
     const canonical = toMemoryRelativePath(this.memoryRoot, resolveMemoryPath(this.memoryRoot, relative));
     const owningPage = /^documents\/([^/]+)\/.+/u.exec(canonical)?.[1];
-    if (!owningPage || (projectId !== undefined && owningPage !== projectId)) {
-      throw new ExpertPageFileError(400, "Choose a work file on the owning Expert page.");
+    if (projectId !== undefined) {
+      if (owningPage !== projectId || PAGE_STEERING_FILE.test(canonical)) {
+        throw new ExpertPageFileError(400, "Choose a work file on this Expert page. Use Your Agent for protected files.");
+      }
+      return this.expertPageFile(projectId, canonical);
     }
-    const file = await this.expertPageFile(owningPage, canonical);
-    if (PAGE_STEERING_FILE.test(path.basename(file))) {
-      throw new ExpertPageFileError(400, "Use the owner editor to change protected instructions.");
+
+    // Your Agent can restore owner files even when their former page is absent
+    // or the package is too damaged to load. Runtime and account state have separate controls.
+    const packageFile = /^plugins\/[a-f0-9-]{36}\/package\/.+/u.test(canonical);
+    const ownerFile = /^(?:AGENT(?:-user)?\.md|safety-rules\.md|me\/profile\.md|starter\/[^/]+\.md)$/u.test(canonical);
+    const safeRelativePath = canonical.split("/").every((part) => ![
+      ".git", ".svn", ".hg",
+    ].includes(part.toLowerCase()));
+    if (!safeRelativePath || !(owningPage || packageFile || ownerFile)) {
+      throw new ExpertPageFileError(400, "Choose an owner file with Memory history.");
+    }
+    const file = resolveMemoryPath(await realpath(this.memoryRoot), canonical);
+    if (await realpath(path.dirname(file)) !== path.dirname(file)) {
+      throw new ExpertPageFileError(400, "The file points outside its expected location.");
+    }
+    const info = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (info && (!info.isFile() || info.nlink !== 1 || await realpath(file) !== file)) {
+      throw new ExpertPageFileError(400, "The file is not a supported Memory file.");
     }
     return file;
   }

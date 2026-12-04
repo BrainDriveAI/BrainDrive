@@ -1,8 +1,8 @@
 import path from "node:path";
-import { readFile } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 
 import type { HistoryEntry } from "../contracts.js";
-import { commitMemoryChange, historyForPath, readFileAtCommit } from "../git.js";
+import { commitMemoryPathWithNewFiles, historyForPath, readFileAtCommit } from "../git.js";
 import { auditLog } from "../logger.js";
 import { ToolExecutionFailure } from "../tool-error.js";
 import { writeMemoryFileAtomically } from "./expert-setup.js";
@@ -10,9 +10,18 @@ import { writeMemoryFileAtomically } from "./expert-setup.js";
 export type FileRestore = {
   path: string;
   version: string;
-  current: string;
+  current: string | null;
   earlier: string;
 };
+
+async function currentText(file: string): Promise<string | null> {
+  try {
+    return await readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
 
 export async function prepareFileRestore(memoryRoot: string, file: string, version: string): Promise<FileRestore> {
   const versions = await historyForPath(memoryRoot, file);
@@ -22,7 +31,7 @@ export async function prepareFileRestore(memoryRoot: string, file: string, versi
   const earlier = await readFileAtCommit(memoryRoot, file, version).catch(() => {
     throw new ToolExecutionFailure("not_found", "That saved version has no file contents to restore.");
   });
-  const current = await readFile(file, "utf8");
+  const current = await currentText(file);
   if (current === earlier) {
     throw new ToolExecutionFailure("invalid_input", "That saved version is already current.");
   }
@@ -35,15 +44,16 @@ export async function prepareFileRestore(memoryRoot: string, file: string, versi
 }
 
 export async function applyFileRestore(memoryRoot: string, file: string, restore: FileRestore): Promise<void> {
-  if (await readFile(file, "utf8") !== restore.current) {
+  if (await currentText(file) !== restore.current) {
     throw new ToolExecutionFailure("invalid_input", "The file changed during review. Ask to review the restore again.");
   }
-  await writeMemoryFileAtomically(file, restore.earlier);
+  await writeMemoryFileAtomically(file, restore.earlier, { exclusive: restore.current === null });
   try {
-    await commitMemoryChange(memoryRoot, `Restore saved version of ${restore.path}`, restore.path);
+    await commitMemoryPathWithNewFiles(memoryRoot, `Restore saved version of ${restore.path}`, restore.path);
   } catch (error) {
-    if (await readFile(file, "utf8") === restore.earlier) {
-      await writeMemoryFileAtomically(file, restore.current);
+    if (await currentText(file) === restore.earlier) {
+      if (restore.current === null) await unlink(file);
+      else await writeMemoryFileAtomically(file, restore.current);
     }
     throw error;
   }

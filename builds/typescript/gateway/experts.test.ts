@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -111,6 +111,33 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await readFile(path.join(memoryRoot, note), "utf8")).toBe("Owner's cabinet list.\n");
     expect(await readFile(workingPackage)).toEqual(validBytes);
     expect((await experts.settings(valid.id)).record.instance_id).toBe(valid.expert_instance_id);
+  });
+
+  it("restores approved owner history for damaged packages, protected instructions, and retained work", async () => {
+    const blank = await projects.createBlankExpertPage();
+    const page = await experts.create(blank.id, "Cabinet Plan", "Organize", "Start with the labels.");
+    const settings = await experts.settings(page.id);
+    const skill = `plugins/${settings.record.instance_id}/package/${settings.instructions_path}`;
+    const previousSkill = await readFile(path.join(memoryRoot, skill), "utf8");
+    const work = `documents/${page.id}/added/work.md`;
+    await projects.createExpertWorkFile(page.id, "work.md", "Original list.\n");
+    await writeFile(path.join(memoryRoot, "AGENT-user.md"), "Keep answers short.\n");
+    await commitMemoryChange(memoryRoot, "Save owner instructions");
+    await rm(path.join(memoryRoot, skill));
+    await projects.writeProjectFile(page.id, work, "Edited list.\n");
+    await writeFile(path.join(memoryRoot, "AGENT-user.md"), "Use detail.\n");
+    await projects.deleteProject(page.id);
+
+    for (const [file, earlier] of [[skill, previousSkill], [work, "Original list.\n"], ["AGENT-user.md", "Keep answers short.\n"]] as const) {
+      const absolute = path.join(memoryRoot, file);
+      const versions = await historyForPath(memoryRoot, absolute);
+      const restore = await projects.prepareExpertFileRestore(undefined, file, versions.at(-1)!.commit);
+      await projects.restoreExpertFile(undefined, restore);
+      expect(await readFile(absolute, "utf8")).toBe(earlier);
+    }
+    expect(await projects.getProject(page.id)).toBeNull();
+    await expect(projects.prepareExpertFileRestore(undefined, "preferences/auth-state.json", "0".repeat(40)))
+      .rejects.toMatchObject({ statusCode: 400 });
   });
 
   it("creates, reviews, exports, and installs a real ZIP into a second page", async () => {
@@ -482,12 +509,17 @@ describe("Phase 1 Expert package workflow", () => {
     await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
     const reserved = await readExpertSetup(memoryRoot);
     expect(reserved?.status).toBe("in_progress");
+    const safetyRules = path.join(memoryRoot, "safety-rules.md");
+    expect(await readFile(safetyRules, "utf8")).toContain("Your safety rules");
+    await writeFile(safetyRules, "My own rules.\n");
     expect((await projects.listProjects()).projects.map((page) => page.id)).toEqual(["your-agent"]);
 
     const { page_id, instance_id } = reserved!.defaults.fitness;
     await projects.createBlankExpertPage(page_id);
     const transactions = path.join(memoryRoot, "preferences/expert-transactions");
     await mkdir(transactions, { recursive: true });
+    const unwrittenTransaction = `.${page_id}.json.14b6ce1b-67c0-4921-b1ec-2c9031ecb1aa.tmp`;
+    await writeFile(path.join(transactions, unwrittenTransaction), "Interrupted transaction write");
     await writeFile(path.join(transactions, `${page_id}.json`), JSON.stringify({ page_id, instance_id }));
     const interruptedPackage = path.join(memoryRoot, "plugins", instance_id, "package");
     await mkdir(interruptedPackage, { recursive: true });
@@ -497,8 +529,10 @@ describe("Phase 1 Expert package workflow", () => {
     await writeFile(path.join(interruptedPage, "spec.md"), "Interrupted document");
     await writeFile(path.join(interruptedPage, ".journal.md.14b6ce1b-67c0-4921-b1ec-2c9031ecb1aa.tmp"), "Interrupted atomic write");
     await experts.recoverInterruptedInstalls();
+    expect(await readdir(transactions)).toEqual([]);
 
     await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
+    expect(await readFile(safetyRules, "utf8")).toBe("My own rules.\n");
     expect(await readExpertSetup(memoryRoot)).toEqual(reserved);
     await Promise.all([experts.provisionBundled(bundled!, false), experts.provisionBundled(bundled!, false)]);
     expect(await readExpertSetup(memoryRoot)).toEqual({ ...reserved, status: "complete" });

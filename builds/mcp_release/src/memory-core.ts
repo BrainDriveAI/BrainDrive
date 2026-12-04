@@ -156,7 +156,7 @@ export async function writeMemoryFile(
     const absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
     await ensureGitReady(memoryRoot);
     await withWorkFileLock(memoryRoot, absolutePath, async (isWorkFile) => {
-      if (isWorkFile) {
+      if (isWorkFile || toMemoryRelativePath(memoryRoot, absolutePath) === "me/profile.md") {
         await saveWorkFile(memoryRoot, absolutePath, await readExistingFile(absolutePath), content, "Write");
       } else {
         await mkdir(path.dirname(absolutePath), { recursive: true });
@@ -191,7 +191,7 @@ export async function editMemoryFile(
         throw new ToolFailure("invalid_input", "Edit target appears more than once; add surrounding context");
       }
       const updated = original.replace(find, replace);
-      if (isWorkFile) {
+      if (isWorkFile || toMemoryRelativePath(memoryRoot, absolutePath) === "me/profile.md") {
         await saveWorkFile(memoryRoot, absolutePath, previous, updated, "Edit");
       } else {
         await writeFile(absolutePath, updated, "utf8");

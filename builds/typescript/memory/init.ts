@@ -53,6 +53,7 @@ const STARTER_PACK_RELATIVE_PATH = "memory/starter-pack";
 const ROOT_DIRECTORIES = ["conversations", "documents", "preferences", "exports", "skills", "diagnostics"];
 const ROOT_AGENT_RELATIVE_PATH = "AGENT.md";
 const PREVIOUS_ROOT_AGENT_DIGESTS = new Set([
+  "f1a13c7a8651220a65194a493dc44c994f75cbae2b7f742c4115d287d7dc0954",
   "7ad5fb0bc9d646475bfa2d994ed3ed60dffbda13bf4e76b4ee1d2e96c4ac2343",
   "0590cf5f81289a7c4198bed492e51810feb30a044ad832a82369d58f19e12248",
 ]);
@@ -218,6 +219,13 @@ export async function initializeMemoryLayout(
     dryRun,
     summary
   );
+
+  if (starterPackDir) {
+    const safetyRules = await readTemplateContent(path.join(starterPackDir, "base", "safety-rules.md"));
+    if (safetyRules) {
+      await ensureFileFromTemplate(absoluteMemoryRoot, "safety-rules.md", null, safetyRules, false, dryRun, summary);
+    }
+  }
 
   await ensureFileFromTemplate(
     absoluteMemoryRoot,

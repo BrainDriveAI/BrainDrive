@@ -508,7 +508,7 @@ export function ExpertReviewCard({ label, children, tone = "review" }: { label: 
 export function ExpertSavedNotice({ onOpenInstructions }: { onOpenInstructions: () => void }) {
   return <ExpertReviewCard label="From BrainDrive" tone="plain">
     <h2 className="font-heading text-base text-bd-text-heading">Your Expert is saved.</h2>
-    <p>Its instructions are in this page’s Settings, where you can read and change them. Give it a real task to try it out.</p>
+    <p>Its instructions are in Settings, where you can read and change them. Give it a real task to try it out.</p>
     <button type="button" className={button} onClick={onOpenInstructions}>Open instructions</button>
   </ExpertReviewCard>;
 }
@@ -836,6 +836,7 @@ export function ShareExpertCard({ page, review: initialReview, onCancel }: { pag
     {review.notice ? <p role="status" className="text-bd-amber">{review.notice}</p> : null}
     {saved ? <>
       <p role="status">The plugin file was downloaded to your computer.</p>
+      <p>Attach the downloaded plugin file when you create your forum post.</p>
       <a className={`inline-flex items-center ${button}`} href="https://community.braindrive.ai" target="_blank" rel="noreferrer">Share on the forum</a>
     </> : <>
       <div className="space-y-2">

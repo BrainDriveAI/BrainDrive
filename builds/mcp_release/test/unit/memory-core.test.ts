@@ -97,6 +97,21 @@ describe("memory git checkpoints", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it("preserves the previous Profile when its history cannot be recorded", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "mcp-profile-history-test-"));
+    const file = "me/profile.md";
+    try {
+      await writeMemoryFile(root, file, "Previous preference\n");
+      await writeFile(path.join(root, ".git", "index.lock"), "");
+      await expect(editMemoryFile(root, file, "Previous", "Rejected")).rejects.toMatchObject({
+        message: "File history could not be saved. Try again.",
+      });
+      await expect(readFile(path.join(root, file), "utf8")).resolves.toBe("Previous preference\n");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("memory-core file reads", () => {

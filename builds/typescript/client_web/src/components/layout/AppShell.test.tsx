@@ -181,6 +181,7 @@ describe("AppShell project file refresh", () => {
     expect(screen.queryByRole("heading", { name: "Your Expert is saved." })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Confirm Expert save result" }));
     expect(screen.getByRole("heading", { name: "Your Expert is saved." })).toBeVisible();
+    expect(screen.getByText("Its instructions are in Settings, where you can read and change them. Give it a real task to try it out.")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Open instructions" }));
     expect(await screen.findByRole("textbox", { name: "Edit Instructions" }))
       .toHaveValue("Start every reply with Budget check.");

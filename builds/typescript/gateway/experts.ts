@@ -155,6 +155,10 @@ export class GatewayExpertService {
       throw error;
     });
     for (const entry of entries) {
+      if (/^\.[a-f0-9-]{36}\.json\.[a-f0-9-]{36}\.tmp$/u.test(entry)) {
+        await rm(path.join(directory, entry), { force: true });
+        continue;
+      }
       if (!/^[a-f0-9-]+\.json$/u.test(entry)) {
         continue;
       }
@@ -171,9 +175,13 @@ export class GatewayExpertService {
   async provisionBundled(bundled: BundledExperts, fresh: boolean, omittedInstances?: ReadonlySet<string>): Promise<void> {
     await this.change(async () => {
       await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance, [previousSkillGuidanceDigest]);
-      await seedStarterFile(this.memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH, bundled.sourceGuidance);
+      await seedStarterFile(this.memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH, bundled.sourceGuidance, [
+        "e0e9cea4d82bafcf8fb63fb05910bb5185d349183076b974991cc27e8125ded1",
+      ]);
       await seedStarterFile(this.memoryRoot, EXPERT_PAGE_GUIDANCE_PATH, bundled.pageGuidance, previousPageGuidanceDigests);
-      await seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter);
+      await seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter, [
+        "5522dcb32289aedb610c5a30e95709300fa8f02b013bfb6565a494fb922e8483",
+      ]);
       await provisionDefaultExperts(this.memoryRoot, {
         fresh,
         provision: async (name, identity) => {
