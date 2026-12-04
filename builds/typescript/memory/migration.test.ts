@@ -176,6 +176,7 @@ describe("memory migration archive", () => {
     try {
       await writeFixtureMemory(sourceMemory, "source-model");
       await writeFixtureMemory(targetMemory, "target-model");
+      await ensureGitReady(targetMemory);
       await mkdir(protectedObjectDir, { recursive: true });
       await writeFile(path.join(protectedObjectDir, "539fb90d1ed07a267a221557d2e0f9e60a5bc7"), "git object\n", "utf8");
       await chmod(protectedObjectDir, 0o555);
