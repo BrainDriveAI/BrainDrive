@@ -566,11 +566,7 @@ describe("Phase 1 Expert package workflow", () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const starter = path.join(memoryRoot, "starter/starter.md");
-    const previous = bundled.starter.replace(
-      /^## When the owner types on a blank page\n[\s\S]*?(?=^## Start the interview)/mu,
-      "",
-    );
-    expect(previous).not.toBe(bundled.starter);
+    const previous = "# BrainDrive Starter\n\n## Start the interview\n\nUse the owner's answers to propose an Expert.\n";
 
     const customized = previous + "\nOwner-edited Starter guidance\n";
     await writeFile(starter, customized);
