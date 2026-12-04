@@ -611,7 +611,11 @@ describe("Phase 1 Expert package workflow", () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const pageGuidance = path.join(memoryRoot, EXPERT_PAGE_GUIDANCE_PATH);
-    const previous = bundled.pageGuidance.replace(
+    const priorProfileGuidance = bundled.pageGuidance.replace(
+      /^## Record confirmed Profile facts\n[\s\S]*?(?=^## Identify the owner's entry)/mu,
+      "",
+    );
+    const previous = priorProfileGuidance.replace(
       /^## Identify the owner's entry before correcting it\n[\s\S]*?(?=^## Find and use the current files)/mu,
       "",
     );
@@ -627,7 +631,7 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.provisionBundled(bundled, false);
     expect(await readFile(pageGuidance, "utf8")).toBe(customized);
 
-    for (const stock of [earlier, previous]) {
+    for (const stock of [earlier, previous, priorProfileGuidance]) {
       await writeFile(pageGuidance, stock);
       await commitMemoryChange(memoryRoot, "Record previous Page guidance");
       await experts.provisionBundled(bundled, false);

@@ -24,6 +24,7 @@ import { GatewayProjectService, type GatewayProject } from "./projects.js";
 
 const transactionFolder = "preferences/expert-transactions";
 const previousPageGuidanceDigests = [
+  "61e1e56ea149e7b48e012cc1d5e30c62f31c12f2171230a1e85648c4ed9fc929",
   "a80f0acf39f6bad23922c4dca377488dc01633070d0ff2fc8378d3eb4dd1aca9",
   "989ec6c57428b185d279d75c7a04021df9a56fbc63cdeb69c4a6731f8ed4a0a8",
   "8dee5b8bd07e69e272def8c9f5953f68dbcb0bfb2458cae983d87f534dbd91d8",

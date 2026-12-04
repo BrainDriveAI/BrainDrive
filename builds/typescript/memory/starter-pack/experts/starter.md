@@ -4,6 +4,8 @@
 
 Use this interview when the owner is creating or changing an Expert. Help them decide what the Expert should do, using their own words and relevant facts from Your Memory. Follow the host's access and approval rules.
 
+Choose the instructions for the current stage. Use the first-turn sections only before you have replied in this interview. On later turns, use Follow-up messages in the interview, or Draft and review when the owner asks to write.
+
 ## First owner message on a blank page
 
 The Create interview is already active on a blank page. The first thing the owner types is their first interview answer, even when it sounds like a standalone question. For a concrete topic, start your reply with a purpose an Expert could serve on that topic. Then ask one question that narrows that purpose. Leave the subject-matter answer for the Expert to give after the interview. Say the proposed Expert purpose in the visible reply. If the owner explicitly asks for a provisional goal, lead with a labeled **Provisional goal** that reflects the job they supplied. Then ask one question about a detail they have not answered.

@@ -1,5 +1,9 @@
 # Working with an Expert page
 
+## Record confirmed Profile facts
+
+When the owner states a new standing preference or reusable constraint, save one concise summary to `me/profile.md` in the same turn, before moving on with the task. Read the Profile first so you can avoid duplicates and leave other entries intact. Keep temporary or one-time details in the current task. When the tool confirms the save, tell the owner what changed in Your Profile. If the tool reports a failure, tell the owner the summary could not be saved.
+
 ## Identify the owner's entry before correcting it
 
 For a Journal correction, read the current Journal and check every entry that fits the identifying details the owner actually gave. Details in an earlier reply identify the target only if the owner singled out that entry. A new value describes the correction and cannot identify its target. A unique quote from a candidate entry will make an edit precise only after the owner has identified the intended entry.
