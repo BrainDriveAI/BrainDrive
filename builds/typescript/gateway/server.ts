@@ -63,6 +63,7 @@ import { ensureAuthState, saveAuthState } from "../memory/auth-state.js";
 import type { ConversationRepository } from "../memory/conversation-repository.js";
 import { MarkdownConversationStore } from "../memory/conversation-store-markdown.js";
 import { exportMemoryDownload } from "../memory/export.js";
+import { readYourPages } from "../memory/your-pages.js";
 import { createPromptAuditRecorder } from "../memory/prompt-audit-store.js";
 import { restoreMemoryBackup } from "../memory/backup-restore.js";
 import { importMigrationArchive } from "../memory/migration.js";
@@ -2586,6 +2587,7 @@ export async function buildServer(rootDir = process.cwd()) {
     return {
       managed_content: managedContent,
       overlay_content: overlayContent,
+      pages_index: await readYourPages(runtimeConfig.memory_root),
     };
   });
 

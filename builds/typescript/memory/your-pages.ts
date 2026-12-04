@@ -31,6 +31,10 @@ async function readMemoryText(root: string, relative: string): Promise<string | 
   }
 }
 
+export async function readYourPages(memoryRoot: string): Promise<string | null> {
+  return readMemoryText(await realpath(memoryRoot), indexPath);
+}
+
 async function livePages(root: string) {
   const source = await readMemoryText(root, "documents/projects.json");
   const records: unknown = source ? JSON.parse(source) : [];

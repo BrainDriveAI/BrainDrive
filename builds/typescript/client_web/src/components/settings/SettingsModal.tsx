@@ -3911,6 +3911,7 @@ function ProfileSection() {
 function YourAgentSection() {
   const [managedContent, setManagedContent] = useState("");
   const [overlayContent, setOverlayContent] = useState<string | null>(null);
+  const [pagesIndex, setPagesIndex] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -3927,6 +3928,7 @@ function YourAgentSection() {
       const content = await getRootAgent();
       setManagedContent(content.managedContent);
       setOverlayContent(content.overlayContent);
+      setPagesIndex(content.pagesIndex ?? null);
       setDraft(content.overlayContent ?? "");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load your agent");
@@ -3944,6 +3946,7 @@ function YourAgentSection() {
       const content = await getRootAgent();
       setManagedContent(content.managedContent);
       setOverlayContent(content.overlayContent);
+      setPagesIndex(content.pagesIndex ?? null);
       setDraft(content.overlayContent ?? "");
       setMessage("Your agent customization was saved.");
     } catch (err) {
@@ -4090,6 +4093,17 @@ function YourAgentSection() {
                 </div>
               )}
             </div>
+            {pagesIndex !== null && (
+              <details className="rounded-lg border border-bd-border bg-bd-bg-secondary/40 p-4">
+                <summary className="cursor-pointer text-sm font-semibold text-bd-text-heading">Advanced</summary>
+                <details className="mt-3 rounded-md border border-bd-border p-3">
+                  <summary className="cursor-pointer font-mono text-xs text-bd-text-secondary">me/pages.md</summary>
+                  <pre className="mt-3 max-h-[360px] overflow-auto whitespace-pre-wrap rounded-md bg-bd-bg-secondary p-3 text-xs text-bd-text-secondary">
+                    <code>{pagesIndex}</code>
+                  </pre>
+                </details>
+              </details>
+            )}
           </div>
         )}
       </div>

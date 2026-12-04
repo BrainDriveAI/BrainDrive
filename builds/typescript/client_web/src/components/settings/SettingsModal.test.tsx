@@ -72,7 +72,7 @@ const disableTailscaleAccessMock = vi.fn<() => Promise<TailscaleAccessStatus>>()
 const getSessionMock = vi.fn<() => Promise<Session>>();
 const logoutMock = vi.fn<() => Promise<void>>();
 const getRootAgentMock = vi.fn<
-  () => Promise<{ managedContent: string; overlayContent: string | null }>
+  () => Promise<{ managedContent: string; overlayContent: string | null; pagesIndex?: string | null }>
 >();
 const updateRootAgentOverlayMock = vi.fn<(content: string) => Promise<void>>();
 const resetGatewayChatRuntimeMock = vi.fn();
@@ -1853,6 +1853,7 @@ describe("SettingsModal", () => {
       .mockResolvedValueOnce({
         managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
         overlayContent: null,
+        pagesIndex: "# Your pages\n\n- Finance: Organize your finances. Goals: not yet. Plan: not yet. Journal: not yet.\n",
       })
       .mockResolvedValueOnce({
         managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
@@ -1874,6 +1875,11 @@ describe("SettingsModal", () => {
     expect(screen.queryByText(/Use the default global instructions/)).not.toBeInTheDocument();
     await user.click(screen.getAllByRole("button", { name: /Managed Default/i })[0]!);
     expect(await screen.findByText(/Use the default global instructions/)).toBeInTheDocument();
+    const pagesFile = screen.getByText("me/pages.md");
+    expect(pagesFile).not.toBeVisible();
+    await user.click(screen.getByText("Advanced", { exact: true }));
+    await user.click(pagesFile);
+    expect(screen.getByText(/Finance: Organize your finances/)).toBeVisible();
 
     const textarea = screen.getAllByLabelText("Your agent customization")[0]!;
     await user.type(textarea, "Use concise answers.");

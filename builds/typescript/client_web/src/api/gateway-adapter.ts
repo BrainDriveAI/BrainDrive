@@ -40,11 +40,13 @@ export type FileContentResponse = {
 export type RootAgentContent = {
   managedContent: string;
   overlayContent: string | null;
+  pagesIndex?: string | null;
 };
 
 type RootAgentResponse = {
   managed_content: string;
   overlay_content: string | null;
+  pages_index?: string | null;
 };
 
 type ConversationListResponse = {
@@ -710,6 +712,7 @@ export async function getRootAgent(): Promise<RootAgentContent> {
   return {
     managedContent: payload.managed_content,
     overlayContent: payload.overlay_content,
+    pagesIndex: payload.pages_index,
   };
 }
 
