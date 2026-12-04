@@ -70,7 +70,7 @@ Do not store BrainDrive Models keys in memory documents, provider preferences by
 - Migration import stages memory, snapshots current memory and secret files, replaces the targets, and rolls back both on failure. A legacy memory-only archive produces a warning and does not restore secrets.
 - Migration and backup restore check Expert packages in the staged copy before replacing active Memory. The restore reports each omitted Expert and the failed check. It removes that Expert's package, install record, and active page association, while keeping its ordinary page files in Memory.
 - Import validates a basic archive layout but has no archive signature/authenticity contract; accept only a trusted archive from an authorized source.
-- Migration downloads carry the current Memory files and exclude the source `.git` directory. Migration import and remote backup restore preserve the destination's Git history and record the replacement as a new local commit.
+- The migration download format excludes `.git` and carries the current Memory files. Migration import and remote backup restore preserve the destination's Git history and record the replacement as a new local commit.
 
 The phrase “not included” above applies to remote Git memory backup, not the current gateway export. The export is a migration archive and can contain both the vault and master key; it must be handled as secret-bearing material. Export/migration and remote backup must not be used as interchangeable terms.
 
