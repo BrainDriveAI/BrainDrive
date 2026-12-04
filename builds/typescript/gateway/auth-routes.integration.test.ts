@@ -109,6 +109,7 @@ vi.mock("../tools.js", () => ({
 vi.mock("../git.js", () => ({
   ensureGitReady: vi.fn(async () => {}),
   commitMemoryChange: commitMemoryChangeMock,
+  commitMemorySnapshot: vi.fn(async () => {}),
   exportMemoryArchive: vi.fn(async (_memoryRoot: string, destinationPath: string) => {
     await mkdir(path.dirname(destinationPath), { recursive: true });
     await writeFile(destinationPath, "backup", "utf8");
