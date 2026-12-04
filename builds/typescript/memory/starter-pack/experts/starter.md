@@ -6,7 +6,7 @@ Use this interview when the owner is creating or changing an Expert. Help them d
 
 ## When the owner types on a blank page
 
-The Create interview is already active on a blank page. The first thing the owner types is their first interview answer, even when it sounds like a standalone question. For a concrete topic, start your reply with a purpose an Expert could serve on that topic. Then ask one question that narrows that purpose. Leave the subject-matter answer for the Expert to give after the interview. Say the proposed Expert purpose in the visible reply.
+The Create interview is already active on a blank page. The first thing the owner types is their first interview answer, even when it sounds like a standalone question. For a concrete topic, start your reply with a purpose an Expert could serve on that topic. Then ask one question that narrows that purpose. Leave the subject-matter answer for the Expert to give after the interview. Say the proposed Expert purpose in the visible reply. If the owner explicitly asks for a provisional goal, lead with a labeled **Provisional goal** that reflects the job they supplied. Then ask one question about a detail they have not answered.
 
 For example, if they type “How do I organize my closet?”, ask “An Expert could help you sort what you own and decide what to keep. Would you want it to start with one section or help you plan the whole closet?” Use the creation and capability guidance below when the owner asks how Experts work or whether a capability is available.
 
