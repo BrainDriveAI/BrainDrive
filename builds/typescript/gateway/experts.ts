@@ -28,10 +28,6 @@ const previousPageGuidanceDigests = [
   "989ec6c57428b185d279d75c7a04021df9a56fbc63cdeb69c4a6731f8ed4a0a8",
   "8dee5b8bd07e69e272def8c9f5953f68dbcb0bfb2458cae983d87f534dbd91d8",
 ];
-const previousStarterDigests = [
-  "0396c8b37112ac17434315fb39e9a2cb6169c04ac7b8b7697340ced546be3063",
-  "1b710414ec1eb23a0d28908f0268046140a2ba31c2c215effd28cb0d5491d160",
-];
 const previousSkillGuidanceDigest = "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31";
 const transactionSchema = z.object({ page_id: z.uuid(), instance_id: z.uuid() }).strict();
 const installRecordSchema = z.object({
@@ -177,7 +173,7 @@ export class GatewayExpertService {
       await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance, [previousSkillGuidanceDigest]);
       await seedStarterFile(this.memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH, bundled.sourceGuidance);
       await seedStarterFile(this.memoryRoot, EXPERT_PAGE_GUIDANCE_PATH, bundled.pageGuidance, previousPageGuidanceDigests);
-      await seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter, previousStarterDigests);
+      await seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter);
       await provisionDefaultExperts(this.memoryRoot, {
         fresh,
         provision: async (name, identity) => {

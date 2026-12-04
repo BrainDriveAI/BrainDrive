@@ -80,10 +80,11 @@ export async function exportMigrationArchive(
   memoryRoot: string,
   options: {
     secretsPaths?: SecretsPaths;
+    destinationDirectory?: string;
   } = {}
 ): Promise<MigrationExportResult> {
   const fileName = `memory-migration-${Date.now()}.tar.gz`;
-  const destination = path.join(memoryRoot, "exports", fileName);
+  const destination = path.join(options.destinationDirectory ?? path.join(memoryRoot, "exports"), fileName);
   const secretsPaths = options.secretsPaths ?? resolveSecretsPaths();
   const workspace = await mkdtemp(path.join(tmpdir(), "paa-migration-export-"));
   const payloadRoot = path.join(workspace, "payload");

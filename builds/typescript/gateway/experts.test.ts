@@ -528,7 +528,7 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await projects.getProject(page_id)).toBeNull();
   });
 
-  it("updates the previous bundled Starter while retaining owner changes", async () => {
+  it("keeps the owner's Starter when a release bundles new guidance", async () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const starter = path.join(memoryRoot, "starter/starter.md");
@@ -546,8 +546,8 @@ describe("Phase 1 Expert package workflow", () => {
     await writeFile(starter, previous);
     await commitMemoryChange(memoryRoot, "Record previous Starter");
     await experts.provisionBundled(bundled, false);
-    expect(await experts.starterGuidance()).toBe(bundled.starter);
-    expect((await historyForPath(memoryRoot, starter))[0]?.message).toBe("Update bundled guidance: starter/starter.md");
+    expect(await experts.starterGuidance()).toBe(previous);
+    expect((await historyForPath(memoryRoot, starter))[0]?.message).toBe("Record previous Starter");
   });
 
   it("does not reserve defaults in existing Memory even if the page manifest needs repair", async () => {

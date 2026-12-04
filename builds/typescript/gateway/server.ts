@@ -62,7 +62,7 @@ import { auditLog, auditLogRequired, configureAuditFileSink, disableAuditFileSin
 import { ensureAuthState, saveAuthState } from "../memory/auth-state.js";
 import type { ConversationRepository } from "../memory/conversation-repository.js";
 import { MarkdownConversationStore } from "../memory/conversation-store-markdown.js";
-import { exportMemory } from "../memory/export.js";
+import { exportMemoryDownload } from "../memory/export.js";
 import { createPromptAuditRecorder } from "../memory/prompt-audit-store.js";
 import { restoreMemoryBackup } from "../memory/backup-restore.js";
 import { importMigrationArchive } from "../memory/migration.js";
@@ -3544,18 +3544,16 @@ export async function buildServer(rootDir = process.cwd()) {
   app.get("/export", async (request, reply) => {
     authorize(request.authContext, "memory_access");
     authorize(request.authContext, "administration");
-    const result = await exportMemory(runtimeConfig.memory_root);
-    const fileName = path.basename(result.archive_path);
-    const archiveDetails = await stat(result.archive_path);
+    const download = await exportMemoryDownload(runtimeConfig.memory_root);
     reply.header("content-type", "application/gzip");
-    reply.header("content-disposition", `attachment; filename="${fileName}"`);
+    reply.header("content-disposition", `attachment; filename="${download.fileName}"`);
     // Expose the generated artifact's mode to the evaluator without exposing
     // the archive path or requiring the evaluator to inspect its own copy.
     reply.header(
       "x-braindrive-archive-mode",
-      (archiveDetails.mode & 0o777).toString(8).padStart(4, "0"),
+      (download.mode & 0o777).toString(8).padStart(4, "0"),
     );
-    return reply.send(createReadStream(result.archive_path));
+    return reply.send(download.stream);
   });
 
   app.post("/migration/import", async (request, reply) => {

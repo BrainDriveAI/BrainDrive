@@ -1,12 +1,13 @@
 import path from "node:path";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { exportMemoryArchive } from "../git.js";
+import { exportMemoryDownload } from "./export.js";
 import { exportMigrationArchive, importMigrationArchive } from "./migration.js";
 
 const execFileAsync = promisify(execFile);
@@ -21,6 +22,36 @@ async function writeFixtureMemory(memoryRoot: string, marker: string): Promise<v
 }
 
 describe("memory migration archive", () => {
+  it("cleans up browser downloads after successful reads and abandoned streams", async () => {
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), "paa-download-test-"));
+    const memoryRoot = path.join(tempRoot, "memory");
+    const staging = path.join(tempRoot, "staging");
+    try {
+      await writeFixtureMemory(memoryRoot, "download");
+      await mkdir(staging);
+      vi.stubEnv("TMPDIR", staging);
+      vi.stubEnv("TEMP", staging);
+      vi.stubEnv("TMP", staging);
+      vi.stubEnv("PAA_SECRETS_HOME", path.join(tempRoot, "secrets"));
+
+      const [completed, abandoned] = await Promise.all([
+        exportMemoryDownload(memoryRoot),
+        exportMemoryDownload(memoryRoot),
+      ]);
+      const chunks: Buffer[] = [];
+      for await (const chunk of completed.stream) chunks.push(Buffer.from(chunk));
+      expect(Buffer.concat(chunks).subarray(0, 2)).toEqual(Buffer.from([0x1f, 0x8b]));
+      expect(await readdir(staging)).toHaveLength(1);
+
+      abandoned.stream.destroy();
+      await vi.waitFor(async () => expect(await readdir(staging)).toEqual([]));
+      expect(await readdir(memoryRoot)).not.toContain("exports");
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it("exports and imports memory plus secrets", async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), "paa-migration-test-"));
     const sourceMemory = path.join(tempRoot, "source-memory");

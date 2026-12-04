@@ -324,7 +324,7 @@ function BlankExpertPage({
             <button className={button} onClick={() => setMode("install")}>Install an Expert</button>
           </div>
           <p className="text-xs text-bd-text-secondary">
-            Create builds a new Expert by talking it through, and can use what's already in your BrainDrive.
+            Create builds a new Expert by talking it through, and can use what’s already in your BrainDrive.
           </p>
           <button className="text-xs text-bd-text-secondary underline underline-offset-2 hover:text-bd-text-primary" onClick={() => setMode("create")}>Enter a draft</button>
         </>
