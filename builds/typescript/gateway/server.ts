@@ -39,6 +39,7 @@ import {
   loadRuntimeConfig,
   ensureMemoryLayout,
   readBootstrapPrompt,
+  readPreferencesSnapshot,
   savePreferences,
 } from "../config.js";
 import type {
@@ -96,6 +97,8 @@ import {
 import { ExpertPageFileError, GatewayProjectService, isProjectMetadata, projectFileRevision, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
 import { EXPERT_STARTER_PATH, writeMemoryFileAtomically } from "../memory/expert-setup.js";
+import { createModelSettingsHistory } from "./model-settings-history.js";
+import { ToolExecutionFailure } from "../tool-error.js";
 import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
 import { createChatMemoryGuard } from "../memory-tools/chat-policy.js";
@@ -406,8 +409,8 @@ export async function buildServer(rootDir = process.cwd()) {
       return livePreferencesCache;
     }
   };
-  const saveLivePreferences = async (nextPreferences: Preferences): Promise<void> => {
-    await savePreferences(runtimeConfig.memory_root, nextPreferences);
+  const saveLivePreferences = async (nextPreferences: Preferences, history?: { expected: string; message: string }): Promise<void> => {
+    await savePreferences(runtimeConfig.memory_root, nextPreferences, history);
     livePreferencesCache = nextPreferences;
   };
   let providerIntentMutationTail = Promise.resolve();
@@ -956,7 +959,7 @@ export async function buildServer(rootDir = process.cwd()) {
             : []),
           createExpertSkillTool(() => scopedExpertId ? experts.settings(scopedExpertId) : Promise.resolve(null)),
           expertInstructionChangeTool(experts, scopedExpertId, expertContext),
-          expertFileRestoreTool(projects, scopedExpertId),
+          expertFileRestoreTool(projects, scopedExpertId, pageId === ROOT_AGENT_CANONICAL_ID ? modelSettingsHistory : undefined),
         ];
     const turnExecutor = new ToolExecutor(chatTools, { authService, requireDurableAudit: true });
     const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);
@@ -1558,6 +1561,28 @@ export async function buildServer(rootDir = process.cwd()) {
 
     return { ready: false, source: "missing_required_credential" };
   };
+
+  const checkProviderSelection = async (preferences: Preferences, provider: string) => {
+    const readiness = await resolveProviderActivationReadiness(preferences, provider);
+    const providerId = (resolveAdapterProfile(adapterConfig, provider).provider_id ?? provider).trim().toLowerCase();
+    return { allowed: readiness.ready || providerId === "openrouter", source: readiness.source };
+  };
+
+  const modelSettingsHistory = createModelSettingsHistory({
+    memoryRoot: runtimeConfig.memory_root,
+    defaultProfile: adapterConfig.default_provider_profile ?? listProviderProfiles(adapterConfig)[0]?.id,
+    withProviderMutation: withProviderIntentMutation,
+    save: saveLivePreferences,
+    validateSelection: async (next, provider) => {
+      if ([...Object.keys(next.provider_default_models ?? {}), ...(provider ? [provider] : [])]
+        .some((id) => !isKnownProviderProfile(adapterConfig, id))) {
+        throw new ToolExecutionFailure("invalid_input", "This version selects a provider that is no longer configured.");
+      }
+      if (provider && !(await checkProviderSelection(next, provider)).allowed) {
+        throw new ToolExecutionFailure("invalid_input", "Configure the saved provider before restoring this selection.");
+      }
+    },
+  });
 
   app.get("/credits/status", async () => {
     try {
@@ -2965,25 +2990,32 @@ export async function buildServer(rootDir = process.cwd()) {
     };
 
     if (body.active_provider_profile === undefined) {
-      const nextPreferences = applySettingsUpdate(await loadLivePreferences());
-      await saveLivePreferences(nextPreferences);
-      reply.send(buildSettingsPayload(adapterConfig, nextPreferences));
+      try {
+        const nextPreferences = await withProviderIntentMutation(async () => {
+          const current = await readPreferencesSnapshot(runtimeConfig.memory_root);
+          const next = applySettingsUpdate(current.preferences);
+          await saveLivePreferences(next, { expected: current.raw, message: "Update model settings" });
+          return next;
+        });
+        reply.send(buildSettingsPayload(adapterConfig, nextPreferences));
+      } catch (error) {
+        if (error instanceof ToolExecutionFailure) {
+          return reply.code(409).send({ error: error.message, code: "settings_changed" });
+        }
+        if (error instanceof WorkFileHistoryError) {
+          return reply.code(503).send({ error: error.message, code: "settings_history_unavailable" });
+        }
+        throw error;
+      }
       return;
     }
 
     const targetProfile = body.active_provider_profile ?? undefined;
     const activationResult = await withProviderIntentMutation(async () => {
-      const currentPreferences = await loadLivePreferences();
+      const { raw, preferences: currentPreferences } = await readPreferencesSnapshot(runtimeConfig.memory_root);
       if (targetProfile) {
-        const readiness = await resolveProviderActivationReadiness(
-          currentPreferences,
-          targetProfile
-        );
-        const targetProviderId = (
-          resolveAdapterProfile(adapterConfig, targetProfile).provider_id ?? targetProfile
-        ).trim().toLowerCase();
-        const allowsUnconfiguredSelection = targetProviderId === "openrouter";
-        if (!readiness.ready && !allowsUnconfiguredSelection) {
+        const readiness = await checkProviderSelection(currentPreferences, targetProfile);
+        if (!readiness.allowed) {
           auditLog("settings.provider_activation_rejected", {
             actor_id: request.authContext.actorId,
             source: "explicit",
@@ -3009,8 +3041,8 @@ export async function buildServer(rootDir = process.cwd()) {
       nextPreferences.provider_activation_revision =
         activation.providerActivationRevision;
       try {
-        await saveLivePreferences(nextPreferences);
-      } catch {
+        await saveLivePreferences(nextPreferences, { expected: raw, message: "Update model settings" });
+      } catch (error) {
         auditLog("settings.provider_activation_rejected", {
           actor_id: request.authContext.actorId,
           source: "explicit",
@@ -3021,7 +3053,7 @@ export async function buildServer(rootDir = process.cwd()) {
           readiness: targetProfile ? "ready" : "not_applicable",
           error_code: "provider_activation_failed",
         });
-        return { kind: "save_failed" as const };
+        return { kind: "save_failed" as const, error };
       }
       auditLog("settings.provider_activation_completed", {
         actor_id: request.authContext.actorId,
@@ -3044,6 +3076,12 @@ export async function buildServer(rootDir = process.cwd()) {
       return;
     }
     if (activationResult.kind === "save_failed") {
+      if (activationResult.error instanceof ToolExecutionFailure) {
+        return reply.code(409).send({ error: activationResult.error.message, code: "settings_changed" });
+      }
+      if (activationResult.error instanceof WorkFileHistoryError) {
+        return reply.code(503).send({ error: activationResult.error.message, code: "settings_history_unavailable" });
+      }
       reply.code(500).send({
         error: "Unable to activate provider",
         code: "provider_activation_failed",

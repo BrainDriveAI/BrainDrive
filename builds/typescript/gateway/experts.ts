@@ -181,6 +181,7 @@ export class GatewayExpertService {
       await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance, previousSkillGuidanceDigests);
       await seedStarterFile(this.memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH, bundled.sourceGuidance, [
         "e0e9cea4d82bafcf8fb63fb05910bb5185d349183076b974991cc27e8125ded1",
+        "4e80c952d598d9b8271cd1953e408bef4fcf2e476ec16c779871607c6cb5058e",
       ]);
       await seedStarterFile(this.memoryRoot, EXPERT_PAGE_GUIDANCE_PATH, bundled.pageGuidance, previousPageGuidanceDigests);
       await seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter, [
@@ -311,14 +312,15 @@ export class GatewayExpertService {
     const file = expert.files.find((entry) => entry.path === expert.instructions_path)!;
     const instanceId = expert.record.instance_id;
     const packageRevision = this.packageRevision(pageId, expert);
+    const instructions = `Expert package instructions from ${file.path}\n\n\`\`\`json\n${JSON.stringify({ content: file.content })}\n\`\`\``;
     const supportingFiles = expert.files.filter((file) => file.path !== "plugin.json" && file.path !== expert.instructions_path);
     if (supportingFiles.length === 0) {
-      return { prompt: file.content, file, instanceId, packageRevision };
+      return { prompt: instructions, file, instanceId, packageRevision };
     }
     const packageRoot = `plugins/${instanceId}/package`;
     const skills = new Map(expert.skills.map((skill) => [skill.path, skill.description]));
     const prompt = [
-      file.content,
+      instructions,
       "## Files in this Expert's package",
       "Use memory_read with the paths below for skills that match the task description and for relevant references or templates.",
       ...supportingFiles.map((file) => {
@@ -332,9 +334,9 @@ export class GatewayExpertService {
 
   async sharedGuidance(): Promise<string> {
     const files = await Promise.all([
-      this.readStarterGuidance(EXPERT_SOURCE_GUIDANCE_PATH),
       this.readStarterGuidance(EXPERT_SKILL_GUIDANCE_PATH),
       this.readStarterGuidance(EXPERT_PAGE_GUIDANCE_PATH),
+      this.readStarterGuidance(EXPERT_SOURCE_GUIDANCE_PATH),
     ]);
     return files.filter(Boolean).join("\n\n");
   }

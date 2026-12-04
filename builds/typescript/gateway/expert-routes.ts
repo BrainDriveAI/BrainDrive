@@ -8,6 +8,7 @@ import type { FileRestore } from "../memory/history.js";
 import { ToolExecutionFailure } from "../tool-error.js";
 import type { GatewayExpertService } from "./experts.js";
 import { ExpertPageFileError, type GatewayProjectService } from "./projects.js";
+import type { createModelSettingsHistory } from "./model-settings-history.js";
 
 const pageParams = z.object({ id: z.uuid() });
 const createRequest = z.object({
@@ -141,18 +142,20 @@ export function expertInstructionChangeTool(
 
 const restoreInput = z.object({ path: z.string().min(1), version: z.string().regex(/^[a-f0-9]{40}$/u) }).strict();
 
-export function expertFileRestoreTool(projects: GatewayProjectService, pageId?: string): ToolDefinition {
+export function expertFileRestoreTool(
+  projects: GatewayProjectService, pageId?: string, modelSettings?: ReturnType<typeof createModelSettingsHistory>,
+): ToolDefinition {
   const reviewed = new WeakMap<Record<string, unknown>, FileRestore>();
   return {
     name: "memory_restore",
-    description: "Restore an exact saved version. On an Expert page, choose a work file on that page. In Your Agent, use the exact Memory path for owner instructions, a damaged package file, or retained work, including from a deleted page. Use only for the owner's direct request in this turn. Use memory_history to find an earlier version, then pass its commit as version. For undo, use the most recent saved version with different content. BrainDrive asks the owner to confirm.",
+    description: "Restore a saved version. On an Expert page, choose a work file on that page. In Your Agent, restore owner instructions, model settings (preferences/default.json), damaged package files, or retained work, including from a deleted page. Use only for the owner's direct request in this turn. Use memory_history to find an earlier version and pass its commit as version. For undo, use the most recent saved version with different content. BrainDrive asks the owner to confirm.",
     requiresApproval: true,
     approvalPolicy: "always",
     readOnly: false,
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Exact Memory path of the work file on this page." },
+        path: { type: "string", description: "Exact Memory path of the file to restore." },
         version: { type: "string", description: "Commit identifier returned by memory_history for this file." },
       },
       required: ["path", "version"],
@@ -162,6 +165,12 @@ export function expertFileRestoreTool(projects: GatewayProjectService, pageId?: 
       const parsed = restoreInput.safeParse(input);
       if (!parsed.success) {
         throw new ToolExecutionFailure("invalid_input", "Choose a page file and a version from its history.");
+      }
+      if (modelSettings?.matches(parsed.data.path)) {
+        const restore = await modelSettings.prepare(parsed.data.version);
+        const summary = modelSettings.summary(restore);
+        reviewed.set(input, restore);
+        return summary;
       }
       const restore = await projects.prepareExpertFileRestore(pageId, parsed.data.path, parsed.data.version);
       reviewed.set(input, restore);
@@ -175,7 +184,12 @@ export function expertFileRestoreTool(projects: GatewayProjectService, pageId?: 
         authorize(context.auth, "administration");
       }
       reviewed.delete(input);
-      await projects.restoreExpertFile(pageId, restore);
+      if (modelSettings?.matches(restore.path)) {
+        authorizeApprovalDecision(context.auth);
+        await modelSettings.restore(restore);
+      } else {
+        await projects.restoreExpertFile(pageId, restore);
+      }
       return { path: restore.path, version: restore.version, restored: true };
     },
   };

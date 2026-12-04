@@ -628,7 +628,7 @@ describe("Phase 1 Expert package workflow", () => {
     const skillGuidance = path.join(memoryRoot, EXPERT_SKILL_GUIDANCE_PATH);
     expect(await readFile(skillGuidance, "utf8")).toBe(bundled!.skillGuidance);
     const sourceGuidance = path.join(memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH);
-    expect(await experts.sharedGuidance()).toBe([bundled!.sourceGuidance, bundled!.skillGuidance, bundled!.pageGuidance].join("\n\n"));
+    expect(await experts.sharedGuidance()).toBe([bundled!.skillGuidance, bundled!.pageGuidance, bundled!.sourceGuidance].join("\n\n"));
     const prior = bundled!.skillGuidance.replace(/^## Save a new skill from chat\n[\s\S]*?(?=^If the owner does not name a skill)/mu, "");
     const previous = prior.split(/\r?\n## If a skill needs an unavailable tool/u)[0]!;
     await writeFile(skillGuidance, previous);
@@ -639,7 +639,7 @@ describe("Phase 1 Expert package workflow", () => {
     await writeFile(sourceGuidance, "Owner-edited source guidance\n");
     await writeFile(skillGuidance, "Owner-edited skill guidance\n");
     await experts.provisionBundled(bundled!, false);
-    expect(await experts.sharedGuidance()).toBe(["Owner-edited source guidance\n", "Owner-edited skill guidance\n", bundled!.pageGuidance].join("\n\n"));
+    expect(await experts.sharedGuidance()).toBe(["Owner-edited skill guidance\n", bundled!.pageGuidance, "Owner-edited source guidance\n"].join("\n\n"));
     expect(await readFile(skillGuidance, "utf8")).toBe("Owner-edited skill guidance\n");
   });
 

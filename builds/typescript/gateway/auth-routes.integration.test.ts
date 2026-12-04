@@ -82,6 +82,7 @@ vi.mock("../config.js", () => ({
   loadRuntimeConfig: vi.fn(async () => mockRuntimeConfig),
   loadAdapterConfig: vi.fn(async () => mockAdapterConfig),
   loadPreferences: vi.fn(async () => mockPreferences),
+  readPreferencesSnapshot: vi.fn(async () => ({ raw: JSON.stringify(mockPreferences), preferences: mockPreferences })),
   ensureMemoryLayout: vi.fn(async () => {}),
   ensureSystemAppConfig: vi.fn(async () => ({
     path: "/tmp/app-config.json",

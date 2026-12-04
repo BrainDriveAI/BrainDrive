@@ -1,5 +1,5 @@
 import path from "node:path";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { z } from "zod";
 
 import type {
@@ -10,6 +10,10 @@ import type {
   RuntimeConfig
 } from "./contracts.js";
 import { initializeMemoryLayout } from "./memory/init.js";
+import { writeMemoryFileAtomically } from "./memory/expert-setup.js";
+import { recordWorkFileChange, WorkFileHistoryError } from "./memory/work-file-history.js";
+import { commitMemoryPathWithNewFiles } from "./git.js";
+import { ToolExecutionFailure } from "./tool-error.js";
 import { auditLog } from "./logger.js";
 
 const runtimeConfigSchema = z.object({
@@ -471,10 +475,61 @@ export async function loadPreferences(memoryRoot: string): Promise<Preferences> 
   return parsed;
 }
 
-export async function savePreferences(memoryRoot: string, preferences: Preferences): Promise<void> {
+export const MODEL_PREFERENCES_PATH = "preferences/default.json";
+
+export function parseSavedPreferences(text: string): Preferences {
+  return preferencesSchema.parse(JSON.parse(text));
+}
+
+export async function readPreferencesSnapshot(memoryRoot: string) {
+  const raw = await readFile(resolvePreferencesPath(memoryRoot), "utf8");
+  return { raw, preferences: parseSavedPreferences(raw) };
+}
+
+const pendingPreferenceWrites = new Map<string, Promise<void>>();
+
+export async function savePreferences(
+  memoryRoot: string,
+  preferences: Preferences,
+  history?: { expected: string; message: string },
+): Promise<void> {
   const preferencesPath = resolvePreferencesPath(memoryRoot);
   const validated = preferencesSchema.parse(preferences);
-  await writeFile(preferencesPath, `${JSON.stringify(validated, null, 2)}\n`, "utf8");
+  const bytes = Buffer.from(`${JSON.stringify(validated, null, 2)}\n`, "utf8");
+  const pending = (pendingPreferenceWrites.get(preferencesPath) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    if (!history) {
+      await writeMemoryFileAtomically(preferencesPath, bytes);
+      return;
+    }
+    const before = await readFile(preferencesPath);
+    if (before.toString("utf8") !== history.expected) {
+      throw new ToolExecutionFailure("invalid_input", "Settings changed. Review the current Settings and try again.");
+    }
+    parseSavedPreferences(history.expected);
+    if (findUnknownPreferenceKeys(JSON.parse(history.expected)).length) {
+      throw new ToolExecutionFailure("invalid_input", "Settings contain unsupported fields. Reload Settings before saving.");
+    }
+    const details = await lstat(preferencesPath);
+    const expectedParent = path.join(await realpath(memoryRoot), path.dirname(MODEL_PREFERENCES_PATH));
+    if (!details.isFile() || details.nlink !== 1 || await realpath(path.dirname(preferencesPath)) !== expectedParent) {
+      throw new ToolExecutionFailure("invalid_input", "Settings must be a regular Memory file.");
+    }
+    // Checkpoint older installations which have live settings ahead of their history.
+    try {
+      await commitMemoryPathWithNewFiles(memoryRoot, "Record previous model settings", MODEL_PREFERENCES_PATH);
+    } catch {
+      throw new WorkFileHistoryError("Settings history could not be saved. Try again.");
+    }
+    if (before.equals(bytes)) return;
+    await writeMemoryFileAtomically(preferencesPath, bytes, { mode: details.mode & 0o777 });
+    await recordWorkFileChange(memoryRoot, preferencesPath, before, bytes, history.message, details);
+  });
+  pendingPreferenceWrites.set(preferencesPath, pending);
+  try {
+    await pending;
+  } finally {
+    if (pendingPreferenceWrites.get(preferencesPath) === pending) pendingPreferenceWrites.delete(preferencesPath);
+  }
 }
 
 export async function readBootstrapPrompt(memoryRoot: string, today = new Date()): Promise<string> {
@@ -501,7 +556,7 @@ export async function readBootstrapPrompt(memoryRoot: string, today = new Date()
 }
 
 function resolvePreferencesPath(memoryRoot: string): string {
-  return path.join(memoryRoot, "preferences", "default.json");
+  return path.resolve(memoryRoot, MODEL_PREFERENCES_PATH);
 }
 
 async function readOptionalTextFile(filePath: string): Promise<string | null> {
