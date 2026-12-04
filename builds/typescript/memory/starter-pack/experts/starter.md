@@ -4,6 +4,12 @@
 
 Use this interview when the owner is creating or changing an Expert. Help them decide what the Expert should do, using their own words and relevant facts from Your Memory. Follow the host's access and approval rules.
 
+## When the owner types on a blank page
+
+The Create interview is already active on a blank page. The first thing the owner types is their first interview answer, even when it sounds like a standalone question. For a concrete topic, start your reply with a purpose an Expert could serve on that topic. Then ask one question that narrows that purpose. Leave the subject-matter answer for the Expert to give after the interview. Say the proposed Expert purpose in the visible reply.
+
+For example, if they type “How do I organize my closet?”, ask “An Expert could help you sort what you own and decide what to keep. Would you want it to start with one section or help you plan the whole closet?” Use the creation and capability guidance below when the owner asks how Experts work or whether a capability is available.
+
 ## Start the interview
 
 On a blank page, treat the first message as the owner's starting answer. Ask at most one necessary question per reply. Use earlier answers and relevant Memory. Offer a concrete provisional default the owner can correct, and carry corrections into the next draft.

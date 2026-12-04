@@ -528,6 +528,28 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await projects.getProject(page_id)).toBeNull();
   });
 
+  it("updates the previous bundled Starter while retaining owner changes", async () => {
+    const bundled = (await loadBundledExperts(path.resolve(".")))!;
+    await experts.provisionBundled(bundled, false);
+    const starter = path.join(memoryRoot, "starter/starter.md");
+    const previous = bundled.starter.replace(
+      /^## When the owner types on a blank page\n[\s\S]*?(?=^## Start the interview)/mu,
+      "",
+    );
+    expect(previous).not.toBe(bundled.starter);
+
+    const customized = previous + "\nOwner-edited Starter guidance\n";
+    await writeFile(starter, customized);
+    await experts.provisionBundled(bundled, false);
+    expect(await experts.starterGuidance()).toBe(customized);
+
+    await writeFile(starter, previous);
+    await commitMemoryChange(memoryRoot, "Record previous Starter");
+    await experts.provisionBundled(bundled, false);
+    expect(await experts.starterGuidance()).toBe(bundled.starter);
+    expect((await historyForPath(memoryRoot, starter))[0]?.message).toBe("Update bundled guidance: starter/starter.md");
+  });
+
   it("does not reserve defaults in existing Memory even if the page manifest needs repair", async () => {
     const rootDir = path.resolve(".");
     await writeFile(path.join(memoryRoot, "AGENT.md"), "Existing owner instructions\n");
