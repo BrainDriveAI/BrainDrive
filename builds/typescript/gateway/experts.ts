@@ -186,6 +186,7 @@ export class GatewayExpertService {
       await seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter, [
         "5522dcb32289aedb610c5a30e95709300fa8f02b013bfb6565a494fb922e8483",
         "f73cf63233fb9cf4d4ec1479bfa12951aa382edb9f30a8a5c022aae926cec9c7",
+        "86f8fb6b3ea3a2e877e61e9b3d12b0704522698a6aa215ff7b57071e11b2f17e",
       ]);
       await provisionDefaultExperts(this.memoryRoot, {
         fresh,

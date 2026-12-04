@@ -86,6 +86,11 @@ describe("ChatPanel typing indicator behavior", () => {
     const quoted = `Summarize this example: "${request}"`;
     await user.type(composer, quoted + "{enter}");
     expect(chat.append).toHaveBeenNthCalledWith(3, quoted, { metadata });
+
+    await user.type(composer, "Save that as a skill.{enter}");
+    expect(chat.append).toHaveBeenNthCalledWith(4, "Save that as a skill.", {
+      metadata: { ...metadata, expert_skill_action: { page_id: pageId } },
+    });
   });
 
   it("shows an installed Expert's first step without posting until the owner chooses it", async () => {
