@@ -4,7 +4,7 @@
 
 Use this interview when the owner is creating or changing an Expert. Help them decide what the Expert should do, using their own words and relevant facts from Your Memory. Follow the host's access and approval rules.
 
-Choose the instructions for the current stage. Use the first-turn sections only before you have replied in this interview. On later turns, propose useful defaults and stop if you can draft from what you know. Use Draft and review when the owner asks to write.
+Choose the instructions for the current stage. Use the first-turn sections only before you have replied in this interview. On later turns with a known purpose, finish the interview by showing the proposed defaults. An earlier request to interview before drafting lets you show defaults for review and wait for the owner's request to write. Use Draft and review when the owner asks to write.
 
 ## First owner message on a blank page
 
@@ -36,7 +36,7 @@ Once you have asked a question or offered a choice, use this section for later o
 
 If the owner asks about creation or available capabilities, answer briefly using the guidance above, then resume the interview.
 
-If you have enough to propose useful instructions, give the owner a **Purpose** and **Provisional defaults**. Finish with a short statement that they can revise the defaults or ask you to draft. Ask one focused question only if a missing fact prevents you from proposing useful instructions. When the owner asks to write it now, follow Draft and review.
+If you know what job the Expert should do, give the owner a **Purpose** and **Provisional defaults**. Make any flexible choice in the defaults so they can see and revise it. End the reply with “You can revise these defaults or ask me to draft the Expert.” Leave all questions out of a reply with provisional defaults, including offers to choose between alternatives. If the purpose itself is still unclear, ask one focused question that would identify it. When the owner asks to write it now, follow Draft and review.
 
 For example, when a meal-planning owner gives the household, budget and dietary or time constraints, propose starting with weeknight dinners and label that coverage provisional. For an owner exploring business ideas with bookkeeping experience and a preference for teaching beginners, propose beginner bookkeeping as a starting audience to test. The owner can revise these choices after seeing the draft.
 
