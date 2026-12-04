@@ -99,7 +99,7 @@ import { EXPERT_STARTER_PATH, writeMemoryFileAtomically } from "../memory/expert
 import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
 import { createChatMemoryGuard } from "../memory-tools/chat-policy.js";
-import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
+import { createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { GatewaySkillService } from "./skills.js";
 import { prepareContextWindow, type PreparedContextWindow } from "./context-window.js";
 
@@ -945,10 +945,15 @@ export async function buildServer(rootDir = process.cwd()) {
         return;
       }
     }
+    const skillSaveContext = expertContext;
     const chatTools = isStarterTurn
       ? [...starterReadTools, expertDraftTool(experts, activePage.id)]
       : [
           ...tools.filter((tool) => !scopedExpertId || !tool.userReplacement),
+          ...(scopedExpertId && skillSaveContext && request.paaAuthContext?.actor.type === "owner"
+            ? createExpertSkillSaveTool(body.metadata?.expert_skill_action, scopedExpertId,
+                (draft) => experts.addChatSkill(scopedExpertId, draft, skillSaveContext.packageRevision))
+            : []),
           createExpertSkillTool(() => scopedExpertId ? experts.settings(scopedExpertId) : Promise.resolve(null)),
           expertInstructionChangeTool(experts, scopedExpertId, expertContext),
           expertFileRestoreTool(projects, scopedExpertId),

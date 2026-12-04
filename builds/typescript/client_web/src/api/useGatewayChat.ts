@@ -12,7 +12,7 @@ import {
   updateProjectSkills,
 } from "./gateway-adapter";
 import type { ActivityEvent, ApprovalDecision, ContextWindowWarning, PendingApproval } from "./types";
-import { pageWorkNotice } from "./page-work-notice";
+import { expertSkillNotice, pageWorkNotice } from "./page-work-notice";
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_ACTIVITY: ActivityEvent[] = [];
@@ -623,6 +623,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               const { output } = event;
               const note = pageWorkNotice(toolName, event.status, output);
               if (note) appendNotice(`saved-${event.id}`, note);
+              const skill = expertSkillNotice(toolName, event.status, output);
+              if (skill) appendNotice(`saved-${event.id}`, skill, "Saved Expert skill");
               if (event.status === "error" && (toolName === "expert_change_instructions" || toolName === "expert_save_draft")) {
                 appendNotice(`failed-${event.id}`, toolName === "expert_change_instructions"
                   ? "BrainDrive couldn’t save the change to this Expert’s instructions."
@@ -638,7 +640,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                   && "updated" in output && typeof output.updated === "string") {
                 changedInstructions = output.updated;
               }
-              if (savedExpert || changedInstructions || note || (event.status === "ok" &&
+              if (savedExpert || changedInstructions || note || skill || (event.status === "ok" &&
                   (toolName === "memory_write" || toolName === "memory_edit" || toolName === "memory_restore"))) {
                 confirmedSavedWork = true;
                 confirmedOwnerWorkRef.current = true;

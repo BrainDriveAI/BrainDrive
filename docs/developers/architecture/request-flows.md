@@ -47,6 +47,8 @@ For the PAA v1 boundary, the gateway also asks the Auth service to authorize eac
 
 Your Agent and Expert chat use the same shipped tools. The Expert's validated page binding identifies its instructions and skill inventory. The chat Memory policy reserves changes to steering files and configuration for owner actions. The model can use the page-work tool from either chat to save an existing Goals or Plan change with its Journal reason. The client draws the notice from that tool's confirmed result. The Starter uses its shared Memory file to propose an Expert and its initial Goals, Plan, and Journal on a blank page. Save Expert approves that draft. The package and the page files are saved together, with the page files kept outside the package. An explicit chat request to restore a named file uses its exact Memory path and saved version. An Expert chat confines the restore to work on that page. Your Agent can also restore retained work from a deleted page, owner instructions, and damaged package files. Both require owner approval for the restore.
 
+A direct skill-save request typed into an Expert's composer carries a structured owner action for that page and turn. The client recognizes direct requests to remember a procedure or save a skill, and sends transferred text as ordinary chat. Auth verifies the owner and the tool permissions. The tool validates the reviewed package revision and creates one new skill, with any Markdown templates, using the same package validation and history as Page Settings. The client shows the saved files from the confirmed tool result.
+
 
 ## Trace B — public `/config` mode discovery bypasses auth and the engine
 

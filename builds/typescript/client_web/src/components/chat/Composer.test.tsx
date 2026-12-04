@@ -21,7 +21,7 @@ describe("Composer", () => {
 
     await user.click(sendButton);
 
-    expect(onSend).toHaveBeenCalledWith("Hello BrainDrive");
+    expect(onSend).toHaveBeenCalledWith("Hello BrainDrive", false);
     expect(textarea).toHaveValue("");
     expect(sendButton).toBeDisabled();
 

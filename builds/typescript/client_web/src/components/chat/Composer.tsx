@@ -8,7 +8,7 @@ import {
 import { ArrowUp, Square } from "lucide-react";
 
 type ComposerProps = {
-  onSend?: (message: string) => void;
+  onSend?: (message: string, includesTransferredText: boolean) => void;
   onCommand?: (message: string, includesTransferredText: boolean) => boolean;
   onStop?: () => void;
   isStreaming?: boolean;
@@ -79,7 +79,7 @@ export default function Composer({
     if (!hasContent) return;
 
     if (!onCommand?.(trimmedMessage, includesTransferredText.current)) {
-      onSend?.(trimmedMessage);
+      onSend?.(trimmedMessage, includesTransferredText.current);
     }
     includesTransferredText.current = false;
     setMessage("");

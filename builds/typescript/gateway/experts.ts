@@ -29,7 +29,10 @@ const previousPageGuidanceDigests = [
   "989ec6c57428b185d279d75c7a04021df9a56fbc63cdeb69c4a6731f8ed4a0a8",
   "8dee5b8bd07e69e272def8c9f5953f68dbcb0bfb2458cae983d87f534dbd91d8",
 ];
-const previousSkillGuidanceDigest = "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31";
+const previousSkillGuidanceDigests = [
+  "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31",
+  "bf6f1d87e11417378cc933c84263449c3fd0ac318315ee86fa32e8e1e7969504",
+];
 const transactionSchema = z.object({ page_id: z.uuid(), instance_id: z.uuid() }).strict();
 const installRecordSchema = z.object({
   instance_id: z.uuid(),
@@ -175,13 +178,14 @@ export class GatewayExpertService {
 
   async provisionBundled(bundled: BundledExperts, fresh: boolean, omittedInstances?: ReadonlySet<string>): Promise<void> {
     await this.change(async () => {
-      await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance, [previousSkillGuidanceDigest]);
+      await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance, previousSkillGuidanceDigests);
       await seedStarterFile(this.memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH, bundled.sourceGuidance, [
         "e0e9cea4d82bafcf8fb63fb05910bb5185d349183076b974991cc27e8125ded1",
       ]);
       await seedStarterFile(this.memoryRoot, EXPERT_PAGE_GUIDANCE_PATH, bundled.pageGuidance, previousPageGuidanceDigests);
       await seedStarterFile(this.memoryRoot, EXPERT_STARTER_PATH, bundled.starter, [
         "5522dcb32289aedb610c5a30e95709300fa8f02b013bfb6565a494fb922e8483",
+        "f73cf63233fb9cf4d4ec1479bfa12951aa382edb9f30a8a5c022aae926cec9c7",
       ]);
       await provisionDefaultExperts(this.memoryRoot, {
         fresh,
@@ -304,9 +308,10 @@ export class GatewayExpertService {
     const expert = await this.settings(pageId);
     const file = expert.files.find((entry) => entry.path === expert.instructions_path)!;
     const instanceId = expert.record.instance_id;
+    const packageRevision = this.packageRevision(pageId, expert);
     const supportingFiles = expert.files.filter((file) => file.path !== "plugin.json" && file.path !== expert.instructions_path);
     if (supportingFiles.length === 0) {
-      return { prompt: file.content, file, instanceId };
+      return { prompt: file.content, file, instanceId, packageRevision };
     }
     const packageRoot = `plugins/${instanceId}/package`;
     const skills = new Map(expert.skills.map((skill) => [skill.path, skill.description]));
@@ -320,7 +325,7 @@ export class GatewayExpertService {
         return description ? `${filePath} (skill description: ${JSON.stringify(description.slice(0, 240))})` : filePath;
       }),
     ].join("\n\n");
-    return { prompt, file, instanceId };
+    return { prompt, file, instanceId, packageRevision };
   }
 
   async sharedGuidance(): Promise<string> {
@@ -359,27 +364,49 @@ export class GatewayExpertService {
   }
 
   async addSkill(pageId: string, draft: { name: string; description: string; instructions: string }, revision: string): Promise<ExpertFile> {
+    const [skill] = await this.addSkillFiles(pageId, draft, revision, false);
+    return skill;
+  }
+
+  async addChatSkill(pageId: string, draft: {
+    name: string; description: string; instructions: string; templates?: { name: string; content: string }[];
+  }, revision: string): Promise<ExpertFile[]> {
+    return this.addSkillFiles(pageId, draft, revision, true);
+  }
+
+  private async addSkillFiles(pageId: string, draft: {
+    name: string; description: string; instructions: string; templates?: { name: string; content: string }[];
+  }, revision: string, requireUnusedName: boolean): Promise<[ExpertFile, ...ExpertFile[]]> {
     return this.change(async () => {
       const expert = await this.readSettings(pageId);
       this.verifyToken(revision, this.packageRevision(pageId, expert));
       const base = slug(draft.name);
       const names = new Set(expert.skills.map((skill) => skill.name));
       let name = base;
+      if (requireUnusedName && names.has(name)) {
+        throw new ExpertPackageError("A skill with this name already exists. To change it, open Page Settings.");
+      }
       for (let number = 2; names.has(name); number += 1) {
         const suffix = `-${number}`;
         name = base.slice(0, 64 - suffix.length).replace(/-+$/u, "") + suffix;
       }
-      const file = newExpertSkillFile(name, draft.description, draft.instructions);
-      validateExpertFiles([...expert.files, file]);
+      const skill = newExpertSkillFile(name, draft.description, draft.instructions);
+      const skillPath = `skills/${name}`;
+      const files: [ExpertFile, ...ExpertFile[]] = [skill, ...(draft.templates ?? []).map((template) => ({
+        path: `${skillPath}/assets/${template.name}`, content: template.content,
+      }))];
+      validateExpertFiles([...expert.files, ...files]);
 
       const root = await this.packageRoot(expert.record.instance_id);
       const folder = path.join(root, "skills", name);
       const staging = await mkdtemp(path.join(path.dirname(root), ".skill-add-"));
       try {
-        await writeMemoryFileAtomically(path.join(staging, "SKILL.md"), file.content);
+        for (const file of files) {
+          await writeMemoryFileAtomically(path.join(staging, file.path.slice(skillPath.length + 1)), file.content);
+        }
         await rename(staging, folder);
         try {
-          await commitMemoryPathWithNewFiles(this.memoryRoot, `Add Expert skill ${name}`, `plugins/${expert.record.instance_id}/package/${file.path}`);
+          await commitMemoryPathWithNewFiles(this.memoryRoot, `Add Expert skill ${name}`, `plugins/${expert.record.instance_id}/package/${skillPath}`);
         } catch {
           await rm(folder, { recursive: true, force: true });
           throw new ExpertPackageError("BrainDrive couldn’t record this skill in Memory history. Your draft is still open.");
@@ -387,7 +414,7 @@ export class GatewayExpertService {
       } finally {
         await rm(staging, { recursive: true, force: true });
       }
-      return file;
+      return files;
     });
   }
 

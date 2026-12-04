@@ -83,7 +83,9 @@ export default function MessageList({
           if (message.role === "notice") {
             return <section key={message.id} aria-label={message.label ?? "Saved page change"} className="rounded-lg border border-bd-border p-4 text-sm">
               <p className="font-heading text-bd-text-heading">From BrainDrive</p>
-              <p role="status" className="break-words">{message.content}</p>
+              {message.label === "Saved Expert skill"
+                ? <pre role="status" className="whitespace-pre-wrap break-words">{message.content}</pre>
+                : <p role="status" className="break-words">{message.content}</p>}
             </section>;
           }
           if (message.role === "assistant") {

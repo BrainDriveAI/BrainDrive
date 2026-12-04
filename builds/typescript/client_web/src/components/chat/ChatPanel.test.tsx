@@ -63,6 +63,31 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(composer).toHaveValue("");
   });
 
+  it("authorizes one named skill from a typed request and passes pasted or quoted requests as ordinary chat", async () => {
+    const user = userEvent.setup();
+    const chat = makeHookState();
+    const pageId = "c299d93d-10d0-4001-9d53-04331d45551d";
+    const metadata = { project: pageId };
+    const request = "Please remember how I sort my notes. Save a new skill called note-sort in this Expert: sort by date.";
+    useGatewayChatMock.mockReturnValue(chat);
+    render(<ChatPanel activeConversationId={null} activeProjectId={pageId} messageMetadata={metadata} canSaveExpertSkill />);
+    const composer = screen.getAllByPlaceholderText("Message your BrainDrive...")[0];
+
+    await user.type(composer, request + "{enter}");
+    expect(chat.append).toHaveBeenNthCalledWith(1, request, {
+      metadata: { ...metadata, expert_skill_action: { page_id: pageId, name: "note-sort" } },
+    });
+
+    await user.click(composer);
+    await user.paste(request);
+    await user.keyboard("{enter}");
+    expect(chat.append).toHaveBeenNthCalledWith(2, request, { metadata });
+
+    const quoted = `Summarize this example: "${request}"`;
+    await user.type(composer, quoted + "{enter}");
+    expect(chat.append).toHaveBeenNthCalledWith(3, quoted, { metadata });
+  });
+
   it("shows an installed Expert's first step without posting until the owner chooses it", async () => {
     const user = userEvent.setup();
     const chat = makeHookState();

@@ -2,11 +2,12 @@ import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type R
 import { createPortal } from "react-dom";
 
 import { getConversation, type ConversationDetail } from "@/api/gateway-adapter";
-import { storedPageWorkNotice } from "@/api/page-work-notice";
+import { storedExpertSkillNotice, storedPageWorkNotice } from "@/api/page-work-notice";
 import type { ConversationReview } from "@/api/types";
 import { useGatewayChat } from "@/api/useGatewayChat";
 import { ExpertReviewCard, ExpertSavedNotice } from "@/components/experts/ExpertPage";
 import { isRootAgentProjectId } from "@/lib/rootAgent";
+import { expertSkillAction } from "@/lib/expert-skill-command";
 import { projectDisplayLabel } from "@/components/layout/sidebar-labels";
 import type { Message } from "@/types/ui";
 
@@ -59,12 +60,15 @@ type ChatPanelProps = {
   onComposerCommand?: (message: string, includesTransferredText: boolean) => boolean;
   onSendMessage?: () => boolean | void;
   onOpenSettings?: () => void;
+  canSaveExpertSkill?: boolean;
 };
 
 function mapConversationMessages(conversation: ConversationDetail): Message[] {
   return conversation.messages.flatMap<Message>((message, index) => {
     const id = `${conversation.id}-${index + 1}`;
     if (message.role === "tool") {
+      const skill = storedExpertSkillNotice(message.content);
+      if (skill) return [{ id, role: "notice", label: "Saved Expert skill", content: skill }];
       const content = storedPageWorkNotice(message.content);
       return content ? [{ id, role: "notice", content }] : [];
     }
@@ -145,6 +149,7 @@ export default function ChatPanel({
   onOpenExpertInstructions,
   expertInstallIntro,
   onComposerCommand,
+  canSaveExpertSkill,
   onSendMessage,
   onOpenSettings
 }: ChatPanelProps) {
@@ -325,8 +330,12 @@ export default function ChatPanel({
 
   const composerProps = {
     onCommand: isLoading ? undefined : onComposerCommand,
-    onSend: (message: string) => {
-      if (onSendMessage?.() !== false) append(message, { metadata: messageMetadata });
+    onSend: (message: string, includesTransferredText: boolean) => {
+      if (onSendMessage?.() === false) return;
+      const action = canSaveExpertSkill && activeProjectId
+        ? expertSkillAction(message, activeProjectId, includesTransferredText)
+        : undefined;
+      append(message, { metadata: action ? { ...messageMetadata, expert_skill_action: action } : messageMetadata });
     },
     isStreaming: isWaitingForReply,
     onStop: stop

@@ -11,7 +11,7 @@ import { newExpertFiles, readExpertArchive, writeExpertArchive } from "../memory
 import { DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
 import { initializeMemoryLayout } from "../memory/init.js";
 import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
-import { createExpertSkillTool } from "../memory-tools/expert-skill.js";
+import { createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool } from "./expert-routes.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
 import { GatewayProjectService, projectFileRevision } from "./projects.js";
@@ -440,6 +440,41 @@ describe("Phase 1 Expert package workflow", () => {
       .toMatchObject({ status: "denied", output: { code: "not_permitted" } });
   });
 
+  it("uses a page-bound owner action once to create a new skill and its templates", async () => {
+    const blank = await projects.createBlankExpertPage();
+    const page = await experts.create(blank.id, "Workshop", "Sort materials", "Follow the owner's procedure.");
+    const draft = {
+      name: "stock-sort", description: "Use when sorting workshop stock.", instructions: "Group the stock by label.",
+      templates: [{ name: "inventory.md", content: "# Stock list\n\n- Item:\n" }],
+    };
+    const settings = await experts.editorSettings(page.id);
+    const save = () => experts.addChatSkill(page.id, draft, settings.package_revision);
+    const action = { page_id: page.id, name: draft.name };
+    expect(createExpertSkillSaveTool(undefined, page.id, save)).toEqual([]);
+    expect(createExpertSkillSaveTool(action, "different-page", save)).toEqual([]);
+    const [tool] = createExpertSkillSaveTool(action, page.id, save);
+    const auth = { permissions: { memory_access: true, tool_access: true, approval_authority: true, administration: true } } as AuthContext;
+    const paaAuthContext = { actor: { id: "fixture-owner", type: "owner", status: "active" } } as PaaAuthContext;
+    const context = { memoryRoot, auth, correlationId: "new-skill", paaAuthContext };
+    const executor = new ToolExecutor([tool]);
+
+    expect(await executor.execute(auth, { ...context, paaAuthContext: undefined }, tool.name, draft)).toMatchObject({ status: "error" });
+    expect(await executor.execute(auth, context, tool.name, { ...draft, name: "other-skill" })).toMatchObject({ status: "error" });
+    expect((await experts.settings(page.id)).files).toEqual(settings.files);
+    const saved = await executor.execute(auth, context, tool.name, draft);
+    expect(saved).toMatchObject({
+      status: "ok", output: { page_id: page.id, skill_name: draft.name, files: [
+        { path: "skills/stock-sort/SKILL.md", content: expect.stringContaining(draft.instructions) },
+        { path: "skills/stock-sort/assets/inventory.md", content: draft.templates[0].content },
+      ] },
+    });
+    expect(await executor.execute(auth, context, tool.name, draft)).toMatchObject({ status: "error" });
+    const current = await experts.editorSettings(page.id);
+    await expect(experts.addChatSkill(page.id, draft, current.package_revision)).rejects.toThrow(/already exists/);
+    const skill = path.join(memoryRoot, "plugins", page.expert_instance_id!, "package", "skills/stock-sort/SKILL.md");
+    expect((await historyForPath(memoryRoot, skill))[0]?.message).toBe("Add Expert skill stock-sort");
+  });
+
   it("rejects invalid Expert declarations and conflicting package paths", async () => {
     const files = newExpertFiles("test-expert", "Run a fixture", "Use test rules.");
     await expect(writeExpertArchive([...files, { path: "Plugin.json", content: "{}" }])).rejects.toThrow(/duplicate/i);
@@ -594,7 +629,8 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await readFile(skillGuidance, "utf8")).toBe(bundled!.skillGuidance);
     const sourceGuidance = path.join(memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH);
     expect(await experts.sharedGuidance()).toBe([bundled!.sourceGuidance, bundled!.skillGuidance, bundled!.pageGuidance].join("\n\n"));
-    const previous = bundled!.skillGuidance.split(/\r?\n## If a skill needs an unavailable tool/u)[0]!;
+    const prior = bundled!.skillGuidance.replace(/^## Save a new skill from chat\n[\s\S]*?(?=^If the owner does not name a skill)/mu, "");
+    const previous = prior.split(/\r?\n## If a skill needs an unavailable tool/u)[0]!;
     await writeFile(skillGuidance, previous);
     await commitMemoryChange(memoryRoot, "Record previous Expert skill guidance");
     await experts.provisionBundled(bundled!, false);

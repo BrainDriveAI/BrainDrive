@@ -661,6 +661,7 @@ export default function AppShell({
                 </ExpertReviewCard>
               ) : undefined)}
               onComposerCommand={expertView === "chat" && !activeFile ? handleComposerCommand : undefined}
+              canSaveExpertSkill={Boolean(selectedProject?.expertInstanceId && expertView === "chat" && !activeFile)}
               onSendMessage={() => {
                 setShareError(null);
                 if (modelSetupNeeded) {
