@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { exportMemoryArchive } from "../git.js";
+import { ensureGitReady, exportMemoryArchive } from "../git.js";
 import { exportMemoryDownload } from "./export.js";
 import { exportMigrationArchive, importMigrationArchive } from "./migration.js";
 
@@ -78,12 +78,26 @@ describe("memory migration archive", () => {
       await writeFile(sourceSecretsPaths.keyPath, '{"key_id":"k1","key_b64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}\n', "utf8");
       await writeFile(targetSecretsPaths.vaultPath, '{"entries":{}}\n', "utf8");
       await writeFile(targetSecretsPaths.keyPath, '{"key_id":"old","key_b64":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="}\n', "utf8");
+      await ensureGitReady(targetMemory);
+      const git = async (...args: string[]) => (await execFileAsync("git", ["-C", targetMemory, ...args])).stdout.trim();
+      const previous = await git("rev-parse", "HEAD");
 
       const exported = await exportMigrationArchive(sourceMemory, {
         secretsPaths: sourceSecretsPaths,
       });
 
       await writeFile(path.join(targetMemory, "documents", "old-file.md"), "stale\n", "utf8");
+      const indexLock = path.join(targetMemory, ".git", "index.lock");
+      await writeFile(indexLock, "");
+      await expect(importMigrationArchive(exported.archive_path, {
+        memoryRoot: targetMemory,
+        secretsPaths: targetSecretsPaths,
+      })).rejects.toThrow(/index\.lock/u);
+      expect(await readFile(path.join(targetMemory, "documents", "old-file.md"), "utf8")).toBe("stale\n");
+      expect(await readFile(targetSecretsPaths.vaultPath, "utf8")).toBe('{"entries":{}}\n');
+      expect(await git("rev-parse", "HEAD")).toBe(previous);
+      await rm(indexLock);
+
       const imported = await importMigrationArchive(exported.archive_path, {
         memoryRoot: targetMemory,
         secretsPaths: targetSecretsPaths,
@@ -101,6 +115,9 @@ describe("memory migration archive", () => {
 
       const importedVault = await readFile(targetSecretsPaths.vaultPath, "utf8");
       expect(importedVault).toContain("provider/openrouter/api_key");
+      expect(await git("rev-parse", "HEAD^")).toBe(previous);
+      expect(await git("log", "-1", "--format=%s")).toBe("Import Memory download");
+      expect(await git("show", "HEAD:AGENT.md")).toBe("# source-model");
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }

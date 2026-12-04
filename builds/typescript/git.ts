@@ -174,12 +174,22 @@ export async function commitMemoryChange(memoryRoot: string, message: string, ..
 
 export async function commitMemoryPathWithNewFiles(memoryRoot: string, message: string, filePath: string, ...relatedPaths: string[]): Promise<void> {
   const paths = [filePath, ...relatedPaths];
+  await withNewMemoryPaths(memoryRoot, paths, () => commitMemoryChange(memoryRoot, message, ...paths));
+}
+
+export async function commitMemorySnapshot(memoryRoot: string, message: string): Promise<void> {
+  await withNewMemoryPaths(memoryRoot, ["."], async () => {
+    await runGit(["commit", "--allow-empty", "-m", message, "--", "."], memoryRoot);
+  });
+}
+
+async function withNewMemoryPaths(memoryRoot: string, paths: string[], commit: () => Promise<void>): Promise<void> {
   const scopes = paths.map((file) => `:(literal)${file}`);
   const untracked = await runGit(["ls-files", "--others", "--exclude-standard", "-z", "--", ...scopes], memoryRoot);
   const newPaths = untracked.stdout.split("\0").filter(Boolean).map((entry) => `:(literal)${entry}`);
   if (newPaths.length) await runGit(["add", "--intent-to-add", "--", ...newPaths], memoryRoot);
   try {
-    await commitMemoryChange(memoryRoot, message, ...paths);
+    await commit();
   } catch (error) {
     if (newPaths.length) await runGit(["reset", "--quiet", "--", ...newPaths], memoryRoot).catch(() => {});
     throw error;

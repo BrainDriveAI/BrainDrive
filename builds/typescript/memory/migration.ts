@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { commitMemorySnapshot, ensureGitReady } from "../git.js";
 import { auditLog } from "../logger.js";
 import { resolveSecretsPaths, type SecretsPaths, writePrivateFile } from "../secrets/paths.js";
 
@@ -192,6 +193,9 @@ export async function importMigrationArchive(
       } else {
         warnings.push("Imported from legacy memory export; secrets were not included.");
       }
+
+      await ensureGitReady(options.memoryRoot);
+      await commitMemorySnapshot(options.memoryRoot, "Import Memory download");
 
       const result: MigrationImportResult = {
         imported_at: new Date().toISOString(),
