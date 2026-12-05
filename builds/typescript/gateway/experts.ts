@@ -183,6 +183,7 @@ export class GatewayExpertService {
     await this.change(async () => {
       await seedStarterFile(this.memoryRoot, EXPERT_SKILL_GUIDANCE_PATH, bundled.skillGuidance, previousSkillGuidanceDigests);
       await seedStarterFile(this.memoryRoot, EXPERT_SOURCE_GUIDANCE_PATH, bundled.sourceGuidance, [
+        "23309e279199e782ca151cc69d050e9c869aa0f2acf6b2b844947f9ca871346e",
         "e0e9cea4d82bafcf8fb63fb05910bb5185d349183076b974991cc27e8125ded1",
         "4e80c952d598d9b8271cd1953e408bef4fcf2e476ec16c779871607c6cb5058e",
       ]);

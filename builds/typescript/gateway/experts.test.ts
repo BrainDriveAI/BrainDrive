@@ -651,6 +651,13 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.provisionBundled(bundled!, false);
     expect(await readFile(skillGuidance, "utf8")).toBe(bundled!.skillGuidance);
     expect((await historyForPath(memoryRoot, skillGuidance))[0]?.message).toBe(`Update bundled guidance: ${EXPERT_SKILL_GUIDANCE_PATH}`);
+    const previousSource = bundled!.sourceGuidance.replace(/^Keep the owner's current message separate[^\n]+\n\n/mu, "");
+    expect(previousSource).not.toBe(bundled!.sourceGuidance);
+    await writeFile(sourceGuidance, previousSource);
+    await commitMemoryChange(memoryRoot, "Record previous Expert source guidance");
+    await experts.provisionBundled(bundled!, false);
+    expect(await readFile(sourceGuidance, "utf8")).toBe(bundled!.sourceGuidance);
+    expect((await historyForPath(memoryRoot, sourceGuidance))[0]?.message).toBe(`Update bundled guidance: ${EXPERT_SOURCE_GUIDANCE_PATH}`);
     await writeFile(sourceGuidance, "Owner-edited source guidance\n");
     await writeFile(skillGuidance, "Owner-edited skill guidance\n");
     await experts.provisionBundled(bundled!, false);
