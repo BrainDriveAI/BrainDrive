@@ -41,6 +41,28 @@ const request: GatewayEngineRequest = {
 };
 
 describe("runAgentLoop", () => {
+  it("adds its configured bootstrap to the provider messages without mutating the Gateway request", async () => {
+    const context = { role: "system", content: "Active page context" } as const;
+    const routed = { ...request, messages: [context, ...request.messages] };
+    const bootstrapPrompt = "Read AGENT.md.\n";
+    let sent: GatewayEngineRequest["messages"] = [];
+    const adapter: ModelAdapter = {
+      async complete(input) {
+        sent = [...input.messages];
+        return { assistantText: "Ready.", finishReason: "completed", toolCalls: [] };
+      },
+    };
+
+    for await (const event of runAgentLoop(
+      adapter, new ToolExecutor([]), new ApprovalStore(), routed, ownerAuth, { memoryRoot: "/tmp/brain", bootstrapPrompt }
+    )) {
+      if (event.type === "error") throw new Error(event.message);
+    }
+
+    expect(sent).toEqual([{ ...context, content: bootstrapPrompt + context.content }, ...request.messages]);
+    expect(routed.messages).toEqual([context, ...request.messages]);
+  });
+
   it("retries an empty non-streaming completion before emitting done", async () => {
     const adapter = sequenceAdapter([
       emptyCompletion(),

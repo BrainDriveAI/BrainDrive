@@ -194,11 +194,16 @@ export async function editMemoryFile(
     await withWorkFileLock(memoryRoot, absolutePath, async (isWorkFile) => {
       const previous = await readFile(absolutePath);
       const original = previous.toString("utf8");
-      if (!original.includes(find)) throw new ToolFailure("invalid_input", "Edit target not found");
-      if (isWorkFile && original.indexOf(find, original.indexOf(find) + find.length) >= 0) {
-        throw new ToolFailure("invalid_input", "Edit target appears more than once; add surrounding context");
+      const first = original.indexOf(find);
+      if (first === -1) throw new ToolFailure("invalid_input", "Edit target not found");
+      let matchCount = 1;
+      for (let match = original.indexOf(find, first + 1); match !== -1; match = original.indexOf(find, match + 1)) {
+        matchCount += 1;
       }
-      const updated = original.replace(find, replace);
+      if (matchCount > 1) {
+        throw new ToolFailure("invalid_input", `Edit target appears ${matchCount} times; add surrounding context`);
+      }
+      const updated = original.slice(0, first) + replace + original.slice(first + find.length);
       if (isWorkFile || toMemoryRelativePath(memoryRoot, absolutePath) === "me/profile.md") {
         await saveWorkFile(memoryRoot, absolutePath, previous, updated, "Edit");
       } else {

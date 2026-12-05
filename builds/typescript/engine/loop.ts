@@ -21,6 +21,7 @@ const EMPTY_COMPLETION_MAX_RETRIES = 1;
 
 type LoopOptions = {
   memoryRoot: string;
+  bootstrapPrompt?: string;
   signal?: AbortSignal;
   approvalMode?: ApprovalMode;
   safetyIterationLimit?: number;
@@ -56,6 +57,14 @@ export async function* runAgentLoop(
     throw new Error("Auth context correlation mismatch");
   }
   const messages = [...request.messages];
+  if (options.bootstrapPrompt) {
+    const context = messages[0];
+    if (context?.role === "system") {
+      messages[0] = { ...context, content: options.bootstrapPrompt + context.content };
+    } else {
+      messages.unshift({ role: "system", content: options.bootstrapPrompt });
+    }
+  }
   const seenToolCallKeys = new Map<string, number>();
   const recentNonDestructiveMutationPaths: string[] = [];
   const repeatToolCallThreshold = options.repeatToolCallThreshold ?? 2;

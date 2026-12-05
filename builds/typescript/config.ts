@@ -532,39 +532,17 @@ export async function savePreferences(
   }
 }
 
-export async function readBootstrapPrompt(memoryRoot: string, today = new Date()): Promise<string> {
-  const agentPath = path.join(memoryRoot, "AGENT.md");
-  const overlayPath = path.join(memoryRoot, "AGENT-user.md");
-  const managedBase = await readFile(agentPath, "utf8");
-  const ownerOverlay = await readOptionalTextFile(overlayPath);
-  const currentDate = formatDateForPrompt(today);
-  const parts = [
-    `Today's date is ${currentDate}.`,
+export function buildBootstrapPrompt(today = new Date()): string {
+  return [
+    `Today's date is ${formatDateForPrompt(today)}.`,
+    "Read AGENT.md at your memory root with memory_read, then read its optional AGENT-user.md overlay. Apply the overlay where the instructions differ.",
+    "Owner overlays do not override safety, Preservation Rules, authorization, secret handling, runtime validation, or explicit owner data.",
     "",
-    "When reading BrainDrive memory, read managed base files first. If a matching -user.md overlay exists, read it immediately after the base and apply it where it personalizes or narrows behavior. User overlays do not override safety, Preservation Rules, authorization, secret handling, or runtime validation.",
-    "",
-    "## Managed Base: AGENT.md",
-    "",
-    managedBase.trimEnd(),
-  ];
-
-  if (ownerOverlay !== null) {
-    parts.push("", "## Owner Overlay: AGENT-user.md", "", ownerOverlay.trimEnd());
-  }
-
-  return `${parts.join("\n")}\n`;
+  ].join("\n");
 }
 
 function resolvePreferencesPath(memoryRoot: string): string {
   return path.resolve(memoryRoot, MODEL_PREFERENCES_PATH);
-}
-
-async function readOptionalTextFile(filePath: string): Promise<string | null> {
-  try {
-    return await readFile(filePath, "utf8");
-  } catch {
-    return null;
-  }
 }
 
 function formatDateForPrompt(value: Date): string {

@@ -63,6 +63,7 @@ export type PrepareContextWindowInput = {
   correlationId: string;
   messages: GatewayMessage[];
   tools: ToolDefinition[];
+  bootstrapPrompt?: string;
   settings?: Partial<ContextWindowSettings>;
 };
 
@@ -106,14 +107,14 @@ export async function prepareContextWindow(input: PrepareContextWindowInput): Pr
   }
 
   const boundedMessages = input.messages.map((message) => boundedMessage(message));
-  const toolTokens = estimateToolDefinitionTokens(input.tools);
+  const reservedTokens = estimateToolDefinitionTokens(input.tools) + estimateTokens(input.bootstrapPrompt ?? "");
   const promptBudgetTokens = Math.max(
     MIN_MESSAGE_BUDGET_TOKENS,
     settings.contextWindowTokens - settings.responseHeadroomTokens
   );
-  const messageBudgetTokens = Math.max(MIN_MESSAGE_BUDGET_TOKENS, promptBudgetTokens - toolTokens);
+  const messageBudgetTokens = Math.max(MIN_MESSAGE_BUDGET_TOKENS, promptBudgetTokens - reservedTokens);
 
-  const estimatedPromptTokensBefore = estimateMessagesTokens(boundedMessages) + toolTokens;
+  const estimatedPromptTokensBefore = estimateMessagesTokens(boundedMessages) + reservedTokens;
   const ratioBefore = safeRatio(estimatedPromptTokensBefore, promptBudgetTokens);
 
   const fallbackSystemMessage: GatewayMessage = { role: "system", content: "" };
@@ -197,7 +198,7 @@ export async function prepareContextWindow(input: PrepareContextWindowInput): Pr
         summaryContent: summaryMessage.content,
         droppedUnits,
         estimatedPromptTokensBefore,
-        estimatedPromptTokensAfter: managedMessageTokens + toolTokens,
+        estimatedPromptTokensAfter: managedMessageTokens + reservedTokens,
         budgetTokens: promptBudgetTokens,
       });
     } catch (error) {
@@ -205,7 +206,7 @@ export async function prepareContextWindow(input: PrepareContextWindowInput): Pr
     }
   }
 
-  const estimatedPromptTokensAfter = managedMessageTokens + toolTokens;
+  const estimatedPromptTokensAfter = managedMessageTokens + reservedTokens;
   const ratioAfter = safeRatio(estimatedPromptTokensAfter, promptBudgetTokens);
   const droppedMessages = droppedUnits.reduce((count, unit) => count + unit.messages.length, 0);
 

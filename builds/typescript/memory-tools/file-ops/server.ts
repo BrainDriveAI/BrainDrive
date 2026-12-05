@@ -137,7 +137,7 @@ function countOccurrences(value: string, search: string): number {
       return count;
     }
     count += 1;
-    index = found + search.length;
+    index = found + 1;
   }
 }
 

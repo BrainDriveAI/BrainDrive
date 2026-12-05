@@ -91,7 +91,7 @@ vi.mock("../config.js", () => ({
     installLocation: "local",
     updated: false,
   })),
-  readBootstrapPrompt: vi.fn(async () => "You are a test bootstrap prompt."),
+  buildBootstrapPrompt: vi.fn(() => "You are a test bootstrap prompt."),
   savePreferences: vi.fn(async (_memoryRoot: string, nextPreferences: Preferences) => {
     if (
       mockSavePreferencesError &&
@@ -136,7 +136,7 @@ vi.mock("./memory-backup-scheduler.js", () => ({
 import { buildServer } from "./server.js";
 import {
   loadPreferences as loadPreferencesConfigMock,
-  readBootstrapPrompt as readBootstrapPromptConfigMock,
+  buildBootstrapPrompt as buildBootstrapPromptConfigMock,
 } from "../config.js";
 import { resolveProviderCredentialForStartup } from "../secrets/resolver.js";
 import { initializeMasterKey, loadMasterKey } from "../secrets/key-provider.js";
@@ -1245,7 +1245,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(readWithIndex.statusCode).toBe(200);
     expect(parseJson<{ pages_index: string }>(readWithIndex.body).pages_index).toBe(index);
 
-    vi.mocked(readBootstrapPromptConfigMock).mockClear();
+    vi.mocked(buildBootstrapPromptConfigMock).mockClear();
     const updateResponse = await context.app.inject({
       method: "PUT",
       url: "/agent",
@@ -1257,11 +1257,11 @@ describe("gateway auth route integration", { concurrent: false }, () => {
 
     expect(updateResponse.statusCode).toBe(200);
     await expect(readFile(path.join(memoryRoot, "AGENT-user.md"), "utf8")).resolves.toBe("Use concise answers.\n");
-    expect(readBootstrapPromptConfigMock).not.toHaveBeenCalled();
+    expect(buildBootstrapPromptConfigMock).not.toHaveBeenCalled();
   });
 
   it("uses the request-time bootstrap prompt for message model requests", async () => {
-    vi.mocked(readBootstrapPromptConfigMock).mockResolvedValueOnce("Today's date is 2026-06-30.\n");
+    vi.mocked(buildBootstrapPromptConfigMock).mockReturnValueOnce("Today's date is 2026-06-30.\n");
     context = await createTestServer({
       authMode: "local-owner",
       adapterConfig: {
@@ -1272,8 +1272,8 @@ describe("gateway auth route integration", { concurrent: false }, () => {
       },
     });
 
-    vi.mocked(readBootstrapPromptConfigMock).mockReset();
-    vi.mocked(readBootstrapPromptConfigMock).mockResolvedValue("Today's date is 2026-07-03.\n");
+    vi.mocked(buildBootstrapPromptConfigMock).mockReset();
+    vi.mocked(buildBootstrapPromptConfigMock).mockReturnValue("Today's date is 2026-07-03.\n");
 
     type ProviderRequestBody = { messages?: Array<{ role: string; content?: string }> };
     let providerRequestBody: ProviderRequestBody | null = null;
@@ -1306,7 +1306,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(readBootstrapPromptConfigMock).toHaveBeenCalledWith(path.join(context.tempRoot, "memory"));
+    expect(buildBootstrapPromptConfigMock).toHaveBeenCalledWith();
     expect(providerRequestBody).not.toBeNull();
     const capturedProviderRequestBody = providerRequestBody as unknown as ProviderRequestBody;
     expect(capturedProviderRequestBody.messages?.[0]).toMatchObject({

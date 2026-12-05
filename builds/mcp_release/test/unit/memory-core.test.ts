@@ -32,6 +32,34 @@ describe("memory git checkpoints", () => {
     }
   });
 
+  it("rejects duplicate Journal edits and accepts a literal replacement with unique context", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "mcp-journal-edit-test-"));
+    const file = "documents/finance/journal.md";
+    const original = "## 2026-01-01 - Check-in\n\n- Entry: banana in a banana bowl.\n";
+    const gitHead = () => execFileAsync("git", ["-C", root, "rev-parse", "HEAD"]).then(({ stdout }) => stdout);
+
+    try {
+      await writeMemoryFile(root, file, original);
+      const before = await gitHead();
+
+      await expect(editMemoryFile(root, file, "banana", "pear")).rejects.toMatchObject({
+        code: "invalid_input", message: "Edit target appears 2 times; add surrounding context",
+      });
+      await expect(editMemoryFile(root, file, "ana", "pear")).rejects.toMatchObject({
+        code: "invalid_input", message: "Edit target appears 4 times; add surrounding context",
+      });
+      await expect(readFile(path.join(root, file), "utf8")).resolves.toBe(original);
+      expect(await gitHead()).toBe(before);
+
+      await editMemoryFile(root, file, "banana bowl", "$& bowl");
+      await expect(readFile(path.join(root, file), "utf8")).resolves.toBe(
+        "## 2026-01-01 - Check-in\n\n- Entry: banana in a $& bowl.\n",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("rejects overlapping Work file saves and rolls back when history cannot be recorded", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "mcp-work-file-test-"));
     const file = "documents/fitness/added/weekly.md";

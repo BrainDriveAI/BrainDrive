@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { loadPreferences, readBootstrapPrompt, savePreferences } from "./config.js";
+import { buildBootstrapPrompt, loadPreferences, savePreferences } from "./config.js";
 import type { Preferences } from "./contracts.js";
 import { normalizeProviderActivationRevision } from "./gateway/provider-activation.js";
 
@@ -331,44 +331,15 @@ describe("preferences compatibility", () => {
 });
 
 describe("bootstrap prompt", () => {
-  let tempRoot: string | null = null;
+  it("provides the date and directions for reading owner instructions through Memory", () => {
+    const prompt = buildBootstrapPrompt(new Date(2026, 4, 26));
+    const [date, orient, limits, end] = prompt.split("\n");
 
-  beforeEach(async () => {
-    tempRoot = await mkdtemp(path.join(os.tmpdir(), "braindrive-bootstrap-"));
-  });
-
-  afterEach(async () => {
-    if (tempRoot) {
-      await rm(tempRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("prepends the current date and managed base prompt", async () => {
-    if (!tempRoot) {
-      throw new Error("Missing temp root");
-    }
-
-    await writeFile(path.join(tempRoot, "AGENT.md"), "Base instructions\n", "utf8");
-
-    const prompt = await readBootstrapPrompt(tempRoot, new Date(2026, 4, 26));
-
-    expect(prompt).toContain("Today's date is 2026-05-26.");
-    expect(prompt).toContain("read managed base files first");
-    expect(prompt).toContain("## Managed Base: AGENT.md\n\nBase instructions");
-    expect(prompt).not.toContain("## Owner Overlay: AGENT-user.md");
-  });
-
-  it("appends AGENT-user.md after AGENT.md when present", async () => {
-    if (!tempRoot) {
-      throw new Error("Missing temp root");
-    }
-
-    await writeFile(path.join(tempRoot, "AGENT.md"), "Base instructions\n", "utf8");
-    await writeFile(path.join(tempRoot, "AGENT-user.md"), "Owner overlay\n", "utf8");
-
-    const prompt = await readBootstrapPrompt(tempRoot, new Date(2026, 4, 26));
-
-    expect(prompt.indexOf("Base instructions")).toBeLessThan(prompt.indexOf("Owner overlay"));
-    expect(prompt).toContain("## Owner Overlay: AGENT-user.md\n\nOwner overlay");
+    expect(date).toBe("Today's date is 2026-05-26.");
+    expect(orient).toMatch(/read AGENT\.md.*with memory_read, then read.*AGENT-user\.md/i);
+    expect(orient).toContain("Apply the overlay where the instructions differ.");
+    expect(limits).toContain("Owner overlays do not override safety, Preservation Rules, authorization");
+    expect(end).toBe("");
+    expect(prompt.trimEnd().split("\n")).toHaveLength(3);
   });
 });

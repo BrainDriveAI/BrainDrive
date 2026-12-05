@@ -38,7 +38,7 @@ import {
   loadPreferences,
   loadRuntimeConfig,
   ensureMemoryLayout,
-  readBootstrapPrompt,
+  buildBootstrapPrompt,
   readPreferencesSnapshot,
   savePreferences,
 } from "../config.js";
@@ -968,9 +968,9 @@ export async function buildServer(rootDir = process.cwd()) {
     }
     const conversationSkillIds = conversations.getConversationSkills(conversationId) ?? [];
     const projectSkillIds = projectId ? (await projects.getProjectSkills(projectId)) ?? [] : [];
-    const systemPrompt = await readBootstrapPrompt(runtimeConfig.memory_root);
+    const bootstrapPrompt = buildBootstrapPrompt();
     const skillIds = isExpertTurn ? [] : [...projectSkillIds, ...conversationSkillIds];
-    const promptWithSkills = await skills.composePromptWithSkills(systemPrompt, skillIds);
+    const promptWithSkills = await skills.composePromptWithSkills("", skillIds);
 
     auditLog("skills.apply", {
       conversation_id: conversationId,
@@ -999,6 +999,7 @@ export async function buildServer(rootDir = process.cwd()) {
       conversationId,
       correlationId,
       messages: conversations.buildConversationMessages(conversationId, finalPrompt),
+      bootstrapPrompt,
       tools: turnExecutor.listTools(request.authContext),
     });
 
@@ -1050,7 +1051,8 @@ export async function buildServer(rootDir = process.cwd()) {
       requestedProjectSkillIds: projectSkillIds,
       requestedConversationSkillIds: conversationSkillIds,
       promptWithSkills,
-      finalSystemPrompt: contextWindow.messages[0]?.role === "system" ? contextWindow.messages[0].content : finalPrompt,
+      bootstrapPrompt,
+      finalSystemPrompt: bootstrapPrompt + (contextWindow.messages[0]?.role === "system" ? contextWindow.messages[0].content : finalPrompt),
       contextWindow,
       engineRequest,
       includeSourceSnapshots: promptAuditRecorder.preferences.include_source_snapshots,
@@ -1130,6 +1132,7 @@ export async function buildServer(rootDir = process.cwd()) {
         request.authContext,
         {
           memoryRoot: runtimeConfig.memory_root,
+          bootstrapPrompt,
           signal: streamClosed.signal,
           approvalMode: isStarterTurn ? "ask-on-write" : livePreferences.approval_mode,
           safetyIterationLimit: runtimeConfig.safety_iteration_limit,
@@ -4839,15 +4842,12 @@ async function buildPromptAuditAssembly(input: {
     missing: string[];
     truncated: boolean;
   };
+  bootstrapPrompt: string;
   finalSystemPrompt: string;
   contextWindow: PreparedContextWindow;
   engineRequest: GatewayEngineRequest;
   includeSourceSnapshots: boolean;
 }): Promise<Record<string, unknown>> {
-  const bootstrapSources = await Promise.all([
-    buildFileSnapshot(input.memoryRoot, "AGENT.md", input.includeSourceSnapshots),
-    buildFileSnapshot(input.memoryRoot, "AGENT-user.md", input.includeSourceSnapshots),
-  ]);
   const skillSources = await Promise.all(
     input.promptWithSkills.applied.map((skillId) =>
       buildFileSnapshot(input.memoryRoot, `skills/${skillId}/SKILL.md`, input.includeSourceSnapshots).then((snapshot) => ({
@@ -4860,10 +4860,10 @@ async function buildPromptAuditAssembly(input: {
 
   return {
     bootstrap_prompt: {
-      sources: bootstrapSources,
-      final_content_hash: hashText(input.promptWithSkills.prompt),
-      final_byte_length: Buffer.byteLength(input.promptWithSkills.prompt, "utf8"),
-      ...(input.includeSourceSnapshots ? { assembled_content: input.promptWithSkills.prompt } : {}),
+      sources: [],
+      final_content_hash: hashText(input.bootstrapPrompt),
+      final_byte_length: Buffer.byteLength(input.bootstrapPrompt, "utf8"),
+      ...(input.includeSourceSnapshots ? { assembled_content: input.bootstrapPrompt } : {}),
     },
     skills: {
       requested_project_skill_ids: input.requestedProjectSkillIds,
