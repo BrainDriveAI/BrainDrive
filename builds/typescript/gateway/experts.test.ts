@@ -47,6 +47,21 @@ describe("Phase 1 Expert package workflow", () => {
     await rm(memoryRoot, { recursive: true, force: true });
   });
 
+  it("explains a missing or invalid declaration in Settings for an installed Expert", async () => {
+    const blank = await projects.createBlankExpertPage();
+    const page = await experts.create(blank.id, "Inventory", "Review work", "Help the owner count cabinets.");
+    const file = path.join(memoryRoot, "plugins", page.expert_instance_id!, "package/plugin.json");
+    const original = await readFile(file, "utf8");
+    const manifest = JSON.parse(original);
+    await writeFile(file, JSON.stringify({ ...manifest, extensions: {} }));
+    await expect(experts.editorSettings(page.id)).rejects.toThrow("This Expert's declaration is missing from plugin.json.");
+    await expect(experts.reviewExport(page.id)).rejects.toThrow();
+    await writeFile(file, JSON.stringify({ ...manifest, extensions: { "ai.braindrive": { type: "expert", format_version: 2 } } }));
+    await expect(experts.editorSettings(page.id)).rejects.toThrow("This Expert's declaration in plugin.json is invalid.");
+    await writeFile(file, original);
+    await expect(experts.editorSettings(page.id)).resolves.toMatchObject({ manifest });
+  });
+
   it("rejects a stale Work file revision and keeps edits outside failed history writes", async () => {
     const page = await projects.createBlankExpertPage();
     await experts.create(page.id, "Inventory", "Review work", "Help the owner count cabinets.");
@@ -647,7 +662,11 @@ describe("Phase 1 Expert package workflow", () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const pageGuidance = path.join(memoryRoot, EXPERT_PAGE_GUIDANCE_PATH);
-    const priorProfileGuidance = bundled.pageGuidance.replace(
+    const previousRouting = bundled.pageGuidance.replace(
+      /^For a new Journal entry,[\s\S]*?(?=^## Keep Goals and Plan current)/mu,
+      "When a journal-worthy update fits a particular page, keep the details relevant to that page and name where it was saved. If the owning page is unclear, make the entire reply a single question naming the possible pages. When both could apply, include “both” as an option in that same question. For example, “Did this affect your work in Career, your walking routine in Fitness, or both?” End the turn there. Wait for the answer before asking for more details or writing to Memory. Use only the existing page journals. The owner's conversation record remains available while they clarify.\n\n",
+    );
+    const priorProfileGuidance = previousRouting.replace(
       /^## Record confirmed Profile facts\n[\s\S]*?(?=^## Identify the owner's entry)/mu,
       "",
     );
@@ -667,7 +686,7 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.provisionBundled(bundled, false);
     expect(await readFile(pageGuidance, "utf8")).toBe(customized);
 
-    for (const stock of [earlier, previous, priorProfileGuidance]) {
+    for (const stock of [earlier, previous, priorProfileGuidance, previousRouting]) {
       await writeFile(pageGuidance, stock);
       await commitMemoryChange(memoryRoot, "Record previous Page guidance");
       await experts.provisionBundled(bundled, false);

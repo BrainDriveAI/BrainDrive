@@ -49,6 +49,8 @@ Your Agent and Expert chat use the same shipped tools. The Expert's validated pa
 
 A direct skill-save request typed into an Expert's composer carries a structured owner action for that page and turn. The client recognizes direct requests to remember a procedure or save a skill, and sends transferred text as ordinary chat. Auth verifies the owner and the tool permissions. The tool validates the reviewed package revision and creates one new skill, with any Markdown templates, using the same package validation and history as Page Settings. The client shows the saved files from the confirmed tool result.
 
+The Journal append tool resolves the named destination to one active Expert page. Auth authorizes the write to the resolved Journal before the tool records the change in Memory history. The successful tool result names the page used by the client's notice. The Starter and the shared page-work guidance are stored in Your Memory. Provisioning refreshes recognized bundled versions and preserves owner-edited versions. Settings explains when an installed Expert's declaration is missing or invalid. Recovery follows the existing approved file restore.
+
 Model Settings saves record revisions of `preferences/default.json` in Memory history. From Your Agent, an owner can review and approve an earlier model and provider selection. Restore checks that the reviewed Settings are still current, validates the selected provider against current Settings, and records a new revision. Credentials, provider endpoints, service state, and other preferences retain their current values.
 
 

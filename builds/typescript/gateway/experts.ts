@@ -7,7 +7,8 @@ import { z } from "zod";
 import { commitMemoryChange, commitMemoryPathWithNewFiles } from "../git.js";
 import { prepareExpertExport, type ExpertExportOptions } from "../memory/expert-export.js";
 import {
-  ExpertPackageError, ExpertPackageLimitError, MissingExpertDeclarationError, newExpertFiles, newExpertSkillFile,
+  ExpertPackageError, ExpertPackageLimitError, InvalidExpertDeclarationError, MissingExpertDeclarationError,
+  newExpertFiles, newExpertSkillFile,
   readExpertArchive, readExpertDirectory,
   validateExpertFiles, writeExpertArchive,
   type ExpertFile,
@@ -28,6 +29,7 @@ const previousPageGuidanceDigests = [
   "a80f0acf39f6bad23922c4dca377488dc01633070d0ff2fc8378d3eb4dd1aca9",
   "989ec6c57428b185d279d75c7a04021df9a56fbc63cdeb69c4a6731f8ed4a0a8",
   "8dee5b8bd07e69e272def8c9f5953f68dbcb0bfb2458cae983d87f534dbd91d8",
+  "826ec6120d7ad9860d4ee7de83ab0f4cd494a334168092fdc819dcc924744765",
 ];
 const previousSkillGuidanceDigests = [
   "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31",
@@ -189,6 +191,7 @@ export class GatewayExpertService {
         "f73cf63233fb9cf4d4ec1479bfa12951aa382edb9f30a8a5c022aae926cec9c7",
         "86f8fb6b3ea3a2e877e61e9b3d12b0704522698a6aa215ff7b57071e11b2f17e",
         "9aee00cc05ab5877329a57b75a95a5b1c48e4d2e0ca69c12b4f8b3001466ddf6",
+        "644fef20793a328c9061f615914b7da2bb2926a06bdc73510b60d25401a39541",
       ]);
       await provisionDefaultExperts(this.memoryRoot, {
         fresh,
@@ -274,7 +277,16 @@ export class GatewayExpertService {
   }
 
   async editorSettings(pageId: string) {
-    const expert = await this.settings(pageId);
+    const expert = await this.settings(pageId).catch((error: unknown) => {
+      const recovery = "You can restore an earlier version from Your Agent.";
+      if (error instanceof MissingExpertDeclarationError) {
+        throw new ExpertPackageError(`This Expert's declaration is missing from plugin.json. ${recovery}`);
+      }
+      if (error instanceof InvalidExpertDeclarationError) {
+        throw new ExpertPackageError(`This Expert's declaration in plugin.json is invalid. ${recovery}`);
+      }
+      throw error;
+    });
     const journal = await readPageJournal(path.join(await realpath(this.memoryRoot), "documents", pageId, "journal.md"));
     return {
       ...expert,

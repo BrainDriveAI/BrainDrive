@@ -51,6 +51,7 @@ export type ReviewedExpertArchive = ExpertPackage & { sha256: string };
 export class ExpertPackageError extends Error {}
 export class ExpertPackageLimitError extends ExpertPackageError {}
 export class MissingExpertDeclarationError extends ExpertPackageError {}
+export class InvalidExpertDeclarationError extends ExpertPackageError {}
 
 function invalid(reason: string): never {
   throw new ExpertPackageError(reason);
@@ -160,8 +161,11 @@ function parseManifest(text: string) {
   if (!Object.hasOwn(raw.extensions ?? {}, "ai.braindrive")) {
     throw new MissingExpertDeclarationError("This version installs Experts only.");
   }
+  if (!definition.safeParse(raw.extensions?.["ai.braindrive"]).success) {
+    throw new InvalidExpertDeclarationError("The Expert manifest or format version is invalid.");
+  }
   const result = manifestSchema.safeParse(raw);
-  if (!result.success || !definition.safeParse(result.data.extensions["ai.braindrive"]).success) {
+  if (!result.success) {
     invalid("The Expert manifest or format version is invalid.");
   }
   return result.data;

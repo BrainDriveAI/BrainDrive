@@ -2,13 +2,16 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ToolContext } from "../../contracts.js";
 import { commitMemoryChange, ensureGitReady, historyForPath } from "../../git.js";
+import { configureAuditFileSink, disableAuditFileSink } from "../../logger.js";
 import { defaultFolderIndexContent, upsertProjectIndexEntryContent } from "../../memory/folder-index.js";
 import { PAGE_JOURNAL_ANCHOR } from "../../memory/page-journal.js";
 import { ToolExecutionFailure } from "../../tool-error.js";
+import { createLocalPaaAuthService } from "../../auth/policy.js";
+import { pageWorkTools } from "./page-work.js";
 import { fileOpsTools } from "./server.js";
 
 function toolContext(memoryRoot: string): ToolContext {
@@ -32,6 +35,60 @@ function toolContext(memoryRoot: string): ToolContext {
 }
 
 describe("Expert page work", () => {
+  it("authorizes the named Journal and commits the entry only to that destination", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-journal-destination-"));
+    const source = "10000000-0000-4000-8000-000000000001";
+    const destination = "10000000-0000-4000-8000-000000000002";
+    const instance = "20000000-0000-4000-8000-000000000001";
+    const old = `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n\n## 2026-12-01 - Existing entry\n\n- Entry: Checked the shelf.\n`;
+    const file = `documents/${destination}/journal.md`;
+    const tool = pageWorkTools().find(({ name }) => name === "memory_append_page_journal")!;
+    const input = { page_name: "Clay Inventory", entry: "Counted fourteen unpainted pots.\n## Next shelf\nCheck the labels." };
+    try {
+      for (const id of [source, destination]) {
+        await mkdir(path.join(root, "documents", id), { recursive: true });
+        await writeFile(path.join(root, "documents", id, "journal.md"), old);
+      }
+      const manifest = path.join(root, "documents/projects.json");
+      const pages = [
+        { id: source, name: "Paper Workshop", expert_instance_id: instance },
+        { id: destination, name: "Clay Inventory", expert_instance_id: instance },
+      ];
+      await writeFile(manifest, JSON.stringify(pages));
+      await ensureGitReady(root);
+      await commitMemoryChange(root, "Record baseline Journals");
+      configureAuditFileSink(root);
+      const local = createLocalPaaAuthService(() => ({ actor_id: "owner", actor_type: "owner", created_at: new Date().toISOString() }), root);
+      const authorize = vi.fn(local.authorize).mockResolvedValueOnce({ allowed: false, reason: "policy_denied" });
+      const context: ToolContext = { ...toolContext(root), authService: { ...local, authorize },
+        paaAuthContext: await local.authenticate({ authentication_id: "test-auth", correlation_id: "test-correlation" }) };
+
+      await expect(tool.execute(context, input)).rejects.toMatchObject({ code: "permission_denied" });
+      expect(await readFile(path.join(root, file), "utf8")).toBe(old);
+      expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ resource: "memory_file", resource_id: file, action: "write" }));
+
+      const lock = path.join(root, ".git/index.lock");
+      await writeFile(lock, "", { flag: "wx" });
+      await expect(tool.execute(context, input)).rejects.toThrow(/history/u);
+      await rm(lock);
+      expect(await readFile(path.join(root, file), "utf8")).toBe(old);
+      await expect(tool.execute(context, input)).resolves.toMatchObject({ path: file, page_change: {
+        page: "Clay Inventory", document: "Your Journal", change: input.entry,
+      } });
+      expect(await readFile(path.join(root, "documents", source, "journal.md"), "utf8")).toBe(old);
+      expect(await readFile(path.join(root, file), "utf8")).toContain("- Entry: Counted fourteen unpainted pots.\n  ## Next shelf\n  Check the labels.");
+      expect(await readFile(path.join(root, file), "utf8")).toContain("- Entry: Checked the shelf.");
+      expect(await historyForPath(root, path.join(root, file))).toHaveLength(2);
+
+      const after = await readFile(path.join(root, file), "utf8");
+      await writeFile(manifest, JSON.stringify(pages.map((page) => ({ ...page, name: "Clay Inventory" }))));
+      await expect(tool.execute(context, input)).rejects.toMatchObject({ code: "invalid_input" });
+      expect(await readFile(path.join(root, file), "utf8")).toBe(after);
+    } finally {
+      disableAuditFileSink();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   it("commits an exact Plan edit and journal entry together, and restores both on a Git failure", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "bd-page-work-"));
     const pageId = "10000000-0000-4000-8000-000000000001";

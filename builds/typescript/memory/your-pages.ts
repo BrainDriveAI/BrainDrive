@@ -55,6 +55,12 @@ export async function activePageFile(memoryRoot: string, file: string): Promise<
   return Boolean(await activePageWorkFile(memoryRoot, file));
 }
 
+export async function findActiveExpertPages(memoryRoot: string, name: string) {
+  const key = (value: string) => value.trim().normalize("NFC").toLowerCase();
+  return (await livePages(await realpath(memoryRoot))).filter((page) =>
+    page.expert_instance_id && key(page.name) === key(name));
+}
+
 function normalized(text: string): string {
   return text.replace(/\r\n/gu, "\n").trim();
 }
