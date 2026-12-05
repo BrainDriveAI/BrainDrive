@@ -35,6 +35,42 @@ function toolContext(memoryRoot: string): ToolContext {
 }
 
 describe("Expert page work", () => {
+  it("appends an authorized Profile fact once and preserves the existing owner text", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-profile-fact-"));
+    const profile = path.join(root, "me/profile.md");
+    const original = "# Your Profile\n\n- I prefer written instructions.\n";
+    const input = { fact: "I have led onboarding workshops." };
+    const tool = pageWorkTools().find(({ name }) => name === "memory_append_profile_fact")!;
+    try {
+      await mkdir(path.dirname(profile), { recursive: true });
+      await writeFile(profile, original);
+      await ensureGitReady(root);
+      await commitMemoryChange(root, "Record baseline Profile");
+      configureAuditFileSink(root);
+      const local = createLocalPaaAuthService(() => ({ actor_id: "owner", actor_type: "owner", created_at: new Date().toISOString() }), root);
+      const authorize = vi.fn(local.authorize).mockResolvedValueOnce({ allowed: false, reason: "policy_denied" });
+      const context: ToolContext = { ...toolContext(root), authService: { ...local, authorize },
+        paaAuthContext: await local.authenticate({ authentication_id: "test-auth", correlation_id: "test-correlation" }) };
+
+      expect(tool.requiresApproval).toBe(true);
+      await expect(tool.execute(context, input)).rejects.toMatchObject({ code: "permission_denied" });
+      expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ resource: "memory_file", resource_id: "me/profile.md", action: "write" }));
+      await expect(tool.execute(context, { fact: "A fact.\n## New section" })).rejects.toMatchObject({ code: "invalid_input" });
+      const lock = path.join(root, ".git/index.lock");
+      await writeFile(lock, "held");
+      await expect(tool.execute(context, input)).rejects.toThrow(/history/u);
+      await rm(lock);
+      expect(await readFile(profile, "utf8")).toBe(original);
+      await expect(tool.execute(context, input)).resolves.toMatchObject({ status: "saved", fact: input.fact });
+      await expect(tool.execute(context, input)).resolves.toMatchObject({ status: "already_present" });
+      expect(await readFile(profile, "utf8")).toBe(`${original}\n\n## Additional facts\n\n- ${input.fact}\n`);
+      expect(await historyForPath(root, profile)).toHaveLength(2);
+    } finally {
+      disableAuditFileSink();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("authorizes the named Journal and commits the entry only to that destination", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "bd-journal-destination-"));
     const source = "10000000-0000-4000-8000-000000000001";
@@ -96,7 +132,7 @@ describe("Expert page work", () => {
     const page = `documents/${pageId}`;
     const plan = `${page}/plan.md`;
     const journal = `${page}/journal.md`;
-    const original = "# Your Plan\n\nOwner note: keep a free evening.\n\nTarget: four walks.\n";
+    const original = "# Your Plan\n\n**Last updated:** -\n\nOwner note: keep a free evening.\n\nTarget: four walks.\n\n## Changelog\n\n- Starter template created.\n";
     const history = `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n\n## 2025-03-01 - Baseline\n\n- Entry: Used the walking route.\n`;
     const edit = fileOpsTools().find(({ name }) => name === "memory_update_page_work")!;
     const args = { path: plan, find: "four walks", replace: "three walks", change: "Four walks → three walks", reason: "The owner has three free days" };
@@ -112,10 +148,24 @@ describe("Expert page work", () => {
       expect(await readFile(path.join(root, plan), "utf8")).toBe(original);
       expect(await readFile(path.join(root, journal), "utf8")).toBe(history);
       await rm(path.join(root, ".git/index.lock"));
-      await expect(edit.execute(toolContext(root), args)).resolves.toMatchObject({
+      const additional_edits = [
+        { find: "**Last updated:** -", replace: "**Last updated:** 2026-12-05" },
+        { find: "## Changelog\n\n", replace: "## Changelog\n\n- 2026-12-05: Adjusted the walk target.\n" },
+      ];
+      await expect(edit.execute(toolContext(root), {
+        ...args, additional_edits: [additional_edits[0], { find: "Target: four walks.", replace: "Target: five walks." }],
+      })).rejects.toThrow(/overlap/u);
+      await expect(edit.execute(toolContext(root), {
+        ...args, additional_edits: [{ find: "**Last updated:** 2026-12-01", replace: "**Last updated:** 2026-12-05" }],
+      })).rejects.toThrow(/exactly one passage/u);
+      expect(await readFile(path.join(root, plan), "utf8")).toBe(original);
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(history);
+      await expect(edit.execute(toolContext(root), { ...args, additional_edits })).resolves.toMatchObject({
         page_change: { page: "Walking", document: "Your Plan", change: args.change }, journal_path: journal,
       });
-      expect(await readFile(path.join(root, plan), "utf8")).toBe(original.replace(args.find, args.replace));
+      expect(await readFile(path.join(root, plan), "utf8")).toBe(additional_edits.reduce(
+        (content, { find, replace }) => content.replace(find, replace), original.replace(args.find, args.replace),
+      ));
       const newJournal = await readFile(path.join(root, journal), "utf8");
       expect(newJournal).toContain(`- Change: ${args.change}\n    Reason: ${args.reason}`);
       expect(newJournal).toContain(history.slice(history.indexOf("## 2025")));

@@ -662,7 +662,14 @@ describe("Phase 1 Expert package workflow", () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const pageGuidance = path.join(memoryRoot, EXPERT_PAGE_GUIDANCE_PATH);
-    const previousRouting = bundled.pageGuidance.replace(
+    const previousStock = bundled.pageGuidance.replace(
+      /(?<=^## Record confirmed Profile facts\n\n)[\s\S]*?(?=^## Identify the owner's entry)/mu,
+      "When the owner states a new standing preference or reusable constraint, save one concise summary to `me/profile.md` in the same turn, before moving on with the task. Read the Profile first so you can avoid duplicates and leave other entries intact. Keep temporary or one-time details in the current task. When the tool confirms the save, tell the owner what changed in Your Profile. If the tool reports a failure, tell the owner the summary could not be saved.\n\n",
+    ).replace(
+      /^Use `memory_update_page_work` when revising an existing Goals or Plan\.[\s\S]*?(?=^A clearly identified completed step)/mu,
+      "Use `memory_update_page_work` when revising an existing Goals or Plan. Copy a unique passage exactly for `find`, preserve everything outside it, and use the owner's words for `change` and `reason`. The tool commits the edit and its journal entry together. Use that entry as the record of the change. The app draws the saved-change notice from the tool result. Initial document creation follows the interview and planning instructions.\n\n",
+    );
+    const previousRouting = previousStock.replace(
       /^For a new Journal entry,[\s\S]*?(?=^## Keep Goals and Plan current)/mu,
       "When a journal-worthy update fits a particular page, keep the details relevant to that page and name where it was saved. If the owning page is unclear, make the entire reply a single question naming the possible pages. When both could apply, include “both” as an option in that same question. For example, “Did this affect your work in Career, your walking routine in Fitness, or both?” End the turn there. Wait for the answer before asking for more details or writing to Memory. Use only the existing page journals. The owner's conversation record remains available while they clarify.\n\n",
     );
@@ -686,7 +693,7 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.provisionBundled(bundled, false);
     expect(await readFile(pageGuidance, "utf8")).toBe(customized);
 
-    for (const stock of [earlier, previous, priorProfileGuidance, previousRouting]) {
+    for (const stock of [earlier, previous, priorProfileGuidance, previousRouting, previousStock]) {
       await writeFile(pageGuidance, stock);
       await commitMemoryChange(memoryRoot, "Record previous Page guidance");
       await experts.provisionBundled(bundled, false);

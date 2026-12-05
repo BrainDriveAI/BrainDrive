@@ -8,14 +8,16 @@ import { auditLogRequired } from "../../logger.js";
 import { writeMemoryFileAtomically } from "../../memory/expert-setup.js";
 import { correctJournalEntry, PAGE_JOURNAL_ANCHOR, prependJournalEntry, readPageJournal, repairReadableJournal } from "../../memory/page-journal.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../../memory/paths.js";
-import { readExistingFile, WorkFileHistoryError } from "../../memory/work-file-history.js";
+import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../../memory/work-file-history.js";
 import { activePageFile, activePageWorkFile, findActiveExpertPages, PAGE_WORK_FILES, refreshYourPages } from "../../memory/your-pages.js";
 import { ToolExecutionFailure, toToolFailure } from "../../tool-error.js";
 
 const sentence = z.string().trim().min(1).max(500).regex(/^[^\r\n\x00-\x1f]+$/u);
+const exactEdit = z.object({ find: z.string().min(1), replace: z.string() }).strict();
+const maxAdditionalEdits = 10;
 const changePayload = z.object({
-  find: z.string().min(1),
-  replace: z.string(),
+  ...exactEdit.shape,
+  additional_edits: z.array(exactEdit).max(maxAdditionalEdits).optional(),
   change: sentence,
   reason: sentence,
   journal_correction: z.object({ entry_contains: z.string().min(1), find: z.string().min(1), replace: z.string().min(1) }).strict().optional(),
@@ -24,13 +26,67 @@ const journalEntry = z.object({
   page_name: z.string().trim().min(1).max(120),
   entry: z.string().trim().min(1).max(200_000).regex(/^[^\x00-\x08\x0b\x0c\x0e-\x1f]*$/u),
 }).strict();
+const profileFact = z.object({ fact: sentence }).strict();
 
-function replaceUniquePassage(text: string, find: string, replace: string) {
-  const start = text.indexOf(find);
-  if (start === -1 || start !== text.lastIndexOf(find) || find === replace) {
-    throw new ToolExecutionFailure("invalid_input", "The requested change must match exactly one passage and change its wording.");
+async function appendProfileFact(context: ToolContext, input: Record<string, unknown>) {
+  const parsed = profileFact.safeParse(input);
+  if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Provide one concise Profile fact on a single line.");
+  const { memoryRoot, paaAuthContext, authService, correlationId } = context;
+  const relative = "me/profile.md";
+  if (!paaAuthContext || !authService) {
+    throw new ToolExecutionFailure("permission_denied", "Authorization for Your Profile is unavailable.", false);
   }
-  return text.slice(0, start) + replace + text.slice(start + find.length);
+  const decision = await authService.authorize({
+    actor: paaAuthContext.actor, resource: "memory_file", resource_id: relative, action: "write", correlation_id: correlationId,
+  });
+  auditLogRequired("memory.profile_authorization", {
+    actor_id: paaAuthContext.actor.id, resource: "memory_file", resource_id: relative,
+    action: "write", correlation_id: correlationId, allowed: decision.allowed,
+  });
+  if (!decision.allowed) throw new ToolExecutionFailure("permission_denied", "You don't have permission to write to Your Profile.", false);
+
+  const file = resolveMemoryPath(memoryRoot, relative);
+  return withWorkFileLock(memoryRoot, file, async () => {
+    const target = path.join(await realpath(memoryRoot), relative);
+    const details = await lstat(target);
+    if (!details.isFile() || details.nlink !== 1 || await realpath(target) !== target) {
+      throw new ToolExecutionFailure("invalid_input", "Your Profile is unavailable.");
+    }
+    const before = await readExistingFile(target);
+    if (!before) throw new ToolExecutionFailure("not_found", "Your Profile is unavailable.");
+    const text = before.toString("utf8");
+    const line = `- ${parsed.data.fact}`;
+    if (text.split(/\r?\n/u).some((entry) => entry.trim() === line)) {
+      return { path: relative, status: "already_present" };
+    }
+    const newline = text.includes("\r\n") ? "\r\n" : "\n";
+    const heading = /^## Additional facts\r?\n/mu.exec(text);
+    const insertion = heading ? heading.index + heading[0].length : text.length;
+    const added = heading ? `${newline}${line}${newline}` : `${newline}${newline}## Additional facts${newline}${newline}${line}${newline}`;
+    const next = Buffer.from(text.slice(0, insertion) + added + text.slice(insertion));
+    await writeMemoryFileAtomically(target, next, { mode: details.mode & 0o777 });
+    await recordWorkFileChange(memoryRoot, target, before, next, "Add a fact to Your Profile", details);
+    return { path: relative, status: "saved", fact: parsed.data.fact };
+  });
+}
+
+function applyExactEdits(text: string, edits: z.infer<typeof exactEdit>[]) {
+  const patches = edits.map(({ find, replace }) => {
+    const start = text.indexOf(find);
+    if (start === -1 || start !== text.lastIndexOf(find) || find === replace) {
+      throw new ToolExecutionFailure("invalid_input", "Each requested change must match exactly one passage and change its wording.");
+    }
+    return { start, end: start + find.length, replace };
+  }).sort((first, second) => second.start - first.start);
+
+  let next = text;
+  let boundary = text.length;
+  for (const { start, end, replace } of patches) {
+    if (end > boundary) throw new ToolExecutionFailure("invalid_input", "The requested passages overlap. Provide disjoint edits.");
+    next = next.slice(0, start) + replace + next.slice(end);
+    boundary = start;
+  }
+  return next;
 }
 
 export async function updatePageWork(context: ToolContext, file: string, input: Record<string, unknown>) {
@@ -43,7 +99,7 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
   }
   const page = await activePageWorkFile(memoryRoot, file);
   if (!page) throw new ToolExecutionFailure("invalid_input", "Choose Goals or Plan on an active Expert page.");
-  const { find, replace, change, reason, journal_correction } = parsed.data;
+  const { find, replace, change, reason, journal_correction, additional_edits = [] } = parsed.data;
   return withWorkFileLock(memoryRoot, file, async () => {
     const root = await realpath(memoryRoot);
     const relative = toMemoryRelativePath(memoryRoot, file);
@@ -53,7 +109,7 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     if (!details.isFile() || details.nlink !== 1) throw new ToolExecutionFailure("invalid_input", "That page file is unavailable.");
     const before = await readExistingFile(target);
     if (!before) throw new ToolExecutionFailure("not_found", "That page file is unavailable.");
-    const next = Buffer.from(replaceUniquePassage(before.toString("utf8"), find, replace));
+    const next = Buffer.from(applyExactEdits(before.toString("utf8"), [{ find, replace }, ...additional_edits]));
     const journalFile = path.join(path.dirname(target), "journal.md");
     const journal = await readPageJournal(journalFile);
     if (journal.status === "unreadable" || journal.status === "needs_repair") {
@@ -207,6 +263,22 @@ function pageWorkToolFailure(error: unknown): ToolExecutionFailure {
 export function pageWorkTools(): ToolDefinition[] {
   return [
     {
+      name: "memory_append_profile_fact",
+      description: "Save one new durable fact or preference the owner just stated that is useful across pages. Use in the same turn before giving the interview or planning reply. Read Your Profile to avoid duplicates or conflicts. This adds a line to Your Profile and preserves existing entries.",
+      requiresApproval: true,
+      readOnly: false,
+      inputSchema: { type: "object", properties: {
+        fact: { type: "string", maxLength: 500, description: "One grounded fact, on one line, in the owner's terms. Omit temporary, sensitive, inferred, or conflicting information." },
+      }, required: ["fact"], additionalProperties: false },
+      execute: async (context, input) => {
+        try {
+          return await appendProfileFact(context, input);
+        } catch (error) {
+          throw pageWorkToolFailure(error);
+        }
+      },
+    },
+    {
       name: "memory_append_page_journal",
       description: "Add one new entry to the Journal of the exact Expert page named by the owner. Pass that page's displayed name, even on another page's chat. Confirm the destination from the successful tool result.",
       requiresApproval: true,
@@ -239,7 +311,7 @@ export function pageWorkTools(): ToolDefinition[] {
     },
     {
       name: "memory_update_page_work",
-      description: "Apply a targeted update to an Expert page's existing Goals or Plan from Your Agent or from an Expert page. Saves the edit and its journal reason together and returns a BrainDrive change notice. Read the file first and use one uniquely matching exact passage.",
+      description: "Apply a targeted update to an Expert page's existing Goals or Plan. Read it first. Use unique exact passages from the current file. Saves all edits and the journal reason together and returns a BrainDrive change notice.",
       requiresApproval: true,
       readOnly: false,
       inputSchema: {
@@ -248,6 +320,14 @@ export function pageWorkTools(): ToolDefinition[] {
           path: { type: "string", description: "Exact Memory path for this page's spec.md or plan.md." },
           find: { type: "string", description: "One exact passage from the current file." },
           replace: { type: "string" },
+          additional_edits: {
+            type: "array", maxItems: maxAdditionalEdits,
+            description: "Other disjoint edits to the same file in the same save, such as existing status, date and changelog fields. Match the text from before any edits.",
+            items: {
+              type: "object", properties: { find: { type: "string" }, replace: { type: "string" } },
+              required: ["find", "replace"], additionalProperties: false,
+            },
+          },
           change: { type: "string", description: "Concise specific change in the owner's terms.", maxLength: 500 },
           reason: { type: "string", description: "What the owner said that prompted this change.", maxLength: 500 },
           journal_correction: {
