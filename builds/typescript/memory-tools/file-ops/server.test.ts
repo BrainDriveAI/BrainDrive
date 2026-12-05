@@ -259,6 +259,26 @@ describe("file ops memory_delete", () => {
 });
 
 describe("file ops memory_read", () => {
+  it("reports that a missing-file read leaves Memory files unchanged", async () => {
+    const memoryRoot = await mkdtemp(path.join(tmpdir(), "bd-file-ops-read-missing-"));
+    const readTool = fileOpsTools().find((tool) => tool.name === "memory_read")!;
+    const existing = path.join(memoryRoot, "existing.md");
+
+    try {
+      await writeFile(existing, "Owner work\n");
+
+      await expect(readTool.execute(toolContext(memoryRoot), { path: "missing.md" })).rejects.toMatchObject({
+        code: "not_found",
+        message: "The requested file could not be found. This read did not change any files.",
+        recoverable: true,
+      });
+      await expect(readFile(existing, "utf8")).resolves.toBe("Owner work\n");
+      await expect(readFile(path.join(memoryRoot, "missing.md"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await rm(memoryRoot, { recursive: true, force: true });
+    }
+  });
+
   it("returns a recoverable directory error instead of treating a directory as a file", async () => {
     const memoryRoot = await mkdtemp(path.join(tmpdir(), "bd-file-ops-read-directory-"));
     const readTool = fileOpsTools().find((tool) => tool.name === "memory_read");

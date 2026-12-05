@@ -34,7 +34,15 @@ async function readTool(context: ToolContext, input: Record<string, unknown>): P
     const content = await readFile(absolutePath, "utf8");
     return { path: absolutePath, content };
   } catch (error) {
-    throw toToolFailure(error);
+    const failure = toToolFailure(error);
+    if (failure.code === "not_found") {
+      throw new ToolExecutionFailure(
+        failure.code,
+        "The requested file could not be found. This read did not change any files.",
+        failure.recoverable,
+      );
+    }
+    throw failure;
   }
 }
 

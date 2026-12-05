@@ -120,6 +120,25 @@ describe("memory git checkpoints", () => {
 });
 
 describe("memory-core file reads", () => {
+  it("reports that a missing-file read leaves Memory files unchanged", async () => {
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), "mcp-memory-read-missing-test-"));
+    const existing = path.join(tempRoot, "existing.md");
+
+    try {
+      await writeFile(existing, "Owner work\n");
+
+      await expect(readMemoryFile(tempRoot, "missing.md")).rejects.toMatchObject({
+        code: "not_found",
+        message: "The requested file could not be found. This read did not change any files.",
+        recoverable: true,
+      });
+      await expect(readFile(existing, "utf8")).resolves.toBe("Owner work\n");
+      await expect(readFile(path.join(tempRoot, "missing.md"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it("returns a recoverable validation error when a directory is requested as a file", async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), "mcp-memory-read-directory-test-"));
 

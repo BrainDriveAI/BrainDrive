@@ -50,6 +50,8 @@ Your Agent may use relevant context from other pages. It names the source page, 
 
 ### Profile facts and starter-pack guidance
 
+The base agent's instructions in Your Memory ask the model to explain a failed operation, the confirmed effect on saved work, and a useful next step. The Memory read tool reports that a missing-file read made no changes. Initialization refreshes a recognized bundled base `AGENT.md` by content digest and preserves customized copies.
+
 Project interview templates may instruct the owner agent to retain a grounded, stable fact in the owner profile without asking for routine confirmation, then tell the owner in the same turn. This applies only when the owner stated the fact directly and it is suitable for durable profile memory. Sensitive details, uncertain or inferred claims, and conflicting information require a clarifying question before they are treated as profile facts. These instructions are starter-pack guidance; they do not create an automatic startup migration or overwrite existing customized owner files. The Your Agent orientation also explains to the owner why profile facts may be retained and how to correct them.
 
 A Profile save from Settings or the Memory tools records a scoped history entry. These writes use the same lock, including when the tools run in a separate process. If history recording fails, BrainDrive restores the previous content and reports the failure.

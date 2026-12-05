@@ -143,7 +143,15 @@ export async function readMemoryFile(memoryRoot: string, requestedPath: string):
     const content = await readFile(absolutePath, "utf8");
     return { path: absolutePath, content };
   } catch (error) {
-    throw toToolFailure(error);
+    const failure = toToolFailure(error);
+    if (failure.code === "not_found") {
+      throw new ToolFailure(
+        failure.code,
+        "The requested file could not be found. This read did not change any files.",
+        failure.recoverable,
+      );
+    }
+    throw failure;
   }
 }
 
