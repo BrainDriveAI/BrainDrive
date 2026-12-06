@@ -862,9 +862,14 @@ export async function buildServer(rootDir = process.cwd()) {
 
     const body: ClientMessageRequest = {
       content: normalizedRequest.request.content,
+      retry_failure_id: normalizedRequest.request.retryFailureId,
       ...(normalizedRequest.request.metadata ? { metadata: normalizedRequest.request.metadata } : {}),
     };
     const requestedConversationId = normalizedRequest.request.requestedConversationId;
+    if (body.retry_failure_id && !requestedConversationId) {
+      reply.code(400).send({ error: "Open the original conversation to retry this message." });
+      return;
+    }
     const conversationId = requestedConversationId ?? randomUUID();
     return conversations.runTurn(conversationId, async () => {
       if (reply.raw.destroyed) return;
@@ -928,7 +933,13 @@ export async function buildServer(rootDir = process.cwd()) {
       reply.code(404).send({ error: "Page not found" });
       return;
     }
-    const currentUserMessage = conversations.persistUserMessage(conversationId, body, pageId, isNew);
+    const currentUserMessage = body.retry_failure_id
+      ? conversations.takeRetry(conversationId, body.retry_failure_id, body.content)
+      : conversations.persistUserMessage(conversationId, body, pageId, isNew);
+    if (!currentUserMessage) {
+      reply.code(409).send({ error: "This message is no longer available to retry. Reopen the conversation to see its current state." });
+      return;
+    }
     if (activePage) {
       await projects.attachConversation(activePage.id, conversationId);
     }
@@ -1102,6 +1113,7 @@ export async function buildServer(rootDir = process.cwd()) {
     let traceStatus: "started" | "completed" | "error" = "started";
     const pendingToolCalls = new Map<string, { name: string; input: Record<string, unknown> }>();
     const pendingReviews = new Map<string, ApprovalRequest>();
+    let toolRequested = false;
     let gatewayFirstDeltaTimed = false;
     let gatewayFirstSseWriteTimed = false;
 
@@ -1151,6 +1163,7 @@ export async function buildServer(rootDir = process.cwd()) {
         }
       )) {
         if (event.type === "tool-call") {
+          toolRequested = true;
           pendingToolCalls.set(event.id, {
             name: event.name,
             input: event.input,
@@ -1171,6 +1184,19 @@ export async function buildServer(rootDir = process.cwd()) {
 
         if (event.type === "error") {
           traceStatus = "error";
+          const failure = {
+            id: randomUUID(),
+            user_message_id: currentUserMessage.id,
+            code: event.code,
+            message: event.message,
+            reason: event.reason,
+            retryable: event.code === "provider_error" && !toolRequested && !assistantBuffer.trim(),
+          };
+          conversations.recordFailure(conversationId, failure);
+          if (!reply.raw.destroyed) {
+            reply.raw.write(formatSseEvent({ ...event, conversation_id: conversationId, failure }));
+          }
+          continue;
         }
 
         if (event.type === "done") {

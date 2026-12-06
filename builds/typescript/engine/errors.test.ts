@@ -51,6 +51,7 @@ describe("classifyProviderError", () => {
     expect(event).toEqual({
       type: "error",
       code: "provider_error",
+      reason: "insufficient_credits",
       message: [
         "Provider account has no available credits or quota.",
         "What to check:",

@@ -13,6 +13,7 @@ import type {
   ConversationMessage,
   ConversationRecord,
   ConversationReview,
+  ConversationTurnFailure,
 } from "../contracts.js";
 import type {
   ConversationListResult,
@@ -28,6 +29,7 @@ type ConversationFrontmatter = {
   active_skill_ids: string[];
   page_id?: string;
   reviews?: ConversationReview[];
+  turn_failures?: ConversationTurnFailure[];
 };
 
 type ConversationDocument = {
@@ -140,7 +142,16 @@ export class MarkdownConversationStore implements ConversationRepository {
       updated_at: parsed.frontmatter.updated_at,
       messages: parsed.messages,
       ...(parsed.frontmatter.reviews ? { reviews: parsed.frontmatter.reviews } : {}),
+      ...(parsed.frontmatter.turn_failures ? { turn_failures: parsed.frontmatter.turn_failures } : {}),
     };
+  }
+
+  saveConversationFailure(conversationId: string, failure: ConversationTurnFailure): void {
+    const filePath = this.conversationPath(conversationId);
+    const document = parseConversationDocument(readFileSync(filePath, "utf8"));
+    const failures = (document.frontmatter.turn_failures ?? []).filter((entry) => entry.id !== failure.id);
+    document.frontmatter.turn_failures = [...failures, failure];
+    writeFileAtomic(filePath, renderConversationDocument(document));
   }
 
   saveConversationReview(conversationId: string, review: ConversationReview): void {
@@ -317,6 +328,7 @@ function renderFrontmatter(frontmatter: ConversationFrontmatter): string {
     `active_skill_ids: ${JSON.stringify(frontmatter.active_skill_ids)}`,
     ...(frontmatter.page_id === undefined ? [] : [`page_id: ${JSON.stringify(frontmatter.page_id)}`]),
     ...(frontmatter.reviews?.length ? [`reviews: ${JSON.stringify(frontmatter.reviews)}`] : []),
+    ...(frontmatter.turn_failures?.length ? [`turn_failures: ${JSON.stringify(frontmatter.turn_failures)}`] : []),
     "---",
   ].join("\n");
 }
@@ -379,6 +391,8 @@ function parseFrontmatter(rawFrontmatter: string): ConversationFrontmatter {
   const active_skill_ids = parseArrayOfStringsFrontmatterValue(values.get("active_skill_ids"));
   const rawReviews = parseFrontmatterLiteral(values.get("reviews") ?? "[]");
   const reviews = Array.isArray(rawReviews) ? rawReviews.filter(isConversationReview) : [];
+  const rawFailures = parseFrontmatterLiteral(values.get("turn_failures") ?? "[]");
+  const turnFailures = Array.isArray(rawFailures) ? rawFailures.filter(isConversationTurnFailure) : [];
   const page_id = values.has("page_id") ? parseStringFrontmatterValue(values.get("page_id"), "page_id") : undefined;
 
   return {
@@ -390,7 +404,18 @@ function parseFrontmatter(rawFrontmatter: string): ConversationFrontmatter {
     active_skill_ids,
     page_id,
     ...(reviews.length ? { reviews } : {}),
+    ...(turnFailures.length ? { turn_failures: turnFailures } : {}),
   };
+}
+
+function isConversationTurnFailure(value: unknown): value is ConversationTurnFailure {
+  return typeof value === "object" && value !== null
+    && "id" in value && typeof value.id === "string"
+    && "user_message_id" in value && typeof value.user_message_id === "string"
+    && "code" in value && ["provider_error", "tool_error", "context_overflow"].includes(String(value.code))
+    && "message" in value && typeof value.message === "string"
+    && "retryable" in value && typeof value.retryable === "boolean"
+    && (!("reason" in value) || value.reason === "insufficient_credits");
 }
 
 function isConversationReview(value: unknown): value is ConversationReview {

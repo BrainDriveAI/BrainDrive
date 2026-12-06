@@ -15,6 +15,7 @@ export function classifyProviderError(error: unknown): StreamEvent {
   return {
     type: "error",
     code: "provider_error",
+    ...(isInsufficientCreditsMessage(normalizedMessage) ? { reason: "insufficient_credits" } : {}),
     message: sanitizeProviderMessage(normalizedMessage),
   };
 }

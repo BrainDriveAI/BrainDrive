@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { ChatTurnError } from "@/api/types";
 import type { Message } from "@/types/ui";
 
 import ChatPanel from "./ChatPanel";
@@ -16,6 +17,7 @@ function makeHookState(overrides: Partial<{
   isLoading: boolean;
   error: Error | null;
   errorCode: string | null;
+  conversationId: string | null;
   toolStatus: string | null;
   contextWindowWarning: {
     estimated_tokens: number;
@@ -31,7 +33,7 @@ function makeHookState(overrides: Partial<{
     isLoading: overrides.isLoading ?? false,
     error: overrides.error ?? null,
     errorCode: overrides.errorCode ?? null,
-    conversationId: null,
+    conversationId: overrides.conversationId ?? null,
     toolStatus: overrides.toolStatus ?? null,
     pendingApprovals: [],
     activity: [],
@@ -184,8 +186,12 @@ describe("ChatPanel typing indicator behavior", () => {
     const onOpenSettings = vi.fn();
     const hookState = makeHookState({
       messages: [{ id: "u-1", role: "user", content: "Please build my finance plan." }],
-      error: new Error("Provider did not respond in time.\nWhat to check:\n1. Retry the request."),
+      error: new ChatTurnError({
+        id: "failure-1", user_message_id: "original-1", retryable: true, code: "provider_error",
+        message: "Provider did not respond in time.\nWhat to check:\n1. Retry the request.",
+      }),
       errorCode: "provider_error",
+      conversationId: "conversation-1",
     });
     useGatewayChatMock.mockReturnValue(hookState);
 
@@ -199,10 +205,8 @@ describe("ChatPanel typing indicator behavior", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
 
     expect(hookState.append).toHaveBeenCalledWith("Please build my finance plan.", {
-      metadata: {
-        retry_of_message_id: "u-1",
-        retry_reason: "provider_error",
-      },
+      metadata: undefined,
+      retryFailureId: "failure-1",
       echoUserMessage: false,
     });
   });

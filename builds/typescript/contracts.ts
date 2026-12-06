@@ -107,6 +107,7 @@ export type AuthService = {
 export type ClientMessageRequest = {
   content: string;
   metadata?: Record<string, unknown>;
+  retry_failure_id?: string;
 };
 
 export type MessageRole = "system" | "user" | "assistant" | "tool";
@@ -133,6 +134,16 @@ export type ConversationDetail = {
   updated_at: string;
   messages: ConversationMessage[];
   reviews?: ConversationReview[];
+  turn_failures?: ConversationTurnFailure[];
+};
+
+export type ConversationTurnFailure = {
+  id: string;
+  user_message_id: string;
+  code: StreamErrorCode;
+  message: string;
+  reason?: "insufficient_credits";
+  retryable: boolean;
 };
 
 export type GatewayToolCall = {
@@ -159,6 +170,8 @@ export type GatewayEngineRequest = {
   };
 };
 
+export type StreamErrorCode = "provider_error" | "tool_error" | "context_overflow";
+
 export type StreamEvent =
   | { type: "text-delta"; delta: string }
   | { type: "tool-call"; id: string; name: string; input: Record<string, unknown> }
@@ -166,7 +179,8 @@ export type StreamEvent =
   | ({ type: "approval-request" } & ApprovalRequest)
   | ({ type: "approval-result" } & ApprovalOutcome)
   | { type: "done"; conversation_id: string; message_id: string; finish_reason: string }
-  | { type: "error"; code: "provider_error" | "tool_error" | "context_overflow"; message: string };
+  | { type: "error"; code: StreamErrorCode; message: string; reason?: "insufficient_credits";
+      conversation_id?: string; failure?: ConversationTurnFailure };
 
 export type ApprovalRequest = {
   request_id: string;

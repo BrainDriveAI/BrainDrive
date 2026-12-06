@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 
 import { getConversation, type ConversationDetail } from "@/api/gateway-adapter";
 import { storedExpertSkillNotice, storedPageWorkNotice } from "@/api/page-work-notice";
-import type { ConversationReview } from "@/api/types";
+import { ChatTurnError, type ChatTurnFailure, type ConversationReview } from "@/api/types";
 import { useGatewayChat } from "@/api/useGatewayChat";
 import { ExpertReviewCard, ExpertSavedNotice } from "@/components/experts/ExpertPage";
 import { isRootAgentProjectId } from "@/lib/rootAgent";
@@ -160,6 +160,7 @@ export default function ChatPanel({
   const [historyMessages, setHistoryMessages] = useState<Message[]>([]);
   const [history, setHistory] = useState<ConversationDetail | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [restoredFailure, setRestoredFailure] = useState<ChatTurnFailure | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
   const wasLoadingRef = useRef(false);
@@ -193,6 +194,7 @@ export default function ChatPanel({
     setHistoryMessages([]);
     setHistory(null);
     setHistoryError(null);
+    setRestoredFailure(null);
 
     if (!activeConversationId) {
       setConnectionStatus("connected");
@@ -209,6 +211,11 @@ export default function ChatPanel({
 
         setHistoryMessages(mapConversationMessages(conversation));
         setHistory(conversation);
+        const last = conversation.messages.at(-1);
+        const lastFailure = conversation.turn_failures?.at(-1);
+        if (last?.role === "user" && lastFailure?.retryable && lastFailure.user_message_id === last.id) {
+          setRestoredFailure(lastFailure);
+        }
         setConnectionStatus("connected");
       })
       .catch((loadError) => {
@@ -247,6 +254,7 @@ export default function ChatPanel({
 
     if (isLoading) {
       completedConversationIdRef.current = null;
+      setRestoredFailure(null);
     }
 
     wasLoadingRef.current = isLoading;
@@ -268,12 +276,14 @@ export default function ChatPanel({
       ? formatToolStatus(toolStatus)
       : hasUsedToolRef.current ? "Working..." : "Thinking..."
     : undefined;
-  const chatError = historyError ?? error?.message ?? null;
+  const turnFailure = error instanceof ChatTurnError ? error.failure : !error && !isLoading ? restoredFailure : null;
+  const chatError = historyError ?? error?.message ?? turnFailure?.message ?? null;
   const visibleChatError =
     chatError && chatError !== dismissedError ? chatError : null;
-  const isContextOverflowError = errorCode === "context_overflow";
+  const isContextOverflowError = (turnFailure?.code ?? errorCode) === "context_overflow";
   const normalizedVisibleChatError = visibleChatError?.toLowerCase() ?? "";
   const isProviderError = visibleChatError != null && (
+    (turnFailure?.code ?? errorCode) === "provider_error" ||
     normalizedVisibleChatError.includes("credentials") ||
     normalizedVisibleChatError.includes("quota") ||
     normalizedVisibleChatError.includes("credits") ||
@@ -283,9 +293,14 @@ export default function ChatPanel({
     normalizedVisibleChatError.includes("model")
   ) && !isContextOverflowError;
   const lastUserMessage = [...messages].reverse().find((message) => message.role === "user") ?? null;
-  const visibleRecoveryMessage = isProviderError
-    ? "The model connection was interrupted. Try again, or open BrainDrive settings if this keeps happening."
-    : visibleChatError;
+  const canRetry = Boolean(turnFailure?.retryable && lastUserMessage?.content && conversationId && !isLoading);
+  const visibleRecoveryMessage = turnFailure?.reason === "insufficient_credits"
+    ? "The model provider has no available credits. Add credits or save a funded key in Settings, then try again."
+    : isProviderError
+      ? canRetry
+        ? "The model connection was interrupted. Try again, or open BrainDrive settings if this keeps happening."
+        : "The model connection was interrupted. Check BrainDrive settings or continue from your conversation."
+      : visibleChatError;
   const archivedReviews = history?.id === activeConversationId && history?.reviews
     ? history.reviews.map((review) => ({ review, text: savedReviewText(review, history) }))
     : [];
@@ -304,19 +319,12 @@ export default function ChatPanel({
   }
 
   function handleRetryCurrentTurn() {
-    const retryMessage = lastUserMessage;
-    const replayContent = retryMessage?.content?.trim();
+    if (!canRetry || !turnFailure || !lastUserMessage) return;
     resetErrorPresentation();
-    if (!retryMessage || !replayContent) {
-      return;
-    }
-
-    append(replayContent, {
-      metadata: {
-        ...messageMetadata,
-        retry_of_message_id: retryMessage.id,
-        retry_reason: errorCode ?? "chat_error",
-      },
+    setRestoredFailure(null);
+    append(lastUserMessage.content, {
+      metadata: messageMetadata,
+      retryFailureId: turnFailure.id,
       echoUserMessage: false,
     });
   }
@@ -373,7 +381,7 @@ export default function ChatPanel({
       onDragOver={ignoreDroppedFiles}
       onDrop={ignoreDroppedFiles}
     >
-      {connectionStatus !== "connected" && (
+      {connectionStatus !== "connected" && !turnFailure && (
         <ConnectionBanner
           status={connectionStatus}
           onRetry={() => setConnectionStatus("connected")}
@@ -487,13 +495,7 @@ export default function ChatPanel({
                 <ErrorMessage
                   message={visibleRecoveryMessage ?? visibleChatError}
                   onOpenSettings={isProviderError ? onOpenSettings : undefined}
-                  onRetry={
-                    isContextOverflowError
-                      ? undefined
-                      : isProviderError && lastUserMessage
-                        ? handleRetryCurrentTurn
-                        : () => resetErrorPresentation()
-                  }
+                  onRetry={canRetry ? handleRetryCurrentTurn : undefined}
                   onDismiss={() => {
                     setHistoryError(null);
                     setDismissedError(visibleChatError);

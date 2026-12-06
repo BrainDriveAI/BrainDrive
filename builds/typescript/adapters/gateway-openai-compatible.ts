@@ -5,6 +5,7 @@ import type { StreamEvent } from "../contracts.js";
 
 const messageRequestSchema = z.object({
   content: z.string().min(1),
+  retry_failure_id: z.uuid().optional(),
   metadata: z
     .object({
       client: z.string().min(1).optional(),
@@ -60,6 +61,7 @@ export class OpenAICompatibleGatewayAdapter implements GatewayAdapter {
         content: parsedBody.data.content,
         ...(parsedBody.data.metadata ? { metadata: parsedBody.data.metadata } : {}),
         ...(requestedConversationId ? { requestedConversationId } : {}),
+        ...(parsedBody.data.retry_failure_id ? { retryFailureId: parsedBody.data.retry_failure_id } : {}),
       },
     };
   }

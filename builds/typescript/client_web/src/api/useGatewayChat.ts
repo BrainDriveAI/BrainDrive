@@ -11,7 +11,7 @@ import {
   updateConversationSkills,
   updateProjectSkills,
 } from "./gateway-adapter";
-import type { ActivityEvent, ApprovalDecision, ContextWindowWarning, PendingApproval } from "./types";
+import { ChatTurnError, type ActivityEvent, type ApprovalDecision, type ContextWindowWarning, type PendingApproval } from "./types";
 import { expertSkillNotice, pageWorkNotice } from "./page-work-notice";
 
 const EMPTY_MESSAGES: Message[] = [];
@@ -78,6 +78,7 @@ type UseGatewayChatOptions = {
 
 type AppendOptions = {
   metadata?: Record<string, unknown>;
+  retryFailureId?: string;
   echoUserMessage?: boolean;
 };
 
@@ -300,13 +301,13 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
   }
 
   function append(content: string, options?: AppendOptions) {
-    const trimmed = content.trim();
+    const trimmed = options?.retryFailureId ? content : content.trim();
     if (trimmed === "") {
       return;
     }
 
     const echoUserMessage = options?.echoUserMessage ?? true;
-    const slashCommand = parseSlashSkillCommand(trimmed);
+    const slashCommand = options?.retryFailureId ? null : parseSlashSkillCommand(trimmed);
     if (slashCommand) {
       const userMessage: Message = {
         id: nextMessageId(),
@@ -493,6 +494,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
         for await (const event of sendMessage(conversationIdRef.current, trimmed, {
           signal: controller.signal,
           metadata: options?.metadata,
+          ...(options?.retryFailureId ? { retryFailureId: options.retryFailureId } : {}),
           onContextWarning: (warning) => {
             if (isActive()) {
               setContextWindowWarning(warning);
@@ -588,24 +590,26 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               }
               backgroundStreams.delete(activeCacheKey);
               return;
-            case "error":
-              if (!assistantResponseStarted) {
+            case "error": {
+              const turnError = event.failure ? new ChatTurnError(event.failure) : new Error(event.message);
+              if (!assistantResponseStarted && !event.failure) {
                 appendFailureRecoveryMessage();
               }
               if (isActive()) {
                 setToolStatus(null);
-                setError(new Error(event.message));
+                setError(turnError);
                 setErrorCode(event.code);
               } else {
                 updateBackground(() => ({
                   toolStatus: null,
                   isLoading: false,
-                  error: new Error(event.message),
+                  error: turnError,
                   errorCode: event.code,
                 }));
               }
               backgroundStreams.delete(activeCacheKey);
               return;
+            }
             case "tool-call":
               pendingToolCalls.set(event.id, event.name);
               if (isActive()) {
@@ -710,7 +714,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           return;
         }
 
-        if (!assistantResponseStarted) {
+        if (!assistantResponseStarted && (confirmedSavedWork || confirmedOwnerWorkRef.current)) {
           appendFailureRecoveryMessage();
         }
         setError(toError(caughtError));

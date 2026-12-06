@@ -41,3 +41,27 @@ it("preserves page ownership across conversation writes and reopening old transc
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+it("reopens a failed owner turn and allows only one retry for that failure", () => {
+  const root = mkdtempSync(join(tmpdir(), "braindrive-conversation-retry-"));
+  try {
+    const store = new MarkdownConversationStore(root);
+    const service = new GatewayConversationService(store);
+    const message = service.persistUserMessage("finance-thread", { content: "Let's get started" }, "finance", true);
+    const failure = { id: "failure-id", user_message_id: message.id, message: "No credits",
+      code: "provider_error" as const, reason: "insufficient_credits" as const, retryable: true };
+    service.recordFailure("finance-thread", failure);
+
+    const reopened = new GatewayConversationService(new MarkdownConversationStore(root));
+    expect(reopened.detail("finance-thread")?.turn_failures).toEqual([failure]);
+    expect(reopened.takeRetry("finance-thread", failure.id, "Different message")).toBeNull();
+    expect(reopened.takeRetry("finance-thread", "stale-id", message.content)).toBeNull();
+    expect(reopened.takeRetry("finance-thread", failure.id, message.content)).toEqual(message);
+    expect(reopened.takeRetry("finance-thread", failure.id, message.content)).toBeNull();
+    expect(reopened.detail("finance-thread")?.messages).toEqual([message]);
+    expect(reopened.detail("finance-thread")?.turn_failures).toEqual([{ ...failure, retryable: false }]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

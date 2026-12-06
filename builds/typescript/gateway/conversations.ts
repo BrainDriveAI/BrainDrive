@@ -1,4 +1,4 @@
-import type { ClientMessageRequest, ConversationDetail, ConversationMessage, ConversationReview, GatewayMessage } from "../contracts.js";
+import type { ClientMessageRequest, ConversationDetail, ConversationMessage, ConversationReview, ConversationTurnFailure, GatewayMessage } from "../contracts.js";
 import { auditLog } from "../logger.js";
 import type { ConversationRepository } from "../memory/conversation-repository.js";
 
@@ -57,6 +57,23 @@ export class GatewayConversationService {
       message_id: message.id,
     });
     return message;
+  }
+
+  takeRetry(conversationId: string, failureId: string, content: string): ConversationMessage | null {
+    const detail = this.store.getConversation(conversationId);
+    const message = detail?.messages.at(-1);
+    const failure = detail?.turn_failures?.at(-1);
+    if (message?.role !== "user" || message.content !== content ||
+        !failure?.retryable || failure.id !== failureId || failure.user_message_id !== message.id) {
+      return null;
+    }
+
+    this.store.saveConversationFailure(conversationId, { ...failure, retryable: false });
+    return message;
+  }
+
+  recordFailure(conversationId: string, failure: ConversationTurnFailure): void {
+    this.store.saveConversationFailure(conversationId, failure);
   }
 
   appendAssistantMessage(conversationId: string, messageId: string, content: string): void {

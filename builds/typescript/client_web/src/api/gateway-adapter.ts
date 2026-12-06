@@ -59,6 +59,7 @@ type ConversationListResponse = {
 type SendMessageOptions = {
   signal?: AbortSignal;
   metadata?: Record<string, unknown>;
+  retryFailureId?: string;
   onContextWarning?: (warning: ContextWindowWarning) => void;
 };
 
@@ -287,6 +288,7 @@ export async function* sendMessage(
     headers,
     body: JSON.stringify({
       content,
+      ...(options.retryFailureId ? { retry_failure_id: options.retryFailureId } : {}),
       ...(options.metadata ? { metadata: options.metadata } : {})
     }),
     signal: options.signal

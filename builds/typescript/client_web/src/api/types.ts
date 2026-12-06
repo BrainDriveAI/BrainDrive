@@ -27,6 +27,7 @@ export type ConversationDetail = {
   created_at: string;
   updated_at: string;
   reviews?: ConversationReview[];
+  turn_failures?: ChatTurnFailure[];
   messages: Array<
     GatewayMessage & {
       id?: string;
@@ -81,10 +82,27 @@ export type ApprovalResultEvent = BaseChatEvent & {
   decision: ApprovalDecision | "expired";
 };
 
+export type ChatTurnFailure = {
+  id: string;
+  user_message_id: string;
+  code: string;
+  message: string;
+  reason?: "insufficient_credits";
+  retryable: boolean;
+};
+
+export class ChatTurnError extends Error {
+  constructor(readonly failure: ChatTurnFailure) {
+    super(failure.message);
+    this.name = "ChatTurnError";
+  }
+}
+
 export type ChatErrorEvent = BaseChatEvent & {
   type: "error";
   code: string;
   message: string;
+  failure?: ChatTurnFailure;
 };
 
 export type DoneEvent = BaseChatEvent & {

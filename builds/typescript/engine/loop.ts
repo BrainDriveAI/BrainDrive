@@ -182,10 +182,9 @@ export async function* runAgentLoop(
         auditLog("provider.error", {
           message: error instanceof Error ? error.message : "Unknown provider error",
         });
-        yield {
-          type: "text-delta",
-          delta: buildFailureRecoveryMessage(confirmedOwnerWork),
-        };
+        if (confirmedOwnerWork) {
+          yield { type: "text-delta", delta: buildFailureRecoveryMessage(true) };
+        }
         yield classifyError(error);
         return;
       }

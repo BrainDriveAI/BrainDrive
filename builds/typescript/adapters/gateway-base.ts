@@ -4,6 +4,7 @@ export type NormalizedClientMessageRequest = {
   content: string;
   metadata?: Record<string, unknown>;
   requestedConversationId?: string;
+  retryFailureId?: string;
 };
 
 export type GatewayValidationFailure = {
