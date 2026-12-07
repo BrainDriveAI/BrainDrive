@@ -83,7 +83,7 @@ BrainDrive is built on the [Personal AI Architecture](https://github.com/Persona
 | I want to... | Start here |
 |--------------|------------|
 | **Understand the architecture** | [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) — foundation spec, component contracts, conformance tests, zero lock-in by design |
-| **Build with AI assistance** | [Architecture Primer](https://github.com/Personal-AI-Architecture/the-architecture/tree/main/docs/ai) — token-optimized reference files designed to hand directly to your AI agent. Compliance matrix, component primers, audit playbooks, canonical examples. |
+| **Build with AI assistance** | [AGENT.md](https://github.com/Personal-AI-Architecture/the-architecture/blob/main/AGENT.md) — entry point for AI coding agents working with the PAA v1.0 specs, contracts, conformance checks, and language templates. |
 | **Hack on BrainDrive** | [CONTRIBUTING.md](CONTRIBUTING.md) — fork, build, run tests, submit a PR |
 
 ## Architecture

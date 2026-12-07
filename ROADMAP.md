@@ -1,109 +1,102 @@
 # BrainDrive Roadmap
 
-> Where we've been, where we are, and where we're going.
+We are currently working to add capabilities to BrainDrive (which we call **Experts**) using the **Agent Plugins open standard**. Each stage brings a new capability to BrainDrive starting with skill-based Experts. Each stage also brings the ability to build and share Experts with other BrainDrive owners, as well as any system that supports the Agent Plugins open standard.
 
-BrainDrive is built in five phases. Each phase makes your AI system more capable. At scale, something bigger emerges — when millions of owner-controlled AI systems connect, the sum becomes greater than the parts.
+When this near-term roadmap is complete, BrainDrive owners will be able to **use, customize, build, and share full-featured personal AI Experts—combining skills, interactive apps, safe external connections, autonomous agents, and scheduled tasks—inside an AI system they completely own and control** (self-hosted or optionally hosted).
 
-Built on the [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) — an open, MIT-licensed foundation for building personal AI systems with zero lock-in.
+From there, we move into our implementation of **Phase 3: Connect** of our Big-Picture vision—connecting BrainDrive owners safely to other personal AI systems and external agents across the open network.
 
----
+### Near-Term Roadmap Snapshot
 
-## The Five Phases
-
-| Phase | Name | What It Delivers | Status |
-|-------|------|-----------------|--------|
-| **1** | **Own** | An AI system you own and run | **Complete** |
-| **2** | **Benefit** | An AI that helps you define and reach your goals | **Complete** |
-| **3** | **Connect** | An AI that acts in the world on your behalf | **In Progress** |
-| **4** | **Earn** | An AI that creates with you and captures value for you | Vision |
-| **5** | **Decentralize** | An ecosystem that doesn't depend on any single company | Vision |
-
----
-
-## Phase 1: Own (Complete)
-
-> Make it easy for anyone to own and run their own AI system.
-
-**What shipped:**
-
-- **Personal AI Architecture** — open, MIT-licensed foundation. Every component swappable, zero lock-in. Published as npm package with 212 tests and 13 CI checks.
-- **BrainDrive** — first implementation of the architecture. Docker install, web interface, auth, model integration. MIT-licensed and fully functional.
-
-**The key guarantee:** Your Memory is the platform. It depends on nothing; everything else depends on it. You can swap models, tools, interfaces, hosting — but Your Memory stays yours.
+| Stage | Capability Layer | What It Unlocks for Owners | Status |
+|---|---|---|---|
+| **1** | **Experts** | Five built-in Experts + create, customize, install, and share your own | **Launching Dec 15** |
+| **2** | **Apps** | Focused interactive screens your AI works through with you | **Next** |
+| **3** | **External Connections** | Safe, owner-approved access to the web, API keys, and outside accounts | **Planned** |
+| **4** | **Fully Hosted Option** | Optional managed hosting + mobile access (always exportable) | **Planned (Waitlist-Gated)** |
+| **5** | **Native Agents** | Specialized autonomous agents packaged inside Experts | **Planned** |
+| **6** | **Scheduled Tasks** | Background work on timers or events with owner approvals & spending caps | **Planned** |
+| **7** | **BrainDrive Code** | Build and extend Experts, apps, connections, agents, and tasks inside BrainDrive | **Planned** |
 
 ---
 
-## Phase 2: Benefit (Complete)
+## How This Fits the Bigger Picture
 
-> Make your AI system so useful for managing your life that you can't imagine going back.
+This is the near-term implementation of our **[5-Phase Big-Picture Vision](https://davewaring.com/roadmap/)**: *Own → Benefit → Connect → Earn → Decentralize*. Everything we build at BrainDrive is based on the **[Personal AI Architecture (PAA)](https://github.com/Personal-AI-Architecture/the-architecture)**, an open blueprint for building personal AI systems without lock-in (see the **[PAA Blueprint Roadmap](https://github.com/Personal-AI-Architecture/the-architecture/blob/main/ROADMAP.md)**).
 
-**The goal:** BrainDrive is useful across all areas of your life — by making it easy to partner with your AI to define and execute on your goals.
+**Phase 1: Own is live today** with the current MIT-licensed version of BrainDrive—including native Mac and Windows installers plus Docker for Linux, local or cloud models, Git-backed memory backup and export, and full ownership and control of Your Memory in open formats with zero dependencies.
 
-**Where this is showing up:**
-
-- **Career.** Define what you want, plan how to get there, and stay accountable to the moves that matter.
-- **Relationships.** Remember what matters about the people in your life — what you've discussed, what you want for them, what you want to do next.
-- **Fitness.** Build the body and habits you want — define a plan, log progress, adjust as life happens.
-- **Finances.** Take control of your money — define your goals, create a plan, set a budget when it helps, and reconcile uploaded statements against it.
-- **Your Agent.** Talk through anything else that's on your mind — to-dos, hard conversations, meal planning, the everyday decisions that don't have their own page.
-
-**And the ability to make your own.** BrainDrive ships with the surfaces above and the machinery to create and share new ones — yours, and others built by the community.
-
-**What shipped.** BrainDrive can get to know you, help you make a plan, and use journaling to keep that context current as life changes. Helping you carry out the plan — to-dos, tasks, and other actions — is Phase 3.
-
-**Wherever you sit down to work with it.** Desktop today. Mobile, voice, and messaging as we get there. Your BrainDrive meets you where you are.
-
-**And it has to be easy.** All of this has to be easy — easy to install, easy to set up, easy to use across the surfaces above, easy to recover when things go wrong. Phase 2 isn't done if every surface delivers value but you still need docs to get there. Easy is a scope item, not a polish pass.
+We are currently focused on **Phase 2: Benefit**, which involves layering useful capabilities into BrainDrive—skills, interactive apps, external connections, autonomous agents, scheduled tasks, and in-app building—and packaging them in the **Agent Plugins open standard** (behind user-owned adapters) so they live right in Your Memory and remain portable across compatible AI systems.
 
 ---
 
-## Phase 3: Connect (In Progress)
+## Six Principles Behind Every Stage
 
-> Give your BrainDrive the ability to act in the world on your behalf.
+Every stage follows six non-negotiable rules:
 
-Phase 2 builds the partnership. Phase 3 gets you off the keyboard.
-
-**Where we are right now.** Phase 3 starts with apps: focused tools that run inside your BrainDrive and work from what it already knows about you. The first is Resume Builder.
-
-- **General computer agency** — your BrainDrive uses browsers, apps, and interfaces the way you do
-- **Systems come to you** — your BrainDrive already knows you, so the systems come to it
-- **Agent teams** — specialized agents coordinate on complex tasks in parallel
-- **Multi-channel presence** — your BrainDrive meets the world where it is
-- **Device agency** — your BrainDrive acts through your devices, not just receiving input
-- **The Network** — when personal AI systems interact, they form an emergent collective intelligence
+1. **Everything is an Expert.** Owners shouldn't have to learn what a skill, plugin, connector, or agent is. You talk to an Expert—one portable package that grows in capability layer by layer.
+2. **Owners build too.** We build the first working examples, then make it easy for owners and builders to create, customize, install, and share their own.
+3. **Yours to keep.** BrainDrive is free to self-host and MIT-licensed. Your Memory stays in open formats with zero dependencies, and every Expert you build or buy comes with you if you ever leave.
+4. **Works both ways.** Capabilities run in BrainDrive and in any other AI system that supports the same open standards.
+5. **Built on open standards.** We adopt open standards (MCP, Agent Plugins, Agent Skills, MCP Apps) over proprietary formats so work compounds for the entire open network.
+6. **Behind user-owned adapters.** External open standards and providers sit behind user-owned adapters, so we can upgrade or swap any open standard without rewriting the system or locking anyone in.
 
 ---
 
-## Phase 4: Earn (Vision)
+## Stage-by-Stage Detail
 
-> Enable owners to share what they've built and earn from it.
+### 1. Experts *(Launching December 15)*
 
-- **Portable expertise** — knowledge and methodology you've built becomes value others can benefit from
-- **Tools become products** — share, sell, or contribute what you've built
-- **Agent-to-agent commerce** — your BrainDrive negotiates and transacts on your behalf
-- **Revenue for creators** — earn directly from what you build, no middleman
+**What ships:**
+- **Five built-in Experts:** Finance, Fitness, Career, Relationships, and Start a Business.
+- **Create & share your own:** Build a new Expert just by talking through what you want, share it with others on the community forum, and install Experts built by others.
+- **Built on open standards:** Packaged using the **Agent Plugins** and **Agent Skills** open standards, stored right in Your Memory—portable across BrainDrive and any compatible AI system.
+
+**Why first:** Establishes the portable Expert package format and Memory rules that every later stage layers onto.
+
+### 2. Apps *(Next)*
+
+**What it unlocks:** Interactive visual screens your AI works through alongside you—turning Your Memory into live, usable tools instead of chat-only walls of text.
+- **2a (BrainDrive-built):** Our first interactive apps built directly on the open stack (e.g., structured trackers and planners tied to Your Memory).
+- **2b (Owner-built & shared):** Making it easy for owners and builders to create and share their own portable apps inside Experts.
+- **Open standards foundation:** MCP, MCP Apps, and an isolated Docker sandbox.
+
+### 3. External Connections
+
+**What it unlocks:** Giving your Experts safe, permissioned access to the outside world—starting with web search, then API keys, then external account logins (such as email or calendar).
+- **Owner-controlled broker:** One explicit permission broker holds credentials and makes external calls only with your approval, so you hold the keys and can revoke access anytime.
+- **Open standards foundation:** OAuth best practices and MCP authorization inside the sandbox boundary.
+
+### 4. Fully Hosted Option *(Waitlist-Gated)*
+
+**What it unlocks:** Convenience without lock-in—optional BrainDrive-managed hosting plus seamless mobile access for people who don't want to manage local installs, launching only when waitlist demand warrants it.
+- **Always portable:** Self-hosting stays free forever, and any hosted owner can export their entire BrainDrive and Your Memory and leave at any time.
+
+### 5. Native Agents
+
+**What it unlocks:** Specialized autonomous agents packaged directly inside Experts that do multi-step work on your behalf (such as generating assets, researching, or building projects) using the models you choose.
+- **Open standards foundation:** Agent Plugins, MCP, and sandboxed execution building on Stages 2–4.
+
+### 6. Scheduled Tasks
+
+**What it unlocks:** Experts that work for you while you're away—running on recurring schedules or external triggers.
+- **Owner guardrails first:** Explicit approval boundaries and hard spending caps so automated work always stays on your terms.
+
+### 7. BrainDrive Code
+
+**What it unlocks:** The ability to build, modify, and extend Experts, apps, connections, agents, and scheduled tasks right from inside BrainDrive itself—putting full software creation in every owner's hands.
+- **Why last:** Builds on top of the open formats and guardrails proven across Stages 1–6.
 
 ---
 
-## Phase 5: Decentralize (Vision)
+## Help Shape This Roadmap
 
-> Ensure the ecosystem sustains itself without depending on any single company — including us.
+BrainDrive is MIT-licensed and built in public. Whether you want to contribute to BrainDrive or take our code and build your own user-owned AI project, we want your feedback:
 
-- **Community governance** — contributors propose and vote on direction
-- **Open protocols** — communication runs on open standards anyone can implement
-- **Federation** — owners interact directly from their own BrainDrives
-- **Self-sustaining ecosystem** — runs because it serves its participants
-
----
-
-## Want to Help?
-
-BrainDrive is MIT-licensed and open source. We welcome contributions at every level:
-
-- **Use it** — install BrainDrive, try the interview flow, report what works and what doesn't
-- **Build on it** — the [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) is designed for anyone to build on
-- **Contribute code** — check [open issues](https://github.com/BrainDriveAI/braindrive/issues) or pick something from the roadmap above
-- **Join the community** — [community.braindrive.ai](https://community.braindrive.ai)
+- **Point your AI at PAA and this roadmap** and tell us where we're wrong, what's missing, or what order you'd change.
+- **Discuss the roadmap & open standards:** [BrainDrive Community Forum](https://community.braindrive.ai) · [PAA Community](https://community.braindrive.ai/c/personal-ai-architecture/39)
+- **Try BrainDrive today:** [Install BrainDrive](https://www.braindrive.ai/install)
+- **Contribute code or file issues:** [GitHub Issues](https://github.com/BrainDriveAI/BrainDrive/issues) · [Contributing Guide](CONTRIBUTING.md)
 
 ---
 
