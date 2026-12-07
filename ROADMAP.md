@@ -94,7 +94,7 @@ Every stage follows six non-negotiable rules:
 BrainDrive is MIT-licensed and built in public. Whether you want to contribute to BrainDrive or take our code and build your own user-owned AI project, we want your feedback:
 
 - **Point your AI at PAA and this roadmap** and tell us where we're wrong, what's missing, or what order you'd change.
-- **Discuss the roadmap & open standards:** [BrainDrive Community Forum](https://community.braindrive.ai) · [PAA Community](https://community.braindrive.ai/c/personal-ai-architecture/39)
+- **Discuss the roadmap & open standards:** [BrainDrive Community Forum](https://community.braindrive.ai) · [PAA Community](https://github.com/Personal-AI-Architecture/the-architecture/discussions)
 - **Try BrainDrive today:** [Install BrainDrive](https://www.braindrive.ai/install)
 - **Contribute code or file issues:** [GitHub Issues](https://github.com/BrainDriveAI/BrainDrive/issues) · [Contributing Guide](CONTRIBUTING.md)
 
