@@ -15,6 +15,13 @@ import { ToolExecutionFailure, toToolFailure } from "../../tool-error.js";
 const sentence = z.string().trim().min(1).max(500).regex(/^[^\r\n\x00-\x1f]+$/u);
 const exactEdit = z.object({ find: z.string().min(1), replace: z.string() }).strict();
 const maxAdditionalEdits = 10;
+const firstPlanPayload = z.object({
+  page_id: z.uuid(),
+  goals_edits: z.array(exactEdit).max(maxAdditionalEdits).optional(),
+  plan_edits: z.array(exactEdit).min(1).max(maxAdditionalEdits),
+  starting_point: sentence,
+  first_action: sentence,
+}).strict();
 const changePayload = z.object({
   ...exactEdit.shape,
   additional_edits: z.array(exactEdit).max(maxAdditionalEdits).optional(),
@@ -93,6 +100,86 @@ function applyExactEdits(text: string, edits: z.infer<typeof exactEdit>[]) {
     boundary = start;
   }
   return next;
+}
+
+function isBlankPageWork(content: string): boolean {
+  return /^(?:# Your (?:Goals|Plan))?\s*$/u.test(content) || /^\*\*Status:\*\* Not started\r?$/miu.test(content);
+}
+
+async function saveFirstPlan(context: ToolContext, input: Record<string, unknown>) {
+  const parsed = firstPlanPayload.safeParse(input);
+  if (!parsed.success) {
+    throw new ToolExecutionFailure("invalid_input", "Choose an active Expert page and provide Plan edits, a starting point, and the owner's first agreed action.");
+  }
+  const { page_id, goals_edits = [], plan_edits, starting_point, first_action } = parsed.data;
+  const { memoryRoot, paaAuthContext, authService, correlationId } = context;
+  const folder = `documents/${page_id}`;
+  const paths = { goals: `${folder}/spec.md`, plan: `${folder}/plan.md`, journal: `${folder}/journal.md` };
+  const planFile = resolveMemoryPath(memoryRoot, paths.plan);
+
+  return withWorkFileLock(memoryRoot, planFile, async () => {
+    if (!await activePageWorkFile(memoryRoot, planFile)) {
+      throw new ToolExecutionFailure("invalid_input", "Choose an active Expert page for the first plan.");
+    }
+    if (!paaAuthContext || !authService) {
+      throw new ToolExecutionFailure("permission_denied", "Authorization for this first plan is unavailable.", false);
+    }
+    const writes = goals_edits.length ? Object.values(paths) : [paths.plan, paths.journal];
+    for (const relative of writes) {
+      const decision = await authService.authorize({
+        actor: paaAuthContext.actor, resource: "memory_file", resource_id: relative, action: "write", correlation_id: correlationId,
+      });
+      auditLogRequired("memory.first_plan_authorization", {
+        actor_id: paaAuthContext.actor.id, resource: "memory_file", resource_id: relative, action: "write",
+        correlation_id: correlationId, allowed: decision.allowed,
+      });
+      if (!decision.allowed) {
+        throw new ToolExecutionFailure("permission_denied", "You don't have permission to save all the files for this first plan.", false);
+      }
+    }
+    const root = await realpath(memoryRoot);
+    const journalFile = path.join(root, paths.journal);
+    const journal = await readPageJournal(journalFile);
+    if (journal.status !== "ok") {
+      throw new ToolExecutionFailure("invalid_input", "The Journal is missing or needs repair. No part of the first plan was saved.");
+    }
+    if (/^## \d{4}-\d{2}-\d{2} - Starting snapshot\r?$/mu.test(journal.content)) {
+      return { status: "already_saved", paths, message: "A starting snapshot already exists. Read the saved files before confirming or making changes." };
+    }
+
+    async function pageDocument(relative: string) {
+      const file = path.join(root, relative);
+      const details = await lstat(file);
+      if (!details.isFile() || details.nlink !== 1 || await realpath(file) !== file) {
+        throw new ToolExecutionFailure("invalid_input", "A file for the first plan is unavailable.");
+      }
+      const before = await readExistingFile(file);
+      if (!before) throw new ToolExecutionFailure("not_found", "A file for the first plan is unavailable.");
+      return { file, relative, before };
+    }
+    const goals = await pageDocument(paths.goals);
+    const plan = await pageDocument(paths.plan);
+    if (!isBlankPageWork(plan.before.toString("utf8"))) {
+      throw new ToolExecutionFailure("invalid_input", "This page already has a plan. Read the current files before proposing an update.");
+    }
+    const goalsContent = goals.before.toString("utf8");
+    const nextGoals = goals_edits.length ? applyExactEdits(goalsContent, goals_edits) : goalsContent;
+    const nextPlan = applyExactEdits(plan.before.toString("utf8"), plan_edits);
+    if (isBlankPageWork(nextGoals) || isBlankPageWork(nextPlan)) {
+      throw new ToolExecutionFailure("invalid_input", "Finish the reviewed Goals and Plan and update their starter status before saving.");
+    }
+    const date = new Date().toISOString().slice(0, 10);
+    const entry = `## ${date} - Starting snapshot\n\n- Entry: ${starting_point}\n- First action: ${first_action}\n`;
+    const changes: Change[] = [
+      ...(goals_edits.length ? [{ ...goals, next: Buffer.from(nextGoals) }] : []),
+      { ...plan, next: Buffer.from(nextPlan) },
+      { file: journalFile, relative: paths.journal, before: journal.bytes, next: Buffer.from(prependJournalEntry(journal.content, entry)) },
+    ];
+    await savePageChanges(memoryRoot, `Save the first plan and starting snapshot for ${folder}`, changes);
+    await refreshYourPages(memoryRoot);
+    return { status: "saved", paths, goals_changed: goals_edits.length > 0,
+      snapshot_saved: true, starting_point, first_action };
+  }, true);
 }
 
 export async function updatePageWork(context: ToolContext, file: string, input: Record<string, unknown>) {
@@ -268,6 +355,40 @@ function pageWorkToolFailure(error: unknown): ToolExecutionFailure {
 
 export function pageWorkTools(): ToolDefinition[] {
   return [
+    {
+      name: "memory_save_first_plan",
+      description: "After the owner confirms their first Expert plan, save Your Goals, Your Plan and one dated Your Journal starting snapshot together. Use the current page ID and exact edits from the files. Omit goals_edits only when reviewed Goals are already saved and need no changes. Confirm the snapshot only when the result says snapshot_saved.",
+      requiresApproval: true,
+      readOnly: false,
+      inputSchema: {
+        type: "object", additionalProperties: false,
+        properties: {
+          page_id: { type: "string", description: "The active Expert page UUID from the current project." },
+          goals_edits: {
+            type: "array", maxItems: maxAdditionalEdits,
+            description: "Disjoint exact edits to Your Goals, including any starter status, date and changelog changes.",
+            items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" } },
+              required: ["find", "replace"], additionalProperties: false },
+          },
+          plan_edits: {
+            type: "array", minItems: 1, maxItems: maxAdditionalEdits,
+            description: "Disjoint exact edits to Your Plan, including any starter status, date and changelog changes.",
+            items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" } },
+              required: ["find", "replace"], additionalProperties: false },
+          },
+          starting_point: { type: "string", maxLength: 500, description: "The owner's reviewed goal, baseline and key constraints in one concise paragraph." },
+          first_action: { type: "string", maxLength: 500, description: "The owner's first agreed action." },
+        },
+        required: ["page_id", "plan_edits", "starting_point", "first_action"],
+      },
+      execute: async (context, input) => {
+        try {
+          return await saveFirstPlan(context, input);
+        } catch (error) {
+          throw pageWorkToolFailure(error);
+        }
+      },
+    },
     {
       name: "memory_read_profile",
       description: "Read Your Profile for relevant owner context before an interview or planning reply. This opens me/profile.md and takes no arguments.",

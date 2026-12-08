@@ -36,6 +36,92 @@ function toolContext(memoryRoot: string): ToolContext {
 }
 
 describe("Expert page work", () => {
+  it.each([
+    { mode: "with fresh Goals", savedGoals: false },
+    { mode: "with previously approved Goals", savedGoals: true },
+  ])("saves the first Plan and snapshot together $mode, rolls back on failure, and retries safely", async ({ savedGoals }) => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-first-plan-"));
+    const page = "10000000-0000-4000-8000-000000000001";
+    const instance = "20000000-0000-4000-8000-000000000001";
+    const folder = path.join(root, "documents", page);
+    const files = ["spec.md", "plan.md", "journal.md"].map((name) => path.join(folder, name));
+    const original = [
+      savedGoals ? "# Your Goals\n\n**Status:** Active\n\nSave $3,000.\n\nOwner note: keep a car-repair buffer.\n"
+        : "# Your Goals\n\n**Status:** Not started\n\nOwner note: keep a car-repair buffer.\n",
+      "# Your Plan\n\n**Status:** Not started\n",
+      `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n\n## 2025-03-01 - Existing note\n\n- Entry: Keep this entry.\n`,
+    ];
+    const input = {
+      page_id: page,
+      ...(savedGoals ? {} : {
+        goals_edits: [{ find: "**Status:** Not started", replace: "**Status:** Active\n\nSave $3,000." }],
+      }),
+      plan_edits: [{ find: "**Status:** Not started", replace: "**Status:** Active\n\nTransfer $400 each month." }],
+      starting_point: "The owner has $600 saved.",
+      first_action: "Make the first $400 transfer.",
+    };
+    const tool = pageWorkTools().find(({ name }) => name === "memory_save_first_plan")!;
+    try {
+      await mkdir(folder, { recursive: true });
+      await writeFile(path.join(root, "documents/projects.json"), JSON.stringify([
+        { id: page, name: "Finance", expert_instance_id: instance },
+      ]));
+      for (const [index, file] of files.entries()) await writeFile(file, original[index]!);
+      await ensureGitReady(root);
+      await commitMemoryChange(root, "Record the first-plan fixtures");
+      configureAuditFileSink(root);
+      const local = createLocalPaaAuthService(() => ({
+        actor_id: "owner", actor_type: "owner", created_at: new Date().toISOString(),
+      }), root);
+      const authorize = vi.fn(local.authorize);
+      const context: ToolContext = {
+        ...toolContext(root),
+        authService: { ...local, authorize },
+        paaAuthContext: await local.authenticate({ authentication_id: "test-auth", correlation_id: "test-correlation" }),
+      };
+      const readFiles = () => Promise.all(files.map((file) => readFile(file, "utf8")));
+      expect(tool.requiresApproval).toBe(true);
+      await expect(tool.execute(context, { ...input, first_action: "" })).rejects.toMatchObject({ code: "invalid_input" });
+      authorize.mockImplementation(async (request) => request.resource_id?.endsWith("/journal.md")
+        ? { allowed: false, reason: "policy_denied" }
+        : local.authorize(request));
+      await expect(tool.execute(context, input)).rejects.toMatchObject({ code: "permission_denied" });
+      expect(await readFiles()).toEqual(original);
+      authorize.mockImplementation(local.authorize);
+      await expect(tool.execute(context, { ...input, plan_edits: [{ find: "missing text", replace: "new" }] }))
+        .rejects.toMatchObject({ code: "invalid_input" });
+      expect(await readFiles()).toEqual(original);
+
+      const indexLock = path.join(root, ".git/index.lock");
+      await writeFile(indexLock, "", { flag: "wx" });
+      await expect(tool.execute(context, input)).rejects.toMatchObject({ code: "execution_failed" });
+      await rm(indexLock);
+      expect(await readFiles()).toEqual(original);
+
+      await expect(tool.execute(context, input)).resolves.toMatchObject({
+        status: "saved", snapshot_saved: true, goals_changed: !savedGoals,
+      });
+      const [goals, plan, journal] = await readFiles();
+      expect(goals).toContain("Owner note: keep a car-repair buffer.");
+      expect(goals).toContain("Save $3,000.");
+      if (savedGoals) expect(goals).toBe(original[0]);
+      expect(plan).toContain("Transfer $400 each month.");
+      expect(journal).toContain("- Entry: Keep this entry.");
+      expect(journal).toContain(input.starting_point);
+      expect(journal).toContain(input.first_action);
+      expect(journal?.match(/ - Starting snapshot/g)).toHaveLength(1);
+      const histories = await Promise.all(files.map((file) => historyForPath(root, file)));
+      expect(histories.map((history) => history.length)).toEqual([savedGoals ? 1 : 2, 2, 2]);
+      expect(new Set(histories.slice(savedGoals ? 1 : 0).map((history) => history[0]?.commit)).size).toBe(1);
+      await expect(tool.execute(context, input)).resolves.toMatchObject({ status: "already_saved" });
+      expect(await readFiles()).toEqual([goals, plan, journal]);
+      expect(await Promise.all(files.map((file) => historyForPath(root, file)))).toEqual(histories);
+    } finally {
+      disableAuditFileSink();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("reads the canonical Profile without guessing a path, using the ordinary Memory authorization", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "bd-profile-read-"));
     const profile = path.join(root, "me/profile.md");

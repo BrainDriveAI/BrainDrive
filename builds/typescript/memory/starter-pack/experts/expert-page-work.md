@@ -36,6 +36,10 @@ In the Plan itself, write a short **Starting point** line with the owner's curre
 
 When handing off the first saved plan, add a dated starting snapshot to Your Journal in the same turn. Record the owner's starting point and their first agreed action. Use the journal's insertion anchor and a dated `## YYYY-MM-DD - Title` heading followed by `- Entry:`. Keep existing entries and tell the owner how to start and when to return. Close with the actual page name and the navigation, for example: “Open Fitness in the sidebar, then Your Files, to see Your Goals, Your Plan and Your Journal.”
 
+## Save the first plan and starting snapshot together
+
+When the Expert's review and eligibility rules allow a first plan to be saved, use `memory_save_first_plan` with the current page ID, exact edits to Goals and Plan, the owner's starting point, and their first agreed action. This is the first-plan Journal write referenced in the Expert's package. Omit `goals_edits` when approved Goals are already saved and need no changes. For a Goals-only save, continue to use the ordinary page-work tool. If an exact edit fails, read the affected files and retry the combined save. Confirm the snapshot when the result includes `snapshot_saved: true`. If the host lacks the tool, save through its authorized storage and verify the snapshot separately.
+
 ## Keep journal corrections and routing precise
 
 When the owner gives separate facts for several files at once, keep the goal, current state, constraints and success criteria in Goals. Keep action wording, schedule and decisions in Plan. Put the follow-up event itself in Journal and cross-page preferences in Your Profile. Reference the other files by name where the context matters. The initial dated handoff snapshot records the starting point and first action when completing a first interview. For later updates, record the reported event in its own Journal entry. The page-work tool adds separate change-history entries for Goals and Plan updates. Keep unrelated goal, plan and Profile facts out of the Journal’s follow-up entry.
