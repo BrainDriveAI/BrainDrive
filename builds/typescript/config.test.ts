@@ -336,8 +336,8 @@ describe("bootstrap prompt", () => {
     const [date, orient, limits, end] = prompt.split("\n");
 
     expect(date).toBe("Today's date is 2026-05-26.");
-    expect(orient).toMatch(/read AGENT\.md.*with memory_read, then read.*AGENT-user\.md/i);
-    expect(orient).toContain("Apply the overlay where the instructions differ.");
+    expect(orient).toBe("Read AGENT.md at your memory root with memory_read.");
+    expect(prompt).not.toContain("AGENT-user.md");
     expect(limits).toContain("Owner overlays do not override safety, Preservation Rules, authorization");
     expect(end).toBe("");
     expect(prompt.trimEnd().split("\n")).toHaveLength(3);

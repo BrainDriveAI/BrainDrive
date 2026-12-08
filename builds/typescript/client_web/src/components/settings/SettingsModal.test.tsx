@@ -73,9 +73,8 @@ const disableTailscaleAccessMock = vi.fn<() => Promise<TailscaleAccessStatus>>()
 const getSessionMock = vi.fn<() => Promise<Session>>();
 const logoutMock = vi.fn<() => Promise<void>>();
 const getRootAgentMock = vi.fn<
-  () => Promise<{ managedContent: string; overlayContent: string | null; pagesIndex?: string | null }>
+  () => Promise<{ managedContent: string; pagesIndex?: string | null }>
 >();
-const updateRootAgentOverlayMock = vi.fn<(content: string) => Promise<void>>();
 const resetGatewayChatRuntimeMock = vi.fn();
 
 vi.mock("@/api/gateway-adapter", () => ({
@@ -99,7 +98,6 @@ vi.mock("@/api/gateway-adapter", () => ({
   downloadLibraryExport: () => downloadLibraryExportMock(),
   importLibraryArchive: (file: Blob) => importLibraryArchiveMock(file),
   getRootAgent: () => getRootAgentMock(),
-  updateRootAgentOverlay: (content: string) => updateRootAgentOverlayMock(content),
 }));
 
 vi.mock("@/api/auth-adapter", () => ({
@@ -331,7 +329,6 @@ describe("SettingsModal", () => {
     getSessionMock.mockReset();
     logoutMock.mockReset();
     getRootAgentMock.mockReset();
-    updateRootAgentOverlayMock.mockReset();
     resetGatewayChatRuntimeMock.mockReset();
     getSettingsMock.mockResolvedValue(baseSettings);
     updateSettingsMock.mockResolvedValue(baseSettings);
@@ -357,9 +354,7 @@ describe("SettingsModal", () => {
     });
     getRootAgentMock.mockResolvedValue({
       managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
-      overlayContent: null,
     });
-    updateRootAgentOverlayMock.mockResolvedValue();
     getProviderModelsMock.mockResolvedValue(providerCatalog);
     getCreditsStatusMock.mockResolvedValue({
       remaining_usd: 0,
@@ -1870,18 +1865,12 @@ describe("SettingsModal", () => {
     expect((await screen.findAllByRole("img", { name: /QR code/i })).length).toBeGreaterThan(0);
   });
 
-  it("edits the owner global agent overlay from the Your Agent tab", async () => {
+  it("shows managed instructions and the pages index without a global editor", async () => {
     const user = userEvent.setup();
-    getRootAgentMock
-      .mockResolvedValueOnce({
-        managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
-        overlayContent: null,
-        pagesIndex: "# Your pages\n\n- Finance: Organize your finances. Goals: not yet. Plan: not yet. Journal: not yet.\n",
-      })
-      .mockResolvedValueOnce({
-        managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
-        overlayContent: "Use concise answers.\n",
-      });
+    getRootAgentMock.mockResolvedValueOnce({
+      managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
+      pagesIndex: "# Your pages\n\n- Finance: Organize your finances. Goals: not yet. Plan: not yet. Journal: not yet.\n",
+    });
     render(<SettingsModal mode="local" onClose={() => {}} />);
 
     await waitFor(() => {
@@ -1904,14 +1893,8 @@ describe("SettingsModal", () => {
     await user.click(pagesFile);
     expect(screen.getByText(/Finance: Organize your finances/)).toBeVisible();
 
-    const textarea = screen.getAllByLabelText("Your agent customization")[0]!;
-    await user.type(textarea, "Use concise answers.");
-    await user.click(screen.getAllByRole("button", { name: "Save" })[0]!);
-
-    await waitFor(() => {
-      expect(updateRootAgentOverlayMock).toHaveBeenCalledWith("Use concise answers.");
-    });
-    expect(await screen.findByText("Your agent customization was saved.")).toBeInTheDocument();
+    expect(screen.queryByText("Owner Customization")).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Your agent customization" })).not.toBeInTheDocument();
   });
 
   it("saves memory backup settings", async () => {

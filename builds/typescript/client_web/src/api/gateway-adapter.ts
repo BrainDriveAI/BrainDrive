@@ -39,13 +39,11 @@ export type FileContentResponse = {
 
 export type RootAgentContent = {
   managedContent: string;
-  overlayContent: string | null;
   pagesIndex?: string | null;
 };
 
 type RootAgentResponse = {
   managed_content: string;
-  overlay_content: string | null;
   pages_index?: string | null;
 };
 
@@ -713,21 +711,8 @@ export async function getRootAgent(): Promise<RootAgentContent> {
   const payload = (await response.json()) as RootAgentResponse;
   return {
     managedContent: payload.managed_content,
-    overlayContent: payload.overlay_content,
     pagesIndex: payload.pages_index,
   };
-}
-
-export async function updateRootAgentOverlay(content: string): Promise<void> {
-  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/agent`, {
-    method: "PUT",
-    headers: withLocalOwnerHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ overlay_content: content }),
-  });
-
-  if (!response.ok) {
-    throw await toGatewayError(response);
-  }
 }
 
 export async function getOnboardingStatus(): Promise<GatewayOnboardingStatus> {

@@ -58,7 +58,7 @@ import { runAgentLoop, type ToolExecutionGuard } from "../engine/loop.js";
 import { classifyProviderError } from "../engine/errors.js";
 import { formatSseEvent } from "../engine/stream.js";
 import { ToolExecutor } from "../engine/tool-executor.js";
-import { commitMemoryChange, ensureGitReady, withWorkFileLock, WorkFileConflictError } from "../git.js";
+import { ensureGitReady, withWorkFileLock, WorkFileConflictError } from "../git.js";
 import { auditLog, auditLogRequired, configureAuditFileSink, disableAuditFileSink } from "../logger.js";
 import { ensureAuthState, saveAuthState } from "../memory/auth-state.js";
 import type { ConversationRepository } from "../memory/conversation-repository.js";
@@ -119,12 +119,6 @@ const fileContentWriteSchema = z.object({
   content: z.string(),
   expected_revision: z.string().regex(/^[0-9a-f]{64}$/u).optional(),
 });
-
-const rootAgentUpdateSchema = z
-  .object({
-    overlay_content: z.string(),
-  })
-  .strict();
 
 const RETIRED_DOCUMENT_PROCESSING_MESSAGE =
   "Document processing has been retired in this build while BrainDrive redesigns file handling. No file was saved or processed.";
@@ -2646,34 +2640,17 @@ export async function buildServer(rootDir = process.cwd()) {
   app.get("/agent", async (request, reply) => {
     authorize(request.authContext, "memory_access");
     const managedPath = path.join(runtimeConfig.memory_root, "AGENT.md");
-    const overlayPath = path.join(runtimeConfig.memory_root, "AGENT-user.md");
     if (!existsSync(managedPath)) {
       reply.code(404).send({ error: "Agent not found" });
       return;
     }
 
     const managedContent = await readFile(managedPath, "utf8");
-    const overlayContent = existsSync(overlayPath) ? await readFile(overlayPath, "utf8") : null;
     const pagesIndex = await readYourPages(runtimeConfig.memory_root);
     return {
       managed_content: managedContent,
-      overlay_content: overlayContent,
       ...(pagesIndex === null ? {} : { pages_index: pagesIndex }),
     };
-  });
-
-  app.put("/agent", async (request, reply) => {
-    authorize(request.authContext, "memory_access");
-    const parsed = rootAgentUpdateSchema.safeParse(request.body);
-    if (!parsed.success) {
-      sendInvalidRequest(reply, "/agent", parsed.error.issues.length);
-      return;
-    }
-
-    const overlayPath = path.join(runtimeConfig.memory_root, "AGENT-user.md");
-    await writeFile(overlayPath, parsed.data.overlay_content, "utf8");
-    await commitMemoryChange(runtimeConfig.memory_root, "Update global agent overlay via UI").catch(() => {});
-    return { ok: true };
   });
 
   app.get("/settings", async (request) => {
@@ -4829,7 +4806,7 @@ export function buildProjectChatContext(
     "## Active Project",
     "",
     `You are currently in the **${projectId}** project.`,
-    "Read AGENT.md first if present, then AGENT-user.md if present.",
+    `Read documents/${projectId}/AGENT.md first if present, then documents/${projectId}/AGENT-user.md if present.`,
     "Use this project's other instruction files according to its AGENT.md.",
     hasIndex
       ? `Read documents/${projectId}/index.md before deciding which supporting documents to open. It is this folder's document map.`

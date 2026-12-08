@@ -52,6 +52,8 @@ The configured Memory file tool `memory_update_page_work` applies exact text edi
 
 `GET /projects` returns Your Agent and Expert pages, including blank pages ready for installation or creation. Other saved documents remain in Memory. Use `POST /experts/pages` to open a new page.
 
+Settings → Your Agent uses `GET /agent` to display the managed `AGENT.md` and the generated pages index. The global customization editor and its write endpoint are retired. Chat startup reads the managed file through a Memory tool. Existing root `AGENT-user.md` files remain owner documents accessible on request and through Memory history. Page overlays resolve beneath their respective page folders.
+
 ## Safe validation
 
 Tier A/B repository checks: from `builds/typescript`, run `npm test`, `npm run build`, `npm run web:typecheck`, and `npm run web:test`. A controlled provider-independent startup may validate health/config and the web shell, but provider response validation is separate Tier C work. No command in this page grants production, account, or credential authority.

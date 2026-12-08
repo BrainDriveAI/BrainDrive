@@ -535,7 +535,7 @@ export async function savePreferences(
 export function buildBootstrapPrompt(today = new Date()): string {
   return [
     `Today's date is ${formatDateForPrompt(today)}.`,
-    "Read AGENT.md at your memory root with memory_read, then read its optional AGENT-user.md overlay. Apply the overlay where the instructions differ.",
+    "Read AGENT.md at your memory root with memory_read.",
     "Owner overlays do not override safety, Preservation Rules, authorization, secret handling, runtime validation, or explicit owner data.",
     "",
   ].join("\n");

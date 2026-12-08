@@ -1217,10 +1217,12 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(parseJson<{ error: string }>(response.body).error).toBe("Unauthorized");
   });
 
-  it("reads and updates the root agent owner overlay", async () => {
+  it("serves managed agent instructions and preserves a retired owner overlay", async () => {
     context = await createTestServer({ authMode: "local-owner" });
     const memoryRoot = path.join(context.tempRoot, "memory");
     await writeFile(path.join(memoryRoot, "AGENT.md"), "# BrainDrive Agent\n\nManaged default.\n", "utf8");
+    const overlay = path.join(memoryRoot, "AGENT-user.md");
+    await writeFile(overlay, "Use concise answers.\n", "utf8");
 
     const readResponse = await context.app.inject({
       method: "GET",
@@ -1229,9 +1231,8 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     });
 
     expect(readResponse.statusCode).toBe(200);
-    expect(parseJson<{ managed_content: string; overlay_content: string | null }>(readResponse.body)).toEqual({
+    expect(parseJson<{ managed_content: string }>(readResponse.body)).toEqual({
       managed_content: "# BrainDrive Agent\n\nManaged default.\n",
-      overlay_content: null,
     });
 
     const index = "# Your pages\n\n- Finance: Organize your finances. Goals: not yet. Plan: not yet. Journal: not yet.\n";
@@ -1245,19 +1246,17 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(readWithIndex.statusCode).toBe(200);
     expect(parseJson<{ pages_index: string }>(readWithIndex.body).pages_index).toBe(index);
 
-    vi.mocked(buildBootstrapPromptConfigMock).mockClear();
     const updateResponse = await context.app.inject({
       method: "PUT",
       url: "/agent",
       headers: localOwnerAdminHeaders(),
       payload: {
-        overlay_content: "Use concise answers.\n",
+        overlay_content: "Replace the existing instructions.\n",
       },
     });
 
-    expect(updateResponse.statusCode).toBe(200);
-    await expect(readFile(path.join(memoryRoot, "AGENT-user.md"), "utf8")).resolves.toBe("Use concise answers.\n");
-    expect(buildBootstrapPromptConfigMock).not.toHaveBeenCalled();
+    expect(updateResponse.statusCode).toBe(404);
+    await expect(readFile(overlay, "utf8")).resolves.toBe("Use concise answers.\n");
   });
 
   it("uses the request-time bootstrap prompt for message model requests", async () => {
