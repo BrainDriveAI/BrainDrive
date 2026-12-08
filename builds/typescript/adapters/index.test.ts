@@ -1,31 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import type { AdapterConfig, Preferences } from "../contracts.js";
+import { loadAdapterConfig } from "../config.js";
+import type { Preferences } from "../contracts.js";
 import { resolveEffectiveAdapterConfig } from "./index.js";
 
 describe("resolveEffectiveAdapterConfig", () => {
-  const adapterConfig: AdapterConfig = {
-    base_url: "https://unused.example/v1",
-    model: "legacy-default",
-    api_key_env: "UNUSED_KEY",
-    provider_profiles: {
-      openrouter: {
-        base_url: "https://openrouter.ai/api/v1",
-        model: "z-ai/glm-5.2",
-        api_key_env: "OPENROUTER_API_KEY",
-        provider_id: "openrouter",
-      },
-      ollama: {
-        base_url: "http://127.0.0.1:11434/v1",
-        model: "llama3.1",
-        api_key_env: "OLLAMA_API_KEY",
-        provider_id: "ollama",
-      },
-    },
-    default_provider_profile: "openrouter",
-  };
-
-  it("uses the active provider default model for the final adapter config", () => {
+  it("uses the owner's saved OpenRouter model before the bundled default", async () => {
+    const adapterConfig = await loadAdapterConfig(process.cwd(), "openai-compatible");
     const preferences: Preferences = {
       default_model: "z-ai/glm-5.2",
       approval_mode: "auto-approve",
@@ -42,7 +23,8 @@ describe("resolveEffectiveAdapterConfig", () => {
     });
   });
 
-  it("ignores the legacy bootstrap model when the selected profile has a real default", () => {
+  it("uses GPT-5.6 Luna for OpenRouter in place of the legacy bootstrap model", async () => {
+    const adapterConfig = await loadAdapterConfig(process.cwd(), "openai-compatible");
     const preferences: Preferences = {
       default_model: "llama3.1",
       approval_mode: "auto-approve",
@@ -52,6 +34,6 @@ describe("resolveEffectiveAdapterConfig", () => {
       },
     };
 
-    expect(resolveEffectiveAdapterConfig(adapterConfig, preferences).model).toBe("z-ai/glm-5.2");
+    expect(resolveEffectiveAdapterConfig(adapterConfig, preferences).model).toBe("openai/gpt-5.6-luna");
   });
 });
