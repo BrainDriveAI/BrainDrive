@@ -686,7 +686,6 @@ export default function AppShell({
           installMode={installMode}
           installLocation={installLocation}
           appVersion={appVersion}
-          modelSetupNeeded={modelSetupNeeded}
           onClose={() => {
             setIsSettingsOpen(false);
             refreshModelSetupStatus();

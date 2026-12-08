@@ -422,8 +422,9 @@ describe("SettingsModal", () => {
       backing_route: "fixture route", configuration_source: "fixture settings",
       process_start_time: "2026-12-06T12:00:00.000Z", live_vs_disk_match: false, verified: false,
     });
-    render(<SettingsModal modelSetupNeeded onClose={vi.fn()} />);
+    render(<SettingsModal onClose={vi.fn()} />);
     await screen.findAllByText("BrainDrive Models", { exact: true });
+    expect(screen.queryByRole("link", { name: "BrainDrive Terms" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "View diagnostics" })).not.toBeInTheDocument();
     expect(getModelsDiagnosticsMock).not.toHaveBeenCalled();
 

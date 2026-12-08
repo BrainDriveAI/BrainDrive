@@ -103,7 +103,6 @@ type SettingsModalProps = {
   installMode?: "dev" | "local" | "prod" | "unknown";
   installLocation?: "local" | "managed" | "unknown";
   appVersion?: string;
-  modelSetupNeeded?: boolean;
   onClose: () => void;
 };
 
@@ -147,7 +146,6 @@ export default function SettingsModal({
   installMode = "unknown",
   installLocation = "unknown",
   appVersion = "unknown",
-  modelSetupNeeded = false,
   onClose,
 }: SettingsModalProps) {
   const tabs = allTabs.filter((tab) => {
@@ -559,7 +557,6 @@ export default function SettingsModal({
           <div className="flex-1 overflow-y-auto p-6">
             <TabContent
               tab={activeTab}
-              modelSetupNeeded={modelSetupNeeded}
               mode={mode}
               settings={settings}
               isLoadingSettings={isLoadingSettings}
@@ -634,7 +631,6 @@ export default function SettingsModal({
         <div className="flex-1 overflow-y-auto p-4">
           <TabContent
             tab={activeTab}
-            modelSetupNeeded={modelSetupNeeded}
             mode={mode}
             settings={settings}
             isLoadingSettings={isLoadingSettings}
@@ -772,7 +768,6 @@ type SettingsDataProps = {
 
 function TabContent({
   tab,
-  modelSetupNeeded,
   mode,
   settings,
   isLoadingSettings,
@@ -803,7 +798,6 @@ function TabContent({
   brainDriveModelsCreditsController,
 }: {
   tab: SettingsTab;
-  modelSetupNeeded: boolean;
   mode: "local" | "managed";
   settings: GatewaySettings | null;
   isLoadingSettings: boolean;
@@ -845,31 +839,23 @@ function TabContent({
   switch (tab) {
     case "provider":
       return (
-        <>
-          {modelSetupNeeded && (
-            <p className="mb-4 text-sm text-bd-text-secondary">
-              By continuing, you agree to the <a href="https://www.braindrive.ai/terms-of-service" target="_blank"
-                rel="noopener noreferrer" className="text-bd-amber underline underline-offset-2">BrainDrive Terms</a>
-            </p>
-          )}
-          <ProviderSection
-            mode={mode}
-            settings={settings}
-            isLoadingSettings={isLoadingSettings}
-            settingsError={settingsError}
-            modelCatalog={modelCatalog}
-            isLoadingModelCatalog={isLoadingModelCatalog}
-            modelCatalogError={modelCatalogError}
-            onSaveSettings={onSaveSettings}
-            onSaveCredential={onSaveCredential}
-            onRemoveCredential={onRemoveCredential}
-            onRefreshCatalog={onRefreshCatalog}
-            emailCreditClaimAttempts={emailCreditClaimAttempts}
-            getProviderIntentEpoch={getProviderIntentEpoch}
-            onApplyClaimSettings={onApplyClaimSettings}
-            brainDriveModelsCreditsController={brainDriveModelsCreditsController}
-          />
-        </>
+        <ProviderSection
+          mode={mode}
+          settings={settings}
+          isLoadingSettings={isLoadingSettings}
+          settingsError={settingsError}
+          modelCatalog={modelCatalog}
+          isLoadingModelCatalog={isLoadingModelCatalog}
+          modelCatalogError={modelCatalogError}
+          onSaveSettings={onSaveSettings}
+          onSaveCredential={onSaveCredential}
+          onRemoveCredential={onRemoveCredential}
+          onRefreshCatalog={onRefreshCatalog}
+          emailCreditClaimAttempts={emailCreditClaimAttempts}
+          getProviderIntentEpoch={getProviderIntentEpoch}
+          onApplyClaimSettings={onApplyClaimSettings}
+          brainDriveModelsCreditsController={brainDriveModelsCreditsController}
+        />
       );
     case "memory-backup":
       return (
