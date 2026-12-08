@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ToolContext } from "../../contracts.js";
 import { commitMemoryChange, ensureGitReady, historyForPath } from "../../git.js";
 import { configureAuditFileSink, disableAuditFileSink } from "../../logger.js";
+import { ToolExecutor } from "../../engine/tool-executor.js";
 import { defaultFolderIndexContent, upsertProjectIndexEntryContent } from "../../memory/folder-index.js";
 import { PAGE_JOURNAL_ANCHOR } from "../../memory/page-journal.js";
 import { ToolExecutionFailure } from "../../tool-error.js";
@@ -35,6 +36,50 @@ function toolContext(memoryRoot: string): ToolContext {
 }
 
 describe("Expert page work", () => {
+  it("reads the canonical Profile without guessing a path, using the ordinary Memory authorization", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-profile-read-"));
+    const profile = path.join(root, "me/profile.md");
+    const content = "# Your Profile\n\n- I prefer a monthly check-in.\n";
+    try {
+      await mkdir(path.dirname(profile), { recursive: true });
+      await writeFile(profile, content);
+      const genericRead = fileOpsTools().find(({ name }) => name === "memory_read")!;
+      await expect(genericRead.execute(toolContext(root), { path: "profile.md" }))
+        .rejects.toMatchObject({ code: "not_found" });
+      await writeFile(path.join(root, "profile.md"), "# A separate file\n");
+
+      const tool = pageWorkTools().find(({ name }) => name === "memory_read_profile")!;
+      const local = createLocalPaaAuthService(() => ({
+        actor_id: "owner", actor_type: "owner", created_at: new Date().toISOString(),
+      }), root);
+      const authorize = vi.fn(local.authorize);
+      const executor = new ToolExecutor([tool], { authService: { ...local, authorize } });
+      const context: ToolContext = {
+        ...toolContext(root),
+        paaAuthContext: await local.authenticate({ authentication_id: "test-auth", correlation_id: "test-correlation" }),
+      };
+      expect(tool).toMatchObject({ readOnly: true, requiresApproval: false });
+      expect(executor.listTools({
+        ...context.auth, permissions: { ...context.auth.permissions, memory_access: false },
+      })).toEqual([]);
+      await expect(executor.execute(context.auth, context, tool.name, {})).resolves.toEqual({
+        status: "ok", output: { path: "me/profile.md", content },
+      });
+      expect(authorize).toHaveBeenCalledWith(expect.objectContaining({
+        resource: "tool", resource_id: "memory_read_profile", action: "execute",
+      }));
+      await expect(executor.execute(context.auth, context, tool.name, { path: "profile.md" }))
+        .resolves.toMatchObject({ status: "error", output: { code: "invalid_input" } });
+
+      await rm(profile);
+      await expect(executor.execute(context.auth, context, tool.name, {}))
+        .resolves.toMatchObject({ status: "error", output: { code: "not_found" } });
+      expect(await readFile(path.join(root, "profile.md"), "utf8")).toBe("# A separate file\n");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("appends an authorized Profile fact once and preserves the existing owner text", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "bd-profile-fact-"));
     const profile = path.join(root, "me/profile.md");

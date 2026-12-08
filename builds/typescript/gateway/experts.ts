@@ -31,6 +31,7 @@ const previousPageGuidanceDigests = [
   "989ec6c57428b185d279d75c7a04021df9a56fbc63cdeb69c4a6731f8ed4a0a8",
   "8dee5b8bd07e69e272def8c9f5953f68dbcb0bfb2458cae983d87f534dbd91d8",
   "826ec6120d7ad9860d4ee7de83ab0f4cd494a334168092fdc819dcc924744765",
+  "9fcd2fecd32ef2aca030f478dc67360cf6d9f44c3c3eac916fab2e3214f35039",
 ];
 const previousSkillGuidanceDigests = [
   "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31",

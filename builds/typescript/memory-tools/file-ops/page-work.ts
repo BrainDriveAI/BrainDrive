@@ -27,12 +27,22 @@ const journalEntry = z.object({
   entry: z.string().trim().min(1).max(200_000).regex(/^[^\x00-\x08\x0b\x0c\x0e-\x1f]*$/u),
 }).strict();
 const profileFact = z.object({ fact: sentence }).strict();
+const profilePath = "me/profile.md";
+
+async function existingProfileFile(memoryRoot: string) {
+  const target = path.join(await realpath(memoryRoot), profilePath);
+  const details = await lstat(target);
+  if (!details.isFile() || details.nlink !== 1 || await realpath(target) !== target) {
+    throw new ToolExecutionFailure("invalid_input", "Your Profile is unavailable.");
+  }
+  return { target, details };
+}
 
 async function appendProfileFact(context: ToolContext, input: Record<string, unknown>) {
   const parsed = profileFact.safeParse(input);
   if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Provide one concise Profile fact on a single line.");
   const { memoryRoot, paaAuthContext, authService, correlationId } = context;
-  const relative = "me/profile.md";
+  const relative = profilePath;
   if (!paaAuthContext || !authService) {
     throw new ToolExecutionFailure("permission_denied", "Authorization for Your Profile is unavailable.", false);
   }
@@ -47,11 +57,7 @@ async function appendProfileFact(context: ToolContext, input: Record<string, unk
 
   const file = resolveMemoryPath(memoryRoot, relative);
   return withWorkFileLock(memoryRoot, file, async () => {
-    const target = path.join(await realpath(memoryRoot), relative);
-    const details = await lstat(target);
-    if (!details.isFile() || details.nlink !== 1 || await realpath(target) !== target) {
-      throw new ToolExecutionFailure("invalid_input", "Your Profile is unavailable.");
-    }
+    const { target, details } = await existingProfileFile(memoryRoot);
     const before = await readExistingFile(target);
     if (!before) throw new ToolExecutionFailure("not_found", "Your Profile is unavailable.");
     const text = before.toString("utf8");
@@ -262,6 +268,22 @@ function pageWorkToolFailure(error: unknown): ToolExecutionFailure {
 
 export function pageWorkTools(): ToolDefinition[] {
   return [
+    {
+      name: "memory_read_profile",
+      description: "Read Your Profile for relevant owner context before an interview or planning reply. This opens me/profile.md and takes no arguments.",
+      requiresApproval: false,
+      readOnly: true,
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      execute: async (context, input) => {
+        if (Object.keys(input).length !== 0) {
+          throw new ToolExecutionFailure("invalid_input", "Call memory_read_profile without arguments.");
+        }
+        const { target } = await existingProfileFile(context.memoryRoot);
+        const content = await readExistingFile(target);
+        if (!content) throw new ToolExecutionFailure("not_found", "Your Profile is unavailable.");
+        return { path: profilePath, content: content.toString("utf8") };
+      },
+    },
     {
       name: "memory_append_profile_fact",
       description: "Save one new durable fact or preference the owner just stated that is useful across pages. Use in the same turn before giving the interview or planning reply. Read Your Profile to avoid duplicates or conflicts. This adds a line to Your Profile and preserves existing entries.",
