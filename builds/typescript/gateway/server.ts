@@ -15,7 +15,8 @@ import {
   resolveAdapterConfigForPreferences,
   resolveEffectiveAdapterConfig,
 } from "../adapters/index.js";
-import type { ProviderModel } from "../adapters/base.js";
+import type { ModelAdapter, ProviderModel } from "../adapters/base.js";
+import { contextBudgetError, readContextLimit, resolveContextWindowSettings } from "../context-budget.js";
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import { authMiddleware } from "../auth/middleware.js";
 import { createLocalPaaAuthService } from "../auth/policy.js";
@@ -500,6 +501,7 @@ export async function buildServer(rootDir = process.cwd()) {
     }
   });
   const approvalStore = new ApprovalStore();
+  let discoveredContextLimit: { selection: string; expires: number; limit: Promise<number | undefined> } | undefined;
   const conversations = new GatewayConversationService(createConversationRepository(runtimeConfig));
   const projects = new GatewayProjectService(runtimeConfig.memory_root, {
     rootDir,
@@ -999,10 +1001,47 @@ export async function buildServer(rootDir = process.cwd()) {
       (expertInstructions ? `\n\n# This Expert's instructions\n${expertInstructions}` : "") +
       (expertSharedGuidance ? `\n\n${expertSharedGuidance}` : "");
 
-    const contextWindow = await prepareContextWindow({
-      memoryRoot: runtimeConfig.memory_root,
-      conversationId,
-      correlationId,
+    const livePreferences = await loadLivePreferences();
+    const liveAdapterConfig = resolveEffectiveAdapterConfig(adapterConfig, livePreferences);
+    let modelAdapter: ModelAdapter | undefined;
+    let providerSetupError: unknown;
+    try {
+      const liveProviderCredential = await resolveProviderCredentialForStartup(
+        runtimeConfig.provider_adapter,
+        liveAdapterConfig,
+        livePreferences
+      );
+      if (liveProviderCredential) {
+        auditLog("secret.resolve", {
+          provider_id: liveProviderCredential.providerId,
+          provider_profile: livePreferences.active_provider_profile ?? adapterConfig.default_provider_profile,
+          source: liveProviderCredential.source,
+          secret_ref: liveProviderCredential.secretRef,
+        });
+      }
+      modelAdapter = createModelAdapter(runtimeConfig.provider_adapter, adapterConfig, livePreferences, {
+        apiKey: liveProviderCredential?.apiKey,
+      });
+    } catch (error) {
+      providerSetupError = error;
+    }
+
+    let modelContextLimit = readContextLimit(liveAdapterConfig.model_context_limits?.[liveAdapterConfig.model]);
+    if (!modelContextLimit && !readContextLimit(process.env.BRAINDRIVE_CONTEXT_WINDOW_TOKENS) && modelAdapter?.listModels) {
+      const selection = JSON.stringify([
+        livePreferences.active_provider_profile ?? adapterConfig.default_provider_profile, liveAdapterConfig.base_url, liveAdapterConfig.model,
+      ]);
+      if (discoveredContextLimit?.selection !== selection || discoveredContextLimit.expires <= Date.now()) {
+        const limit = modelAdapter.listModels(AbortSignal.timeout(1_500)).then((models) =>
+          readContextLimit(models.find(({ id }) => id === liveAdapterConfig.model)?.context_length),
+        ).catch(() => undefined);
+        discoveredContextLimit = { selection, expires: Date.now() + 60_000, limit };
+      }
+      modelContextLimit = await discoveredContextLimit.limit;
+    }
+    const contextBudget = resolveContextWindowSettings(modelContextLimit);
+    const contextWindow = prepareContextWindow({
+      settings: contextBudget,
       messages: conversations.buildConversationMessages(conversationId, finalPrompt),
       bootstrapPrompt,
       tools: turnExecutor.listTools(request.authContext),
@@ -1018,9 +1057,7 @@ export async function buildServer(rootDir = process.cwd()) {
       warning_threshold: contextWindow.usage.threshold,
       dropped_units: contextWindow.usage.droppedUnits,
       dropped_messages: contextWindow.usage.droppedMessages,
-      summary_applied: contextWindow.usage.summaryApplied,
-      summary_artifact_path: contextWindow.usage.summaryArtifactPath,
-      summary_artifact_write_error: contextWindow.usage.summaryArtifactWriteError,
+      failure: contextWindow.failure,
     });
 
     const engineRequest = gatewayAdapter.buildEngineRequest({
@@ -1031,7 +1068,6 @@ export async function buildServer(rootDir = process.cwd()) {
     });
     engineRequest.auth_context = request.paaAuthContext;
 
-    const livePreferences = await loadLivePreferences();
     const promptAuditRecorder = createPromptAuditRecorder({
       memoryRoot: runtimeConfig.memory_root,
       preferences: livePreferences,
@@ -1112,25 +1148,16 @@ export async function buildServer(rootDir = process.cwd()) {
     let gatewayFirstSseWriteTimed = false;
 
     try {
-      const liveAdapterConfig = resolveEffectiveAdapterConfig(adapterConfig, livePreferences);
-      const liveProviderCredential = await resolveProviderCredentialForStartup(
-        runtimeConfig.provider_adapter,
-        liveAdapterConfig,
-        livePreferences
-      );
-      if (liveProviderCredential) {
-        auditLog("secret.resolve", {
-          provider_id: liveProviderCredential.providerId,
-          provider_profile: livePreferences.active_provider_profile ?? adapterConfig.default_provider_profile,
-          source: liveProviderCredential.source,
-          secret_ref: liveProviderCredential.secretRef,
-        });
+      if (!modelAdapter) throw providerSetupError;
+      if (contextWindow.usage.droppedUnits > 0) {
+        reply.raw.write(formatSseEvent({
+          type: "context_notice", action: "omitted", omitted_turn_count: contextWindow.usage.droppedUnits,
+          message: contextWindow.warning!.message,
+        }));
       }
-      const modelAdapter = createModelAdapter(runtimeConfig.provider_adapter, adapterConfig, livePreferences, {
-        apiKey: liveProviderCredential?.apiKey,
-      });
-
-      for await (const event of runAgentLoop(
+      const events = contextWindow.failure || !contextBudget
+        ? [contextBudgetError(contextWindow.failure ?? "context_limit_unknown")]
+        : runAgentLoop(
         modelAdapter,
         turnExecutor,
         approvalStore,
@@ -1139,6 +1166,7 @@ export async function buildServer(rootDir = process.cwd()) {
         {
           memoryRoot: runtimeConfig.memory_root,
           bootstrapPrompt,
+          contextBudget,
           signal: streamClosed.signal,
           approvalMode: isStarterTurn ? "ask-on-write" : livePreferences.approval_mode,
           safetyIterationLimit: runtimeConfig.safety_iteration_limit,
@@ -1155,7 +1183,8 @@ export async function buildServer(rootDir = process.cwd()) {
               }
             : {}),
         }
-      )) {
+      );
+      for await (const event of events) {
         if (event.type === "tool-call") {
           toolRequested = true;
           pendingToolCalls.set(event.id, {
@@ -4901,9 +4930,8 @@ async function buildPromptAuditAssembly(input: {
       budget_tokens: input.contextWindow.usage.budgetTokens,
       dropped_units: input.contextWindow.usage.droppedUnits,
       dropped_message_count: input.contextWindow.usage.droppedMessages,
-      summary_applied: input.contextWindow.usage.summaryApplied,
-      summary_artifact_path: input.contextWindow.usage.summaryArtifactPath,
-      summary_artifact_write_error: input.contextWindow.usage.summaryArtifactWriteError,
+      summary_applied: false,
+      failure: input.contextWindow.failure,
       warning: input.contextWindow.warning,
     },
     current_user_message: {

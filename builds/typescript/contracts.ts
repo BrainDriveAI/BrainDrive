@@ -19,6 +19,7 @@ export type AdapterConfig = {
   model: string;
   api_key_env: string;
   provider_id?: string;
+  model_context_limits?: Record<string, number>;
   provider_profiles?: Record<string, AdapterProfileConfig>;
   default_provider_profile?: string;
 };
@@ -28,6 +29,7 @@ export type AdapterProfileConfig = {
   model: string;
   api_key_env: string;
   provider_id?: string;
+  model_context_limits?: Record<string, number>;
 };
 
 export type PermissionSet = {
@@ -170,9 +172,10 @@ export type GatewayEngineRequest = {
   };
 };
 
-export type StreamErrorCode = "provider_error" | "tool_error" | "context_overflow";
+export type StreamErrorCode = "provider_error" | "tool_error" | "context_overflow" | "context_limit_unknown";
 
 export type StreamEvent =
+  | { type: "context_notice"; action: "omitted"; omitted_turn_count: number; message: string }
   | { type: "text-delta"; delta: string }
   | { type: "tool-call"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool-result"; id: string; status: "ok" | "denied" | "error"; output: unknown }

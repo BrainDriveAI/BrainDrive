@@ -63,5 +63,5 @@ export interface ModelAdapter {
     tools: ToolDefinition[],
     options?: ModelAdapterCallOptions
   ): AsyncIterable<ModelStreamChunk>;
-  listModels?(): Promise<ProviderModel[]>;
+  listModels?(signal?: AbortSignal): Promise<ProviderModel[]>;
 }

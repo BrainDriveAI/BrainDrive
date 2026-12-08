@@ -135,10 +135,11 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
     private readonly runtimeSecrets?: AdapterRuntimeSecrets
   ) {}
 
-  async listModels(): Promise<ProviderModel[]> {
+  async listModels(signal?: AbortSignal): Promise<ProviderModel[]> {
     const apiKey = this.runtimeSecrets?.apiKey ?? process.env[this.config.api_key_env] ?? "";
     const response = await fetch(`${this.config.base_url}/models`, {
       method: "GET",
+      ...(signal ? { signal } : {}),
       headers: {
         ...(apiKey.length > 0 ? { authorization: `Bearer ${apiKey}` } : {}),
       },

@@ -33,6 +33,7 @@ const adapterProfileSchema = z.object({
   model: z.string().trim(),
   api_key_env: z.string().min(1),
   provider_id: z.string().min(1).optional(),
+  model_context_limits: z.record(z.string().min(1), z.number().int().positive()).optional(),
 });
 
 const adapterConfigSchema = z
@@ -41,6 +42,7 @@ const adapterConfigSchema = z
     model: z.string().min(1).optional(),
     api_key_env: z.string().min(1).optional(),
     provider_id: z.string().min(1).optional(),
+    model_context_limits: z.record(z.string().min(1), z.number().int().positive()).optional(),
     provider_profiles: z.record(z.string(), adapterProfileSchema).optional(),
     default_provider_profile: z.string().min(1).optional(),
   })

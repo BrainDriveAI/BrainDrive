@@ -1,158 +1,79 @@
-import path from "node:path";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-
 import { describe, expect, it } from "vitest";
 
 import type { GatewayMessage, ToolDefinition } from "../contracts.js";
-import { prepareContextWindow, resolveContextWindowSettingsFromEnv } from "./context-window.js";
+import { resolveContextWindowSettings } from "../context-budget.js";
+import { prepareContextWindow } from "./context-window.js";
 
-function createTool(name: string): ToolDefinition {
-  return {
-    name,
-    description: `${name} description`,
-    requiresApproval: false,
-    readOnly: true,
-    inputSchema: {
-      type: "object",
-      properties: {
-        q: { type: "string" },
-      },
-    },
-    execute: async () => ({ ok: true }),
-  };
-}
+const tools: ToolDefinition[] = [{
+  name: "memory_read",
+  description: "Read an owner file.",
+  requiresApproval: false,
+  readOnly: true,
+  inputSchema: { type: "object" },
+  execute: async () => ({}),
+}];
+const ample = { contextWindowTokens: 32_768, responseHeadroomTokens: 4_096, warningThreshold: 0.8 };
+const small = { contextWindowTokens: 4_096, responseHeadroomTokens: 512, warningThreshold: 0.8 };
 
 describe("context window manager", () => {
-  it("resolves env settings safely", () => {
-    const settings = resolveContextWindowSettingsFromEnv({
+  it("bounds a known model limit with the deployment ceiling and rejects an unknown model", () => {
+    expect(resolveContextWindowSettings(48_000, {
       BRAINDRIVE_CONTEXT_WINDOW_TOKENS: "64000",
       BRAINDRIVE_CONTEXT_RESPONSE_HEADROOM_TOKENS: "4000",
       BRAINDRIVE_CONTEXT_WARNING_THRESHOLD: "0.75",
+    })).toEqual({ contextWindowTokens: 48_000, responseHeadroomTokens: 4_000, warningThreshold: 0.75 });
+    expect(resolveContextWindowSettings(48_000, { BRAINDRIVE_CONTEXT_WINDOW_TOKENS: "16000" })).toEqual({
+      contextWindowTokens: 16_000, responseHeadroomTokens: 4_000, warningThreshold: 0.8,
     });
-
-    expect(settings).toEqual({
-      contextWindowTokens: 64_000,
-      responseHeadroomTokens: 4_000,
-      warningThreshold: 0.75,
-    });
-
-    const invalid = resolveContextWindowSettingsFromEnv({
-      BRAINDRIVE_CONTEXT_WINDOW_TOKENS: "0",
-      BRAINDRIVE_CONTEXT_RESPONSE_HEADROOM_TOKENS: "-1",
-      BRAINDRIVE_CONTEXT_WARNING_THRESHOLD: "1.2",
-    });
-
-    expect(invalid.warningThreshold).toBe(0.8);
-    expect(invalid.contextWindowTokens).toBe(128_000);
-    expect(invalid.responseHeadroomTokens).toBe(8_000);
+    expect(resolveContextWindowSettings(undefined, { BRAINDRIVE_CONTEXT_WINDOW_TOKENS: "0" })).toBeNull();
+    expect(resolveContextWindowSettings(undefined, { BRAINDRIVE_CONTEXT_WINDOW_TOKENS: "16384" })?.contextWindowTokens)
+      .toBe(16_384);
   });
 
-  it("compacts older turns and writes a summary artifact when over budget", async () => {
-    const memoryRoot = await mkdtemp(path.join(tmpdir(), "bd-context-window-"));
+  const system: GatewayMessage = { role: "system", content: "Read the page instructions." };
+  const older: GatewayMessage[] = [
+    { role: "user", content: "Read this document." },
+    { role: "assistant", content: "", tool_calls: [{ id: "read-1", name: "memory_read", input: { path: "note.md" } }] },
+    { role: "tool", tool_call_id: "read-1", content: "a ".repeat(7_000) },
+    { role: "assistant", content: "I read the document." },
+  ];
+  const current: GatewayMessage = { role: "user", content: "What is the next step?" };
 
-    try {
-      const messages: GatewayMessage[] = [
-        {
-          role: "system",
-          content: "You are BrainDrive.",
-        },
-      ];
-
-      for (let index = 0; index < 12; index += 1) {
-        messages.push(
-          {
-            role: "user",
-            content: `Long user turn ${index}: ${"alpha ".repeat(900)}`,
-          },
-          {
-            role: "assistant",
-            content: `Long assistant turn ${index}: ${"beta ".repeat(900)}`,
-          }
-        );
-      }
-
-      const prepared = await prepareContextWindow({
-        memoryRoot,
-        conversationId: "conv-heavy",
-        correlationId: "corr-heavy",
-        messages,
-        tools: [createTool("memory_search"), createTool("memory_read")],
-        settings: {
-          contextWindowTokens: 4_096,
-          responseHeadroomTokens: 512,
-          warningThreshold: 0.8,
-        },
-      });
-
-      expect(prepared.messages.length).toBeLessThan(messages.length);
-      expect(prepared.usage.droppedUnits).toBeGreaterThan(0);
-      expect(prepared.usage.summaryApplied).toBe(true);
-      expect(prepared.warning?.managed).toBe(true);
-      expect(prepared.warning?.message).toContain("compacted");
-      expect(prepared.usage.summaryArtifactPath).toBeTruthy();
-
-      const artifactPath = path.join(memoryRoot, prepared.usage.summaryArtifactPath!);
-      const artifact = await readFile(artifactPath, "utf8");
-      expect(artifact).toContain("# Context Summary Artifact");
-      expect(artifact).toContain("Conversation ID: conv-heavy");
-      expect(artifact).toContain("Summary Text");
-    } finally {
-      await rm(memoryRoot, { recursive: true, force: true });
-    }
+  it("preserves long instructions, the current message, and replayed tool results byte for byte", () => {
+    const messages: GatewayMessage[] = [
+      { role: "system", content: "x".repeat(34_000) + "\nFinance guide tail." },
+      ...older,
+      { role: "user", content: "y".repeat(10_000) + "\nOwner’s last line." },
+    ];
+    const prepared = prepareContextWindow({ messages, tools, settings: ample });
+    expect(prepared.messages).toEqual(messages);
+    expect(prepared.failure).toBeUndefined();
+    expect(prepared.usage.droppedUnits).toBe(0);
   });
 
-  it("preserves assistant tool-call blocks without splitting tool responses", async () => {
-    const memoryRoot = await mkdtemp(path.join(tmpdir(), "bd-context-window-"));
+  it("drops a whole older turn without orphaning its tool call or result", () => {
+    const retained: GatewayMessage[] = [
+      { role: "user", content: "I have $600 saved." },
+      { role: "assistant", content: "I understand." },
+    ];
+    const messages = [system, ...older, ...retained, current];
+    const prepared = prepareContextWindow({ messages, tools, settings: small });
+    expect(prepared.messages).toEqual([system, ...retained, current]);
+    expect(prepared.warning).toMatchObject({ managed: true, message: expect.stringContaining("full conversation") });
+    expect(prepared.usage).toMatchObject({ droppedUnits: 1, droppedMessages: older.length });
+    expect(messages[3]?.content).toBe(older[2]?.content);
+  });
 
-    try {
-      const messages: GatewayMessage[] = [
-        { role: "system", content: "You are BrainDrive." },
-        { role: "user", content: `Older question ${"x ".repeat(1500)}` },
-        { role: "assistant", content: `Older answer ${"y ".repeat(1500)}` },
-        {
-          role: "assistant",
-          content: "",
-          tool_calls: [
-            {
-              id: "tool-1",
-              name: "memory_search",
-              input: { q: "finance notes" },
-            },
-          ],
-        },
-        {
-          role: "tool",
-          tool_call_id: "tool-1",
-          content: JSON.stringify({ status: "ok", output: { matches: ["doc-1"] } }),
-        },
-        { role: "assistant", content: "I found your finance notes." },
-      ];
+  it("reports overflow without cutting the required instructions or current turn", () => {
+    const messages = [system, { ...current, content: "x".repeat(18_000) }];
+    const prepared = prepareContextWindow({ messages, tools, settings: small });
+    expect(prepared.failure).toBe("context_overflow");
+    expect(prepared.messages).toEqual(messages);
+    expect(prepared.warning).toBeNull();
+  });
 
-      const prepared = await prepareContextWindow({
-        memoryRoot,
-        conversationId: "conv-tools",
-        correlationId: "corr-tools",
-        messages,
-        tools: [createTool("memory_search")],
-        settings: {
-          contextWindowTokens: 3_000,
-          responseHeadroomTokens: 500,
-          warningThreshold: 0.8,
-        },
-      });
-
-      const toolIndices = prepared.messages
-        .map((message, index) => (message.role === "tool" ? index : -1))
-        .filter((index) => index >= 0);
-
-      for (const toolIndex of toolIndices) {
-        const previousMessage = prepared.messages[toolIndex - 1];
-        expect(previousMessage?.role).toBe("assistant");
-        expect(previousMessage?.tool_calls?.length).toBeGreaterThan(0);
-      }
-    } finally {
-      await rm(memoryRoot, { recursive: true, force: true });
-    }
+  it("reports an unknown limit before any model call can proceed", () => {
+    const prepared = prepareContextWindow({ messages: [system, current], tools, settings: null });
+    expect(prepared.failure).toBe("context_limit_unknown");
   });
 });

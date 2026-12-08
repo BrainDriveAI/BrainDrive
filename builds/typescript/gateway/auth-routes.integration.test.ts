@@ -494,6 +494,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     vi.mocked(resolveProviderCredentialForStartup).mockReset();
     vi.mocked(resolveProviderCredentialForStartup).mockResolvedValue(undefined);
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it("rejects unauthenticated logout requests", async () => {
@@ -1260,6 +1261,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
   });
 
   it("uses the request-time bootstrap prompt for message model requests", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "32768");
     vi.mocked(buildBootstrapPromptConfigMock).mockReturnValueOnce("Today's date is 2026-06-30.\n");
     context = await createTestServer({
       authMode: "local-owner",
@@ -1315,7 +1317,61 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(capturedProviderRequestBody.messages?.[0]?.content).not.toContain("2026-06-30");
   });
 
+  it("keeps full messages in history, selects whole turns for the current model, and stops before dispatch when required", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", undefined);
+    vi.stubEnv("BRAINDRIVE_CONTEXT_RESPONSE_HEADROOM_TOKENS", "512");
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: { base_url: "https://provider.example/v1", model: "large", api_key_env: "TEST_API_KEY" },
+    });
+    mockPreferences = { ...mockPreferences, active_provider_profile: "fixture" };
+    const dispatched: Array<{ model: string; messages: Array<{ role: string; content: string }> }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (String(url).endsWith("/models")) {
+        return Response.json({ data: [
+          { id: "large", context_length: 32768 }, { id: "small", context_length: 4096 },
+        ] });
+      }
+      dispatched.push(JSON.parse(String(init?.body)));
+      return streamingProviderResponse("Saved reply.");
+    }));
+    const send = (content: string, conversation?: string) => context!.app.inject({
+      method: "POST",
+      url: "/message",
+      headers: { ...localOwnerAdminHeaders(), ...(conversation ? { "x-conversation-id": conversation } : {}) },
+      payload: { content },
+    });
+
+    const ownerText = "first ".repeat(3_200) + "END OF OWNER MESSAGE";
+    const first = await send(ownerText);
+    expect(first.body).toContain("event: done");
+    expect(first.body).not.toContain("event: context_notice");
+    expect(dispatched[0]?.messages.at(-1)?.content).toBe(ownerText);
+    const conversation = first.headers["x-conversation-id"] as string;
+
+    mockPreferences = { ...mockPreferences, provider_default_models: { fixture: "small" } };
+    const continued = await send("Continue.", conversation);
+    const noticePosition = continued.body.indexOf("event: context_notice");
+    expect(noticePosition).toBeGreaterThanOrEqual(0);
+    expect(noticePosition).toBeLessThan(continued.body.indexOf("event: text-delta"));
+    expect(continued.body).toContain('"omitted_turn_count":1');
+    expect(dispatched[1]?.model).toBe("small");
+    expect(dispatched[1]?.messages.slice(1)).toEqual([{ role: "user", content: "Continue." }]);
+    const saved = await readFile(path.join(context.tempRoot, "memory", "conversations", conversation + ".md"), "utf8");
+    expect(saved).toContain(ownerText);
+
+    const overflow = await send(ownerText);
+    expect(overflow.body).toContain('"code":"context_overflow"');
+    expect(overflow.body).not.toContain("event: done");
+
+    mockPreferences = { ...mockPreferences, provider_default_models: { fixture: "unknown" } };
+    const unknown = await send("Hello.");
+    expect(unknown.body).toContain('"code":"context_limit_unknown"');
+    expect(dispatched).toHaveLength(2);
+  });
+
   it("flushes chat headers and records every timing phase before a delayed provider delta", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "32768");
     const previousTiming = process.env.BRAINDRIVE_CHAT_TIMING;
     const previousAuditSink = process.env.PAA_AUDIT_FILE_SINK_ENABLED;
     process.env.BRAINDRIVE_CHAT_TIMING = "1";
@@ -2964,6 +3020,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
   });
 
   it("vaults and records a claim key before using it as the hosted bearer, then returns only safe exact results", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "32768");
     context = await createTestServer({
       authMode: "local-owner",
       adapterConfig: brainDriveModelsAdapterConfig(),
@@ -3497,6 +3554,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
   });
 
   it("preserves a later explicit provider when a deferred claim completes and routes the next message to it", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "32768");
     context = await createTestServer({
       authMode: "local-owner",
       adapterConfig: providerActivationAdapterConfig(),

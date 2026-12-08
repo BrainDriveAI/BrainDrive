@@ -16,11 +16,14 @@ import { classifyProviderError } from "./errors.js";
 import { ToolExecutor } from "./tool-executor.js";
 import { requiresToolApproval } from "../auth/authorize.js";
 import { validatePaaAuthContext } from "../auth/policy.js";
+import { contextBudgetError, estimateContextOverhead, estimateMessagesTokens } from "../context-budget.js";
+import type { ContextWindowSettings } from "../context-budget.js";
 
 const EMPTY_COMPLETION_MAX_RETRIES = 1;
 
 type LoopOptions = {
   memoryRoot: string;
+  contextBudget: ContextWindowSettings;
   bootstrapPrompt?: string;
   signal?: AbortSignal;
   approvalMode?: ApprovalMode;
@@ -104,6 +107,12 @@ export async function* runAgentLoop(
       };
 
       try {
+        const budget = options.contextBudget;
+        if (estimateMessagesTokens(messages) + estimateContextOverhead(tools) + budget.responseHeadroomTokens
+          > budget.contextWindowTokens) {
+          yield contextBudgetError("context_overflow");
+          return;
+        }
         await options.promptAudit?.recorder.append(
           "prompt_audit.model_request",
           {

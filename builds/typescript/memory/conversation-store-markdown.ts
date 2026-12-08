@@ -412,7 +412,7 @@ function isConversationTurnFailure(value: unknown): value is ConversationTurnFai
   return typeof value === "object" && value !== null
     && "id" in value && typeof value.id === "string"
     && "user_message_id" in value && typeof value.user_message_id === "string"
-    && "code" in value && ["provider_error", "tool_error", "context_overflow"].includes(String(value.code))
+    && "code" in value && ["provider_error", "tool_error", "context_overflow", "context_limit_unknown"].includes(String(value.code))
     && "message" in value && typeof value.message === "string"
     && "retryable" in value && typeof value.retryable === "boolean"
     && (!("reason" in value) || value.reason === "insufficient_credits");
