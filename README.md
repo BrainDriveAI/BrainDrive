@@ -3,18 +3,19 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Status: Beta](https://img.shields.io/badge/Status-Beta-orange.svg)](https://community.braindrive.ai)
 
 > [!NOTE]
-> **BrainDrive is currently in beta.** We ship improvements near-daily — check the
-> [releases page](https://github.com/BrainDriveAI/BrainDrive/releases) for the version
-> you're running and what's changed. If something breaks or feels off, tell us in
-> [Issues](https://github.com/BrainDriveAI/BrainDrive/issues) or on the
-> [community forum](https://community.braindrive.ai).
+> **BrainDrive is in active development (beta).** Active daily integration happens on the
+> [`dev`](https://github.com/BrainDriveAI/BrainDrive/tree/dev) branch; stable builds ship on
+> `main` and the [releases page](https://github.com/BrainDriveAI/BrainDrive/releases).
+> Report bugs in [Issues](https://github.com/BrainDriveAI/BrainDrive/issues), discuss code and
+> architecture in [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions),
+> or join BrainDrive owners at [community.braindrive.ai](https://community.braindrive.ai).
 
 BrainDrive is a personal AI system that helps you define, set, and reach your goals. Self-hosted and MIT licensed.
 
 ![BrainDrive — checking in on fitness goals](docs/images/braindrive-screenshot.png)
 
 <p align="center">
-  <a href="https://braindrive.ai">Website</a> · <a href="https://community.braindrive.ai">Community</a> · <a href="ROADMAP.md">Roadmap</a>
+  <a href="https://braindrive.ai">Website</a> · <a href="https://www.braindrive.ai/install">Install</a> · <a href="https://github.com/BrainDriveAI/BrainDrive/discussions">Discussions</a> · <a href="https://community.braindrive.ai">Community</a> · <a href="ROADMAP.md">Roadmap</a>
 </p>
 
 ## What Is BrainDrive?
@@ -34,10 +35,16 @@ Other AI tools chat. BrainDrive partners with you to get things done.
 - **Your data stays yours** — conversations, memory, and files live on your machine
 - **Memory backup modes** — push memory snapshots to your own Git repo (manual or scheduled)
 - **Any AI model** — cloud models via API, local models via Ollama, or both
-- **One install** — runs in Docker on Linux, macOS, and WSL
+- **Install your way** — native desktop app for macOS & Windows (no Docker required) via [braindrive.ai/install](https://www.braindrive.ai/install), or Docker on macOS, Windows, Linux, and WSL
 - **MIT licensed** — fork it, extend it, make it yours
 
 ## Quick Start
+
+### BrainDrive Desktop (Recommended — no Docker required)
+
+Download the native installer for macOS (Apple silicon) or Windows (x64) from [braindrive.ai/install](https://www.braindrive.ai/install) or the [GitHub Releases page](https://github.com/BrainDriveAI/BrainDrive/releases).
+
+### Docker Local
 
 Prerequisites: [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine + Compose on Linux).
 
@@ -83,7 +90,8 @@ BrainDrive is built on the [Personal AI Architecture](https://github.com/Persona
 | I want to... | Start here |
 |--------------|------------|
 | **Understand the architecture** | [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) — foundation spec, component contracts, conformance tests, zero lock-in by design |
-| **Build with AI assistance** | [Architecture Primer](https://github.com/Personal-AI-Architecture/the-architecture/tree/main/docs/ai) — token-optimized reference files designed to hand directly to your AI agent. Compliance matrix, component primers, audit playbooks, canonical examples. |
+| **Build with AI assistance** | [AGENT.md](https://github.com/Personal-AI-Architecture/the-architecture/blob/main/AGENT.md) — entry point for AI coding agents working with the PAA v1.0 specs, contracts, conformance checks, and language templates. |
+| **Discuss code & architecture** | [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions) — technical proposals, architecture questions, and builder threads |
 | **Hack on BrainDrive** | [CONTRIBUTING.md](CONTRIBUTING.md) — fork, build, run tests, submit a PR |
 
 ## Architecture
@@ -184,7 +192,11 @@ braindrive/
 
 ## Contributing
 
-We welcome contributions. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to get started, or join the discussion at [community.braindrive.ai](https://community.braindrive.ai).
+We welcome contributions across the stack:
+
+- **Code, PRs & technical proposals:** Start in [CONTRIBUTING.md](CONTRIBUTING.md) (`dev` is the active integration branch) or open a thread in [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions).
+- **Bug reports:** Open an [Issue](https://github.com/BrainDriveAI/BrainDrive/issues) with reproduction steps (never post sensitive data).
+- **Everyday owner guides, setup help & Experts:** Join [community.braindrive.ai](https://community.braindrive.ai).
 
 ## License
 
