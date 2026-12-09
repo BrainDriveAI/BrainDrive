@@ -9,7 +9,7 @@ import { ExpertReviewCard, ExpertSavedNotice } from "@/components/experts/Expert
 import { isRootAgentProjectId } from "@/lib/rootAgent";
 import { expertSkillAction } from "@/lib/expert-skill-command";
 import { projectDisplayLabel } from "@/components/layout/sidebar-labels";
-import type { Message } from "@/types/ui";
+import type { ExpertWelcome, Message } from "@/types/ui";
 
 import Composer from "./Composer";
 import ConnectionBanner from "./ConnectionBanner";
@@ -30,8 +30,6 @@ const TOOL_STATUS_LABELS: Record<string, string> = {
   auth_check: "Checking permissions...",
 };
 
-const expertFirstStep = "Show me the first step.";
-
 function formatToolStatus(toolName: string): string {
   if (toolName.startsWith("Approval")) {
     return toolName;
@@ -43,6 +41,7 @@ type ChatPanelProps = {
   activeConversationId: string | null;
   activeProjectId?: string | null;
   activeProjectName?: string | null;
+  expertWelcome?: ExpertWelcome;
   draftKey?: string | null;
   isEmpty?: boolean;
   onConversationComplete?: (conversationId: string) => void;
@@ -56,7 +55,6 @@ type ChatPanelProps = {
   hostContent?: ReactNode;
   liveReviewOutcome?: string;
   onOpenExpertInstructions?: () => void;
-  expertInstallIntro?: { needsModelSetup: boolean };
   onComposerCommand?: (message: string, includesTransferredText: boolean) => boolean;
   onSendMessage?: () => boolean | void;
   onOpenSettings?: () => void;
@@ -134,6 +132,7 @@ export default function ChatPanel({
   activeConversationId,
   activeProjectId,
   activeProjectName,
+  expertWelcome,
   draftKey = null,
   isEmpty = false,
   onConversationComplete,
@@ -147,7 +146,6 @@ export default function ChatPanel({
   hostContent,
   liveReviewOutcome,
   onOpenExpertInstructions,
-  expertInstallIntro,
   onComposerCommand,
   canSaveExpertSkill,
   onSendMessage,
@@ -400,35 +398,16 @@ export default function ChatPanel({
         </div>
       ) : null}
 
-      {expertInstallIntro && shouldShowConversation ? (
-        <div className="shrink-0 px-4 pt-3 sm:px-6">
-          <div className="mx-auto max-w-[780px]">
-            <ExpertReviewCard label="From BrainDrive: Expert installed" tone="plain">
-              <h2 className="font-heading text-base text-bd-text-heading">Your Expert is installed.</h2>
-              <p>You’re working with AI. Its answers can be wrong. It uses your own model setup and costs.</p>
-              {expertInstallIntro.needsModelSetup ? <>
-                <p>Set up a model in BrainDrive settings to start chatting with this Expert. Your Expert and page files are ready.</p>
-                <button type="button" className="min-h-11 rounded-md border border-bd-border px-3 py-2" onClick={onOpenSettings}>
-                  Open model settings
-                </button>
-              </> : !isLoading && lastUserMessage?.content !== expertFirstStep ? (
-                <button type="button" className="min-h-11 rounded-md border border-bd-border px-3 py-2" onClick={() => {
-                  onSendMessage?.();
-                  append(expertFirstStep, { metadata: messageMetadata });
-                }}>{expertFirstStep}</button>
-              ) : null}
-            </ExpertReviewCard>
-          </div>
-        </div>
-      ) : null}
-
       <div style={{ flex: '1 1 0%', minHeight: 0, position: 'relative' }}>
         <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
           {shouldShowConversation ? (shouldShowEmptyState ? (
             emptyContent ?? <EmptyState
               projectId={activeProjectId}
-              projectName={activeProjectName}
-              onSuggestionClick={(suggestion) => append(suggestion, { metadata: messageMetadata })}
+              expertWelcome={expertWelcome}
+              onSuggestionClick={(suggestion) => {
+                if (onSendMessage?.() === false) return;
+                append(suggestion, { metadata: messageMetadata });
+              }}
             />
           ) : (
             <MessageList

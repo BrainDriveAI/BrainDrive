@@ -11,10 +11,17 @@ test("opens all five included Experts on first sign-in", async ({ page, isMobile
     await openNavigation();
     await page.getByRole("navigation", { name: "Page navigation" }).getByRole("button", { name: destination, exact: true }).click();
   }
-  for (const name of ["Finance", "Fitness", "Career", "Relationships", "Start a Business"]) {
+  for (const [name, welcome] of [
+    ["Finance", "Let's get your finances organized"],
+    ["Fitness", "Let's build a plan for your health"],
+    ["Career", "Let's map out your career"],
+    ["Relationships", "Let's invest in the people who matter"],
+    ["Start a Business", "Let's find a business idea worth testing"],
+  ]) {
     await openNavigation();
     await page.getByRole("button", { name, exact: true }).click();
     await expect(page.getByLabel("Current place")).toHaveText(name);
+    await expect(page.getByRole("heading", { name: welcome, exact: true })).toBeVisible();
     await visit("Your Files");
     const shortcuts = page.getByRole("region", { name: "Goals, Plan and Journal" });
     for (const document of ["Your Goals", "Your Plan", "Your Journal"]) {
@@ -106,6 +113,9 @@ test("round-trips an Expert and approves a restore using a local model fixture",
   await expect(page.getByRole("heading", { name: `Review ${installedName}` })).toBeVisible();
   await page.getByRole("button", { name: "Install", exact: true }).click();
   await expect(page.getByLabel("Current place")).toContainText(installedName);
+  await expect(page.getByRole("heading", { name: "What would you like to work on?", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Let's get started", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Your Expert is installed/i })).toHaveCount(0);
 
   await visit("Settings");
   await expect(page.getByRole("region", { name: "About this Expert" })

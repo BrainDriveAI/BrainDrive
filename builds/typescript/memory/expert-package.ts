@@ -15,8 +15,15 @@ const FILE_LIMIT = 256 * 1024;
 const TOTAL_LIMIT = 5 * 1024 * 1024;
 const ENTRY_LIMIT = 200;
 export const EXPERT_ARCHIVE_LIMIT = 6 * 1024 * 1024;
+export const EXPERT_WELCOME_EXTENSION = "ai.braindrive.welcome";
 
 const skillName = z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+const expertWelcomeSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  description: z.string().trim().min(1).max(500),
+}).strict();
+export type ExpertWelcome = z.infer<typeof expertWelcomeSchema>;
+
 const manifestSchema = z.object({
   $schema: z.literal(SCHEMA),
   name: skillName,
@@ -27,7 +34,9 @@ const manifestSchema = z.object({
   repository: z.string().optional(),
   license: z.string().optional(),
   keywords: z.array(z.string()).optional(),
-  extensions: z.record(z.string(), z.record(z.string(), z.unknown())),
+  extensions: z.object({
+    [EXPERT_WELCOME_EXTENSION]: expertWelcomeSchema.optional(),
+  }).catchall(z.record(z.string(), z.unknown())),
 });
 const definition = z.object({ type: z.literal("expert"), format_version: z.literal(1) }).strict();
 const skillMetadata = z.object({
@@ -269,6 +278,15 @@ export async function readExpertDirectory(root: string): Promise<ExpertPackage> 
   await walk("");
   checkPathCollisions(entries);
   return validateExpertFiles(files);
+}
+
+export async function readExpertManifest(root: string): Promise<ExpertPackage["manifest"]> {
+  const location = path.join(root, "plugin.json");
+  const details = await lstat(location);
+  if (!details.isFile() || details.nlink !== 1 || (details.mode & 0o111) !== 0 || details.size > FILE_LIMIT) {
+    invalid("The Expert manifest must be a plain text file within the package size limit.");
+  }
+  return parseManifest(utf8Text(await readFile(location)));
 }
 
 function zipEntryPath(entry: Entry): { path: string; directory: boolean } {

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AuthContext, PaaAuthContext } from "../contracts.js";
 import { ToolExecutor } from "../engine/tool-executor.js";
 import { commitMemoryChange, ensureGitReady, historyForPath } from "../git.js";
-import { newExpertFiles, readExpertArchive, writeExpertArchive } from "../memory/expert-package.js";
+import { EXPERT_WELCOME_EXTENSION, newExpertFiles, readExpertArchive, writeExpertArchive } from "../memory/expert-package.js";
 import { DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
 import { initializeMemoryLayout } from "../memory/init.js";
 import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
@@ -162,6 +162,13 @@ describe("Phase 1 Expert package workflow", () => {
     expect(created.expert_instance_id).toBeTruthy();
     expect(created.name).toBe("Seed Test");
     expect(await experts.instructions(first.id)).toContain("Respond with the phrase");
+    const welcome = { title: "Plan a puzzle swap", description: "Pick a date and make a short checklist." };
+    const packageFile = (await experts.settings(first.id)).files.find((file) => file.path === "plugin.json")!;
+    const manifest = JSON.parse(packageFile.content);
+    manifest.extensions[EXPERT_WELCOME_EXTENSION] = { ...welcome, title: "x".repeat(121) };
+    await expect(experts.saveFile(first.id, packageFile.path, JSON.stringify(manifest))).rejects.toThrow(/manifest/);
+    manifest.extensions[EXPERT_WELCOME_EXTENSION] = welcome;
+    await experts.saveFile(first.id, packageFile.path, JSON.stringify(manifest));
     const notes = `documents/${first.id}/plan.md`;
     await projects.writeProjectFile(first.id, notes, "Private test fixture stays in Memory.");
     const options = { license: null };
@@ -169,6 +176,7 @@ describe("Phase 1 Expert package workflow", () => {
     const downloaded = await experts.export(first.id, review.review_token, options);
     const inspected = await readExpertArchive(downloaded.archive);
     expect(inspected.manifest.name).toBe("seed-test");
+    expect(inspected.manifest.extensions[EXPERT_WELCOME_EXTENSION]).toEqual(welcome);
     expect(inspected.files.map((file) => file.path)).toEqual(["plugin.json", "skills/seed-test/SKILL.md"]);
     expect(inspected.files.some((file) => file.content.includes("Private test fixture"))).toBe(false);
 
@@ -185,6 +193,8 @@ describe("Phase 1 Expert package workflow", () => {
     ]);
     expect((await experts.settings(second.id)).record.acquisition_source).toBe("installed");
     expect(await experts.instructions(second.id)).toBe(await experts.instructions(first.id));
+    const pages = (await experts.listProjectsWithWelcome()).projects;
+    expect(pages.find((page) => page.id === second.id)).toMatchObject({ name: "Seed Test 2", expert_welcome: welcome });
   });
 
   it("reviews the exact first-save files and stores them as page work outside the Expert package", async () => {
@@ -628,6 +638,42 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.provisionBundled(bundled, false);
     expect(await experts.starterGuidance()).toBe(previous);
     expect((await historyForPath(memoryRoot, starter))[0]?.message).toBe("Record previous Starter");
+  });
+
+  it("adds bundled welcomes to existing pages while preserving the owner's files and welcome choices", async () => {
+    const bundled = (await loadBundledExperts(path.resolve(".")))!;
+    await experts.provisionBundled(bundles, true);
+    const setup = (await readExpertSetup(memoryRoot))!;
+    const finance = setup.defaults.finance;
+    const fitness = setup.defaults.fitness;
+    const financeManifest = path.join(memoryRoot, "plugins", finance.instance_id, "package/plugin.json");
+    const financeGoals = `documents/${finance.page_id}/spec.md`;
+    const previous = JSON.parse(await readFile(financeManifest, "utf8"));
+    previous.description = "My custom Finance description.";
+    await experts.saveFile(finance.page_id, "plugin.json", JSON.stringify(previous) + "\n");
+    await projects.writeProjectFile(finance.page_id, financeGoals, "My own goals.\n");
+
+    const fitnessFile = (await experts.settings(fitness.page_id)).files.find((file) => file.path === "plugin.json")!;
+    const fitnessManifest = JSON.parse(fitnessFile.content);
+    const ownerWelcome = { title: "Move a little today", description: "Start with a short walk." };
+    fitnessManifest.extensions[EXPERT_WELCOME_EXTENSION] = ownerWelcome;
+    await experts.saveFile(fitness.page_id, "plugin.json", JSON.stringify(fitnessManifest));
+    await projects.deleteProject(setup.defaults.career.page_id);
+
+    await experts.provisionBundled(bundled, false);
+    const updated = JSON.parse(await readFile(financeManifest, "utf8"));
+    const expected = bundled.packages.get("finance")!.welcome;
+    expect(expected?.title).toBe("Let's get your finances organized");
+    expect(updated).toEqual({ ...previous, extensions: { ...previous.extensions, [EXPERT_WELCOME_EXTENSION]: expected } });
+    expect(await readFile(path.join(memoryRoot, financeGoals), "utf8")).toBe("My own goals.\n");
+    const pages = (await experts.listProjectsWithWelcome()).projects;
+    expect(pages.find((page) => page.id === finance.page_id)?.expert_welcome).toEqual(expected);
+    expect(pages.find((page) => page.id === fitness.page_id)?.expert_welcome).toEqual(ownerWelcome);
+    expect(await projects.getProject(setup.defaults.career.page_id)).toBeNull();
+
+    const previousHistory = await historyForPath(memoryRoot, financeManifest);
+    await experts.provisionBundled(bundled, false);
+    expect(await historyForPath(memoryRoot, financeManifest)).toEqual(previousHistory);
   });
 
   it("does not reserve defaults in existing Memory even if the page manifest needs repair", async () => {

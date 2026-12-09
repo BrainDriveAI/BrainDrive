@@ -1,4 +1,4 @@
-import type { Project, ProjectFile } from "@/types/ui";
+import type { ExpertWelcome, Project, ProjectFile } from "@/types/ui";
 
 import { authenticatedFetch } from "./auth-adapter";
 import { parseSSE } from "./sse-parser";
@@ -74,6 +74,7 @@ type GatewayProject = {
   icon: string;
   conversation_id: string | null;
   expert_instance_id?: string | null;
+  expert_welcome?: ExpertWelcome;
 };
 
 type ProjectListResponse = {
@@ -376,6 +377,7 @@ export async function listProjects(): Promise<Project[]> {
     icon: project.icon,
     conversationId: project.conversation_id,
     ...(project.expert_instance_id !== undefined ? { expertInstanceId: project.expert_instance_id } : {}),
+    ...(project.expert_welcome ? { expertWelcome: project.expert_welcome } : {}),
   }));
 }
 

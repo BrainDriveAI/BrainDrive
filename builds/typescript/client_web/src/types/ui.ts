@@ -3,12 +3,15 @@ export type Message = {
   content: string;
 } & ({ role: "user" | "assistant" } | { role: "notice"; label?: string });
 
+export type ExpertWelcome = { title: string; description: string };
+
 export interface Project {
   id: string;
   name: string;
   icon: string;
   conversationId: string | null;
   expertInstanceId?: string | null;
+  expertWelcome?: ExpertWelcome;
 }
 
 export interface ProjectFile {

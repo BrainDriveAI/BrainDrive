@@ -2,20 +2,22 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
 
+import { applyEdits, modify } from "jsonc-parser";
 import { z } from "zod";
 
 import { commitMemoryChange, commitMemoryPathWithNewFiles } from "../git.js";
+import { auditLog } from "../logger.js";
 import { prepareExpertExport, type ExpertExportOptions } from "../memory/expert-export.js";
 import {
-  ExpertPackageError, ExpertPackageLimitError, InvalidExpertDeclarationError, MissingExpertDeclarationError,
+  EXPERT_WELCOME_EXTENSION, ExpertPackageError, ExpertPackageLimitError, InvalidExpertDeclarationError, MissingExpertDeclarationError,
   newExpertFiles, newExpertSkillFile,
-  readExpertArchive, readExpertDirectory,
+  readExpertArchive, readExpertDirectory, readExpertManifest,
   validateExpertFiles, writeExpertArchive,
-  type ExpertFile,
+  type ExpertFile, type ExpertWelcome,
 } from "../memory/expert-package.js";
 import {
   bundledExpertsDirectory, DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, EXPERT_STARTER_PATH,
-  provisionDefaultExperts, readExpertSetup, writeMemoryFileAtomically,
+  provisionDefaultExperts, readExpertSetup, writeMemoryFileAtomically, type ExpertSetupRecord,
 } from "../memory/expert-setup.js";
 import { resolveStarterPackDir } from "../memory/init.js";
 import { resolveMemoryPath } from "../memory/paths.js";
@@ -61,7 +63,7 @@ type BundledExperts = {
   skillGuidance: string;
   sourceGuidance: string;
   pageGuidance: string;
-  packages: Map<string, { files: ExpertFile[]; pageFiles: PageFiles }>;
+  packages: Map<string, { files: ExpertFile[]; pageFiles: PageFiles; welcome?: ExpertWelcome }>;
 };
 
 export async function loadBundledExperts(rootDir: string): Promise<BundledExperts | null> {
@@ -82,7 +84,7 @@ export async function loadBundledExperts(rootDir: string): Promise<BundledExpert
       if (!template?.content.trim()) throw new Error(`The bundled Expert ${name} needs ${templatePath}.`);
       return [fileName, template.content];
     });
-    packages.set(name, { files: archive.files, pageFiles });
+    packages.set(name, { files: archive.files, pageFiles, welcome: archive.manifest.extensions[EXPERT_WELCOME_EXTENSION] });
   }
   const starter = await readFile(path.join(directory, "starter.md"), "utf8");
   if (!starter.trim()) throw new Error("The bundled BrainDrive Starter is empty.");
@@ -155,6 +157,24 @@ export class GatewayExpertService {
     this.tokenKey = randomBytes(32);
   }
 
+  async listProjectsWithWelcome(): Promise<{ projects: (GatewayProject & { expert_welcome?: ExpertWelcome })[] }> {
+    await this.pendingChange;
+    const { projects } = await this.projects.listProjects();
+    return {
+      projects: await Promise.all(projects.map(async (page) => {
+        if (!page.expert_instance_id) return page;
+        try {
+          const manifest = await readExpertManifest(await this.packageRoot(page.expert_instance_id));
+          const welcome = manifest.extensions[EXPERT_WELCOME_EXTENSION];
+          return welcome ? { ...page, expert_welcome: welcome } : page;
+        } catch {
+          // An unreadable Expert still belongs in navigation and can be repaired in Settings.
+          return page;
+        }
+      })),
+    };
+  }
+
   async recoverInterruptedInstalls(): Promise<void> {
     const directory = resolveMemoryPath(this.memoryRoot, transactionFolder);
     const entries = await readdir(directory).catch((error: unknown) => {
@@ -197,7 +217,7 @@ export class GatewayExpertService {
         "9aee00cc05ab5877329a57b75a95a5b1c48e4d2e0ca69c12b4f8b3001466ddf6",
         "644fef20793a328c9061f615914b7da2bb2926a06bdc73510b60d25401a39541",
       ]);
-      await provisionDefaultExperts(this.memoryRoot, {
+      const setup = await provisionDefaultExperts(this.memoryRoot, {
         fresh,
         provision: async (name, identity) => {
           if (omittedInstances?.has(identity.instance_id)) return;
@@ -216,8 +236,38 @@ export class GatewayExpertService {
           await this.finish(page.id, label, expert.files, "included", identity.instance_id, expert.pageFiles);
         },
       });
+      if (setup) await this.backfillBundledWelcomes(bundled, setup);
       await refreshYourPages(this.memoryRoot);
     });
+  }
+
+  async refreshBundledWelcomes(): Promise<void> {
+    const bundled = this.bundledExperts;
+    if (!bundled) return;
+    await this.change(async () => {
+      const setup = await readExpertSetup(this.memoryRoot);
+      if (setup) await this.backfillBundledWelcomes(bundled, setup);
+    });
+  }
+
+  private async backfillBundledWelcomes(bundled: BundledExperts, setup: ExpertSetupRecord): Promise<void> {
+    for (const name of DEFAULT_EXPERTS) {
+      const welcome = bundled.packages.get(name)?.welcome;
+      if (!welcome) continue;
+      const { page_id, instance_id } = setup.defaults[name];
+      const page = await this.projects.getProject(page_id);
+      if (page?.expert_instance_id !== instance_id) continue;
+      const expert = await this.readSettings(page_id).catch(() => null);
+      if (expert?.record.acquisition_source !== "included" || expert.record.package_name !== name ||
+          expert.manifest.name !== name || expert.manifest.extensions[EXPERT_WELCOME_EXTENSION]) continue;
+
+      const manifest = expert.files.find((file) => file.path === "plugin.json")!;
+      const formattingOptions = { tabSize: 2, insertSpaces: true, eol: manifest.content.includes("\r\n") ? "\r\n" : "\n" };
+      const content = applyEdits(manifest.content, modify(manifest.content, ["extensions", EXPERT_WELCOME_EXTENSION], welcome, { formattingOptions }));
+      await this.persistExpertFile(expert, manifest.path, content).catch(() => {
+        auditLog("expert.welcome.backfill_failed", { package_name: name });
+      });
+    }
   }
 
   async reviewInstall(pageId: string, archive: Buffer, source: InstallSource) {

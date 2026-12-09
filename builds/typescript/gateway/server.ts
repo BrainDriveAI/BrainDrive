@@ -3241,6 +3241,7 @@ export async function buildServer(rootDir = process.cwd()) {
         validateMemory: (stagedRoot) => prepareRestoredExperts(stagedRoot, bundledExperts),
       });
       experts.invalidateReviews();
+      await experts.refreshBundledWelcomes();
       authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });
       if (localJwtAuthService) await localJwtAuthService.invalidateRestoredSessions();
       const refreshedPreferences = await loadLivePreferences();
@@ -3831,7 +3832,7 @@ export async function buildServer(rootDir = process.cwd()) {
     await registerExpertRoutes(scope, { experts, projects });
   }, { prefix: "/experts" });
 
-  app.get("/projects", async () => projects.listProjects());
+  app.get("/projects", async () => experts.listProjectsWithWelcome());
 
   app.get("/projects/:id/skills", async (request, reply) => {
     authorize(request.authContext, "administration");
