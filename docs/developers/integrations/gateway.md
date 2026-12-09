@@ -34,7 +34,7 @@ Approval requests include an expiry time and suspend the exact pending tool call
 
 The Expert routes under `/experts/pages` open a blank page and manage its package. Install and export confirmations require a token bound to the reviewed contents and destination. Package review and download run without a model. Model turns on Expert pages use local BrainDrive Memory tools, with protected writes routed through explicit host actions.
 
-After a successful Expert install, the bundled client shows a host notice with the model setup status. The owner can open model settings or send the visible first-step request through the existing message route. The notice and the pending introduction are client UI state for the current browser session. The install review and host notice are separate from the conversation.
+Included and installed Experts open in the same chat UI. An Expert can supply the empty chat heading and paragraph in `plugin.json` under `extensions["ai.braindrive.welcome"]` with a `title` (up to 120 characters) and `description` (up to 500 characters). Both fields are required when the extension is present. `GET /projects` returns the validated pair as `expert_welcome` on the associated page. The web client renders it as text and uses the standard Expert greeting when the extension is absent. The shared first-message action follows the client's model setup check.
 
 On an installed Expert page, the composer recognizes direct typed commands such as “share this Expert” and “export this Expert as a plugin”. The client calls the Page Settings export-review route for the active page. It discards pending previews when the owner navigates away. Pasted or dropped text, quoted passages, retrieved files, and model replies do not invoke the client command.
 

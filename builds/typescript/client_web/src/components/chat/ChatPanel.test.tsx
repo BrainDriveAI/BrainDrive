@@ -95,25 +95,22 @@ describe("ChatPanel typing indicator behavior", () => {
     });
   });
 
-  it("shows an installed Expert's first step without posting until the owner chooses it", async () => {
+  it("uses the host's model check when starting an Expert chat", async () => {
     const user = userEvent.setup();
     const chat = makeHookState();
-    const openSettings = vi.fn();
-    const metadata = { project: "installed-page" };
+    const onSendMessage = vi.fn<() => boolean>().mockReturnValueOnce(false).mockReturnValue(true);
+    const metadata = { project: "expert-page" };
     useGatewayChatMock.mockReturnValue(chat);
-    const { rerender } = render(<ChatPanel activeConversationId={null} messageMetadata={metadata}
-      expertInstallIntro={{ needsModelSetup: true }} onOpenSettings={openSettings} />);
-    const card = screen.getByRole("region", { name: "From BrainDrive: Expert installed" });
-    expect(card).toHaveTextContent("Its answers can be wrong");
-    await user.click(screen.getByRole("button", { name: "Open model settings" }));
-    expect(openSettings).toHaveBeenCalledOnce();
-    expect(chat.append).not.toHaveBeenCalled();
+    render(<ChatPanel activeConversationId={null} activeProjectId={metadata.project} isEmpty
+      messageMetadata={metadata} onSendMessage={onSendMessage} />);
 
-    rerender(<ChatPanel activeConversationId={null} messageMetadata={metadata}
-      expertInstallIntro={{ needsModelSetup: false }} />);
     expect(chat.append).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Show me the first step." }));
-    expect(chat.append).toHaveBeenCalledExactlyOnceWith("Show me the first step.", { metadata });
+    const start = screen.getByRole("button", { name: "Let's get started" });
+    await user.click(start);
+    expect(onSendMessage).toHaveBeenCalledOnce();
+    expect(chat.append).not.toHaveBeenCalled();
+    await user.click(start);
+    expect(chat.append).toHaveBeenCalledExactlyOnceWith("Let's get started", { metadata });
   });
 
   it("shows typing indicator before first assistant delta", () => {
@@ -232,18 +229,16 @@ describe("ChatPanel typing indicator behavior", () => {
   });
 
   it.each([
-    ["finance", "Let's get your finances organized"],
-    ["fitness", "Let's build a plan for your health"],
-    ["career", "Let's map out your career"],
-    ["relationships", "Let's invest in the people who matter"],
-    ["custom-page", "What would you like to work on?"],
-  ])("shows the %s introduction and starts a real conversation", (projectId, heading) => {
+    { name: "Renamed Workshop", heading: "Make a paper craft", welcome: { title: "Make a paper craft", description: "Start with the paper you have." } },
+    { name: "Finance", heading: "What would you like to work on?", welcome: undefined },
+  ])("starts the $name chat with its package welcome or the standard greeting", ({ name, heading, welcome }) => {
     const hookState = makeHookState();
     useGatewayChatMock.mockReturnValue(hookState);
 
-    render(<ChatPanel activeConversationId={null} activeProjectId={projectId} isEmpty />);
+    render(<ChatPanel activeConversationId={null} activeProjectId="expert-page" activeProjectName={name} expertWelcome={welcome} isEmpty />);
 
     expect(screen.getByRole("heading", { name: heading })).toBeInTheDocument();
+    if (welcome) expect(screen.getByText(welcome.description)).toBeInTheDocument();
     expect(screen.getAllByPlaceholderText("Message your BrainDrive...").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: "Let's get started" }));
     expect(hookState.append).toHaveBeenCalledWith("Let's get started", { metadata: undefined });

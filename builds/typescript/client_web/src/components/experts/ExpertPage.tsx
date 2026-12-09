@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUpRight, FilePlus, FileText, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ChevronDown, FilePlus, FileText, MessagesSquare, PackageOpen, ShieldCheck, Sparkles, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import {
@@ -43,7 +43,7 @@ function errorText(error: unknown): string {
 
 export function ExpertPage({
   page, view, files, loadingFiles, filesError, openFile, onSaved, onDeleted, onCreate, onBack, onDirtyChange, onFilesChanged, onShare,
-  startInstall, onInstall, onCancelInstall, openInstructions, setupReply,
+  startInstall, onInstall, onCancelInstall, openInstructions, setupReply, onManifestSaved,
 }: {
   page: Project;
   view: ExpertPageView;
@@ -63,6 +63,7 @@ export function ExpertPage({
   onCancelInstall: () => void;
   openInstructions: boolean;
   setupReply?: ReactNode;
+  onManifestSaved: () => void;
 }) {
   const blank = page.expertInstanceId === null;
   const title = view === "files" ? "Your Files" : view === "settings" ? "Page Settings" : "New page";
@@ -96,13 +97,13 @@ export function ExpertPage({
             </>
           ) : blank ? (
             <>
-              {setupReply}
               <BlankExpertPage pageId={page.id} onSaved={onSaved} onCreate={onCreate} startInstall={startInstall}
                 onCancelInstall={onCancelInstall} onDirtyChange={onDirtyChange} />
+              {setupReply}
             </>
           ) : (
             <ExpertPageSettings page={page} onDeleted={onDeleted} onDirtyChange={onDirtyChange}
-              onShare={onShare} openInstructions={openInstructions} />
+              onShare={onShare} openInstructions={openInstructions} onManifestSaved={onManifestSaved} />
           )}
         </div>
       </div>
@@ -270,6 +271,7 @@ function BlankExpertPage({
   const [mode, setMode] = useState<"choose" | "create" | "install">(startInstall ? "install" : "choose");
   const [draft, setDraft] = useState<ExpertDraft>({ name: "", description: "", instructions: "" });
   const fileInput = useRef<HTMLInputElement>(null);
+  const elsewherePanelId = useId();
   const source = useRef<InstallSource>("forum");
   const [elsewhere, setElsewhere] = useState(false);
   const [understood, setUnderstood] = useState(false);
@@ -304,6 +306,29 @@ function BlankExpertPage({
     onDirtyChange(Boolean(next.name || next.description || next.instructions));
   }
 
+  function cancelSetup() {
+    setMode("choose");
+    setReview(null);
+    setFingerprintCopied(false);
+    setUnderstood(false);
+    setElsewhere(false);
+    setError(null);
+    setDraft({ name: "", description: "", instructions: "" });
+    onDirtyChange(false);
+    onCancelInstall();
+  }
+
+  function choosePackage(selectedSource: InstallSource) {
+    source.current = selectedSource;
+    fileInput.current?.click();
+  }
+
+  function selectElsewhere(selected: boolean) {
+    setElsewhere(selected);
+    setUnderstood(false);
+    setError(null);
+  }
+
   async function copyFingerprint(fingerprint: string) {
     try {
       await navigator.clipboard.writeText(fingerprint);
@@ -313,22 +338,142 @@ function BlankExpertPage({
     }
   }
 
+  if (mode === "choose") {
+    return (
+      <div className="space-y-5 sm:space-y-6">
+        <h1 className="font-heading text-2xl font-semibold text-bd-text-heading sm:text-3xl">Set up your Expert</h1>
+        <div className="grid gap-3 sm:gap-4 lg:grid-cols-2">
+          <div className="flex flex-col items-start gap-4 rounded-xl border border-bd-border bg-bd-bg-secondary p-4 sm:p-5">
+            <div className="flex items-start gap-3">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-bd-bg-tertiary text-bd-amber">
+                <Sparkles size={19} strokeWidth={1.5} aria-hidden="true" />
+              </span>
+              <div className="space-y-1">
+                <h2 className="font-heading text-base font-semibold text-bd-text-heading">Start from an idea</h2>
+                <p className="text-sm leading-relaxed text-bd-text-primary">Tell BrainDrive what you want help with and build your Expert in chat.</p>
+              </div>
+            </div>
+            <button type="button" className={`${primary} mt-auto`} onClick={onCreate}>Create an Expert</button>
+          </div>
+          <div className="flex flex-col items-start gap-4 rounded-xl border border-bd-border bg-bd-bg-secondary p-4 sm:p-5">
+            <div className="flex items-start gap-3">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-bd-bg-tertiary text-bd-text-secondary">
+                <PackageOpen size={19} strokeWidth={1.5} aria-hidden="true" />
+              </span>
+              <div className="space-y-1">
+                <h2 className="font-heading text-base font-semibold text-bd-text-heading">Use an existing Expert</h2>
+                <p className="text-sm leading-relaxed text-bd-text-primary">Upload an Expert ZIP and review what’s inside before you install it.</p>
+              </div>
+            </div>
+            <button type="button" className={`${button} mt-auto`} onClick={() => setMode("install")}>Install an Expert</button>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-2 border-t border-bd-border pt-2 text-sm text-bd-text-secondary">
+          <span>Already have written instructions?</span>
+          <button type="button" className={`min-h-11 rounded-md text-bd-text-primary underline underline-offset-4 hover:text-bd-amber ${focus}`}
+            onClick={() => setMode("create")}>Enter a draft</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (mode === "install" && !review) {
+    return (
+      <div className="space-y-5 sm:space-y-6">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h1 className="font-heading text-2xl font-semibold text-bd-text-heading sm:text-3xl">Install an Expert</h1>
+            <button type="button" disabled={busy} onClick={elsewhere ? () => selectElsewhere(false) : cancelSetup}
+              className={`${button} inline-flex shrink-0 items-center gap-2 text-bd-text-secondary`}>
+              <ArrowLeft size={16} aria-hidden="true" /> {elsewhere ? "Back to sources" : "Back to setup"}
+            </button>
+          </div>
+          <p className="text-sm leading-relaxed text-bd-text-primary">
+            {elsewhere ? "You’ll review the file before installing it." : "Choose where you got the Expert ZIP. You’ll review the file before installing it."}
+          </p>
+        </div>
+
+        <div className="space-y-3 sm:space-y-4">
+          {!elsewhere ? (
+            <div className="flex flex-col items-start gap-4 rounded-xl border border-bd-border bg-bd-bg-secondary p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex items-start gap-3">
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-bd-bg-tertiary text-bd-amber">
+                  <MessagesSquare size={19} strokeWidth={1.5} aria-hidden="true" />
+                </span>
+                <div className="space-y-1">
+                  <h2 className="font-heading text-base font-semibold text-bd-text-heading">BrainDrive community forum</h2>
+                  <p className="text-sm leading-relaxed text-bd-text-primary">Download a ZIP from a forum post. The BrainDrive team reviews Experts posted there, including an AI review.</p>
+                  <a href="https://community.braindrive.ai" target="_blank" rel="noreferrer"
+                    className={`inline-flex items-center gap-1 rounded-sm py-1 text-sm text-bd-amber underline underline-offset-4 ${focus}`}>
+                    Browse the forum <ArrowUpRight size={14} aria-hidden="true" />
+                  </a>
+                </div>
+              </div>
+              <button type="button" className={`${primary} shrink-0`} disabled={busy} onClick={() => choosePackage("forum")}>
+                Choose a plugin file
+              </button>
+            </div>
+          ) : null}
+
+          <div className="rounded-xl border border-bd-border bg-bd-bg-secondary">
+            <button type="button" aria-expanded={elsewhere} aria-controls={elsewherePanelId}
+              aria-labelledby={`${elsewherePanelId}-title`} aria-describedby={`${elsewherePanelId}-description`} disabled={busy}
+              className={`flex w-full items-start gap-3 rounded-xl p-4 text-left hover:bg-bd-bg-hover sm:p-5 ${focus}`}
+              onClick={() => selectElsewhere(!elsewhere)}>
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-bd-bg-tertiary text-bd-text-secondary">
+                <PackageOpen size={19} strokeWidth={1.5} aria-hidden="true" />
+              </span>
+              <span className="flex-1 space-y-1">
+                <span id={`${elsewherePanelId}-title`} className="block font-heading text-base font-semibold text-bd-text-heading">Install from somewhere else</span>
+                <span id={`${elsewherePanelId}-description`} className="block text-sm leading-relaxed text-bd-text-primary">Upload a ZIP from GitHub, a colleague, or another source.</span>
+              </span>
+              <ChevronDown size={18} aria-hidden="true" className={`mt-1 shrink-0 text-bd-text-secondary ${elsewhere ? "rotate-180" : ""}`} />
+            </button>
+            <div id={elsewherePanelId} hidden={!elsewhere} className="space-y-4 border-t border-bd-border p-4 sm:p-5">
+              <div className="flex items-start gap-3 rounded-lg border border-bd-amber/40 bg-bd-bg-primary p-3 text-sm leading-relaxed text-bd-text-primary sm:p-4">
+                <TriangleAlert size={18} aria-hidden="true" className="mt-0.5 shrink-0 text-bd-amber" />
+                <div className="space-y-2">
+                  <h2 className="font-heading font-semibold text-bd-amber">Only install files from creators you trust</h2>
+                  <p>BrainDrive has not reviewed files from outside its forum.</p>
+                  <ul className="list-disc space-y-1 pl-5">
+                    <li>An Expert can read all of Your Memory.</li>
+                    <li>It can shape what the AI tells you and may try to get you to open a link or share a file.</li>
+                  </ul>
+                </div>
+              </div>
+              <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-bd-border px-3 py-2 text-sm text-bd-text-primary">
+                <input type="checkbox" className={`size-4 shrink-0 accent-bd-amber ${focus}`} checked={understood}
+                  onChange={(event) => setUnderstood(event.target.checked)} />
+                <span>I understand. Install at my own risk.</span>
+              </label>
+              <button type="button" className={primary} disabled={busy || !understood} onClick={() => choosePackage("elsewhere")}>
+                Choose a plugin file
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <input ref={fileInput} type="file" accept=".zip,application/zip" hidden
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            const selectedSource = source.current;
+            if (file && (selectedSource === "forum" || understood)) {
+              void perform(async () => {
+                const archive = await readExpertFile(file);
+                setReview({ archive, result: await reviewExpertInstall(pageId, archive, selectedSource) });
+              });
+            }
+          }} />
+        <ErrorNotice error={error} />
+      </div>
+    );
+  }
+
   const result = review?.result;
   return (
     <ExpertReviewCard label={result ? "From BrainDrive: review before installing" : "From BrainDrive"} tone={result ? "review" : "plain"}>
-      {mode === "choose" ? (
-        <>
-          <p>Do you want to create an Expert for this page, or install one?</p>
-          <div className="flex flex-wrap gap-2">
-            <button className={primary} onClick={onCreate}>Create an Expert</button>
-            <button className={button} onClick={() => setMode("install")}>Install an Expert</button>
-          </div>
-          <p className="text-xs text-bd-text-secondary">
-            Create builds a new Expert by talking it through, and can use what’s already in your BrainDrive.
-          </p>
-          <button className="text-xs text-bd-text-secondary underline underline-offset-2 hover:text-bd-text-primary" onClick={() => setMode("create")}>Enter a draft</button>
-        </>
-      ) : mode === "create" ? (
+      {mode === "create" ? (
         <form onSubmit={save} className="space-y-4">
           <p>Let’s create your Expert. What should it help with?</p>
           <label className="block text-sm">
@@ -386,69 +531,8 @@ function BlankExpertPage({
             });
           }}>Install</button>
         </>
-      ) : (
-        <>
-          <p>Install an Expert from the BrainDrive community forum.</p>
-          <p className="text-sm text-bd-text-secondary">
-            Experts posted on the <a href="https://community.braindrive.ai" target="_blank" rel="noreferrer" className="text-bd-amber underline underline-offset-2">BrainDrive forum (community.braindrive.ai)</a> have been reviewed by the BrainDrive team,
-            including an AI review. Download the file from the post, then choose it here.
-          </p>
-          {!elsewhere && <button className={primary} disabled={busy} onClick={() => {
-            source.current = "forum";
-            fileInput.current?.click();
-          }}>Choose a plugin file</button>}
-          <p className="text-xs text-bd-text-secondary">BrainDrive checks the file first.</p>
-          <button type="button" aria-expanded={elsewhere} onClick={() => {
-            setElsewhere(!elsewhere);
-            setUnderstood(false);
-          }} className="text-xs text-bd-text-secondary underline underline-offset-2 hover:text-bd-text-primary">Install from somewhere else</button>
-          {elsewhere ? (
-            <div className="space-y-2 rounded-lg border border-bd-amber/60 p-3 text-sm">
-              <p className="text-bd-amber">BrainDrive has not reviewed files from anywhere else, including GitHub.</p>
-              <ul className="list-disc space-y-1 pl-5">
-                <li>It can read all of Your Memory.</li>
-                <li>It can shape what the AI tells you, and may try to get you to open a link or share a file.</li>
-                <li>Only install it if you trust who made it.</li>
-              </ul>
-              <label>
-                <input type="checkbox" checked={understood} onChange={(event) => setUnderstood(event.target.checked)} />
-                {" "}I understand. Install at my own risk.
-              </label>
-              <div>
-                <button className={button} disabled={busy || !understood} onClick={() => {
-                  source.current = "elsewhere";
-                  fileInput.current?.click();
-                }}>Choose a plugin file</button>
-              </div>
-            </div>
-          ) : null}
-            <input ref={fileInput} type="file" accept=".zip,application/zip" hidden
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                event.target.value = "";
-                const selectedSource = source.current;
-                if (file && (selectedSource === "forum" || understood)) {
-                  void perform(async () => {
-                    const archive = await readExpertFile(file);
-                    setReview({ archive, result: await reviewExpertInstall(pageId, archive, selectedSource) });
-                  });
-                }
-              }} />
-        </>
-      )}
-      {mode !== "choose" ? (
-        <button className={button} disabled={busy} onClick={() => {
-          setMode("choose");
-          setReview(null);
-          setFingerprintCopied(false);
-          setUnderstood(false);
-          setElsewhere(false);
-          setError(null);
-          setDraft({ name: "", description: "", instructions: "" });
-          onDirtyChange(false);
-          onCancelInstall();
-        }}>Cancel</button>
       ) : null}
+      <button type="button" className={button} disabled={busy} onClick={cancelSetup}>Cancel</button>
       <ErrorNotice error={error} />
     </ExpertReviewCard>
   );
@@ -513,9 +597,10 @@ export function ExpertSavedNotice({ onOpenInstructions }: { onOpenInstructions: 
   </ExpertReviewCard>;
 }
 
-function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstructions }: {
+function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstructions, onManifestSaved }: {
   page: Project; onDeleted: () => void; onDirtyChange: (dirty: boolean) => void; onShare: (review: ExpertExportReview) => void;
   openInstructions: boolean;
+  onManifestSaved: () => void;
 }) {
   const [expert, setExpert] = useState<ExpertSettings | null>(null);
   const [activeFile, setActiveFile] = useState<ExpertFile | null>(null);
@@ -639,6 +724,7 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
     });
     const save = () => void perform(async () => {
       await saveExpertFile(page.id, instructionReview?.file ?? draft, instructionReview?.token);
+      if (draft.path === "plugin.json") onManifestSaved();
       closeEditor();
       setExpert(await getExpertSettings(page.id));
     });

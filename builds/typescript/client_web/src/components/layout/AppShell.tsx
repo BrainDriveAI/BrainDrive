@@ -33,17 +33,6 @@ type PendingDocumentNavigation =
   | { kind: "select-page"; pageId: string }
   | null;
 
-const installedExpertIntroKey = "braindrive.pendingExpertIntroductions";
-
-function readPendingExpertIntroductions(): ReadonlySet<string> {
-  try {
-    const stored: unknown = JSON.parse(sessionStorage.getItem(installedExpertIntroKey) ?? "[]");
-    return new Set(Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : []);
-  } catch {
-    return new Set();
-  }
-}
-
 function needsModelSetup(status: GatewayOnboardingStatus): boolean {
   const activeId = status.active_provider_profile ?? status.default_provider_profile;
   const provider = status.providers.find((entry) => entry.profile_id === activeId);
@@ -65,7 +54,6 @@ export default function AppShell({
   const [expertView, setExpertView] = useState<ExpertPageView>("chat");
   const [openExpertInstructions, setOpenExpertInstructions] = useState(false);
   const [savedExpertPages, setSavedExpertPages] = useState<ReadonlySet<string>>(() => new Set());
-  const [pendingExpertIntroductions, setPendingExpertIntroductions] = useState(readPendingExpertIntroductions);
   const [updatedExpertInstructions, setUpdatedExpertInstructions] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [expertInterview, setExpertInterview] = useState<"create" | "typed" | null>(null);
   const [modelSetupPage, setModelSetupPage] = useState<string | null>(null);
@@ -122,14 +110,6 @@ export default function AppShell({
     : showSavedNotice ? "Your Expert is saved." : undefined;
   const blankInterview = expertInterview ?? (activeConversationId ? "typed" : null);
   const showModelSetupReply = modelSetupNeeded && modelSetupPage === (selectedProjectId ?? ROOT_AGENT_PROJECT_ID);
-
-  useEffect(() => {
-    try {
-      sessionStorage.setItem(installedExpertIntroKey, JSON.stringify([...pendingExpertIntroductions]));
-    } catch {
-      // The current page can still show its introduction when browser storage is unavailable.
-    }
-  }, [pendingExpertIntroductions]);
 
   // Send heartbeat to gateway every 5 minutes in managed mode so the idle
   // monitor knows the user is still active and won't stop the container.
@@ -351,7 +331,6 @@ export default function AppShell({
     }
     if (action === "installed" && selectedProjectId) {
       setModelSetupPage(null);
-      setPendingExpertIntroductions((pages) => new Set([...pages, selectedProjectId]));
       refreshModelSetupStatus();
     }
     void refreshSelectedProjectFiles().catch(() => {});
@@ -391,13 +370,6 @@ export default function AppShell({
     if (!selectedProjectId || isRootAgentProjectId(selectedProjectId)) {
       return;
     }
-    setPendingExpertIntroductions((pages) => {
-      if (!pages.has(selectedProjectId)) return pages;
-      const next = new Set(pages);
-      next.delete(selectedProjectId);
-      return next;
-    });
-
     void (async () => {
       try {
         const nextFiles = await refreshSelectedProjectFiles();
@@ -456,6 +428,7 @@ export default function AppShell({
       onBack={() => navigateExpertView("chat")}
       onDirtyChange={setHasUnsavedDocumentChanges}
       onSaved={handleExpertSaved}
+      onManifestSaved={refreshProjects}
       openInstructions={openExpertInstructions}
       setupReply={modelSetupReply}
       onFilesChanged={refreshSelectedProjectFiles}
@@ -608,6 +581,7 @@ export default function AppShell({
               activeConversationId={activeConversationId}
               activeProjectId={selectedProjectId}
               activeProjectName={selectedProject?.name ?? null}
+              expertWelcome={selectedProject?.expertWelcome}
               draftKey={chatDraftKey}
               isEmpty={activeConversationId === null}
               onConversationComplete={handleConversationComplete}
@@ -619,8 +593,6 @@ export default function AppShell({
               contentOverride={documentContent ?? expertContent}
               showCurrentPlace={!isExpertPage}
               showComposer={(!selectedProjectId || Boolean(selectedProject)) && (!isExpertPage || !hasUnsavedDocumentChanges)}
-              expertInstallIntro={selectedProject?.expertInstanceId && pendingExpertIntroductions.has(selectedProject.id)
-                ? { needsModelSetup: modelSetupNeeded } : undefined}
               liveReviewOutcome={liveReviewOutcome}
               onOpenExpertInstructions={selectedProject?.expertInstanceId
                 ? () => navigateExpertView("settings", true) : undefined}
