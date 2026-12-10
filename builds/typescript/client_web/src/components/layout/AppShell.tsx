@@ -8,6 +8,7 @@ import { buildInterfaceContext, type InterfaceDocumentState } from "@/api/interf
 import type { GatewayOnboardingStatus } from "@/api/types";
 import ChatPanel from "@/components/chat/ChatPanel";
 import DocumentView from "@/components/document/DocumentView";
+import ExpertCreateIntro from "@/components/experts/ExpertCreateIntro";
 import { ExpertPage, ExpertReviewCard, ExpertSavedNotice, isExpertShareCommand, ShareExpertCard, type ExpertPageView } from "@/components/experts/ExpertPage";
 import SettingsModal from "@/components/settings/SettingsModal";
 import { useProjects } from "@/hooks/useProjects";
@@ -323,16 +324,10 @@ export default function AppShell({
     setSavedExpertPages((pages) => new Set([...pages, pageId]));
   }
 
-  function handleExpertSaved(action: "created" | "installed") {
-    if (action === "created" && selectedProjectId) {
-      confirmExpertSave(selectedProjectId);
-    } else {
-      refreshProjects();
-    }
-    if (action === "installed" && selectedProjectId) {
-      setModelSetupPage(null);
-      refreshModelSetupStatus();
-    }
+  function handleExpertInstalled() {
+    refreshProjects();
+    setModelSetupPage(null);
+    refreshModelSetupStatus();
     void refreshSelectedProjectFiles().catch(() => {});
     setStartExpertInstall(false);
     setExpertView("chat");
@@ -427,7 +422,7 @@ export default function AppShell({
       openFile={handleFileClick}
       onBack={() => navigateExpertView("chat")}
       onDirtyChange={setHasUnsavedDocumentChanges}
-      onSaved={handleExpertSaved}
+      onInstalled={handleExpertInstalled}
       onManifestSaved={refreshProjects}
       openInstructions={openExpertInstructions}
       setupReply={modelSetupReply}
@@ -593,6 +588,13 @@ export default function AppShell({
               contentOverride={documentContent ?? expertContent}
               showCurrentPlace={!isExpertPage}
               showComposer={(!selectedProjectId || Boolean(selectedProject)) && (!isExpertPage || !hasUnsavedDocumentChanges)}
+              conversationIntro={selectedProject?.expertInstanceId === null && expertInterview ? {
+                content: <ExpertCreateIntro
+                  entry={expertInterview}
+                  onOpenSettings={modelSetupNeeded && !showModelSetupReply ? () => setIsSettingsOpen(true) : undefined}
+                />,
+                afterFirstUser: expertInterview === "typed",
+              } : undefined}
               liveReviewOutcome={liveReviewOutcome}
               onOpenExpertInstructions={selectedProject?.expertInstanceId
                 ? () => navigateExpertView("settings", true) : undefined}
@@ -602,36 +604,7 @@ export default function AppShell({
                 <p role="status" className="whitespace-pre-wrap break-words text-sm text-bd-text-primary">{liveReviewOutcome}</p>
               ) : showSavedNotice ? (
                 <ExpertSavedNotice onOpenInstructions={() => navigateExpertView("settings", true)} />
-              ) : modelSetupReply ?? (selectedProject?.expertInstanceId === null && blankInterview ? (
-                <ExpertReviewCard label="From BrainDrive" tone="plain">
-                  <p>{blankInterview === "typed"
-                    ? "Got it. Here's what an Expert can do today:"
-                    : "Let's create your Expert. Here's what an Expert can do today:"}</p>
-                  <ul className="list-disc space-y-1 pl-5">
-                    <li>Follow your instructions: what it's for, how it works with you, how it talks</li>
-                    <li>Work from files you give it, like a price list, your notes or a checklist</li>
-                    <li>Learn how you like a task done and do it that way every time</li>
-                    <li>Use what's already in your BrainDrive.</li>
-                  </ul>
-                  <p>
-                    <span>Coming later: looking things up on the web, connecting to your other apps, and working on its own.</span>{" "}
-                    <a href="https://community.braindrive.ai" target="_blank" rel="noreferrer"
-                      className="text-bd-amber underline underline-offset-2">BrainDrive community forum</a>
-                  </p>
-                  <p>{blankInterview === "create"
-                    ? "What would you like it to help with?"
-                    : "Let me ask a couple of questions to shape it."}</p>
-                  {modelSetupNeeded ? (
-                    <>
-                      <p>Set up a model in BrainDrive Settings to continue the interview.</p>
-                      <button type="button" onClick={() => setIsSettingsOpen(true)}
-                        className="min-h-11 rounded-md border border-bd-border px-3 py-2 text-sm text-bd-text-primary">
-                        Open Settings
-                      </button>
-                    </>
-                  ) : null}
-                </ExpertReviewCard>
-              ) : undefined)}
+              ) : modelSetupReply}
               onComposerCommand={expertView === "chat" && !activeFile ? handleComposerCommand : undefined}
               canSaveExpertSkill={Boolean(selectedProject?.expertInstanceId && expertView === "chat" && !activeFile)}
               onSendMessage={() => {
@@ -641,7 +614,7 @@ export default function AppShell({
                   navigateExpertView("chat");
                   return false;
                 }
-                if (selectedProject?.expertInstanceId === null && !expertInterview) {
+                if (selectedProject?.expertInstanceId === null && !blankInterview) {
                   setExpertInterview("typed");
                 }
                 navigateExpertView("chat");

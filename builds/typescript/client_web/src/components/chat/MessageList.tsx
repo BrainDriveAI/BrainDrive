@@ -1,14 +1,17 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown } from "lucide-react";
 
 import type { Message } from "@/types/ui";
 import MarkdownContent from "@/components/markdown/MarkdownContent";
 import TypingIndicator from "./TypingIndicator";
 
+export type ConversationIntro = { content: ReactNode; afterFirstUser?: boolean };
+
 type MessageListProps = {
   messages: Message[];
   isTyping?: boolean;
   typingStatus?: string;
+  intro?: ConversationIntro;
   children?: ReactNode;
 };
 
@@ -16,6 +19,7 @@ export default function MessageList({
   messages,
   isTyping = false,
   typingStatus,
+  intro,
   children
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -24,6 +28,9 @@ export default function MessageList({
   const isNearBottomRef = useRef(true);
   const prevMessageCountRef = useRef(0);
   const hasRenderedMessagesRef = useRef(false);
+  const firstUserIndex = intro?.afterFirstUser
+    ? messages.findIndex((message) => message.role === "user")
+    : -1;
 
   useEffect(() => {
     const container = scrollRef.current;
@@ -79,7 +86,8 @@ export default function MessageList({
       }}
     >
       <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
-        {messages.map((message) => {
+        {firstUserIndex === -1 ? intro?.content : null}
+        {messages.map((message, index) => {
           if (message.role === "notice") {
             return <section key={message.id} aria-label={message.label ?? "Saved page change"} className="rounded-lg border border-bd-border p-4 text-sm">
               <p className="font-heading text-bd-text-heading">From BrainDrive</p>
@@ -99,15 +107,18 @@ export default function MessageList({
           }
 
           return (
-            <article key={message.id} className="py-4">
-              <div className="flex justify-end">
-                <div className="ml-auto w-fit max-w-[80%] rounded-[24px] bg-bd-bg-tertiary px-5 py-4 text-right">
-                  <div className="whitespace-pre-wrap text-[15px] leading-7 text-bd-text-primary">
-                    {message.content}
+            <Fragment key={message.id}>
+              <article className="py-4">
+                <div className="flex justify-end">
+                  <div className="ml-auto w-fit max-w-[80%] rounded-[24px] bg-bd-bg-tertiary px-5 py-4 text-right">
+                    <div className="whitespace-pre-wrap text-[15px] leading-7 text-bd-text-primary">
+                      {message.content}
+                    </div>
                   </div>
                 </div>
-              </div>
-            </article>
+              </article>
+              {index === firstUserIndex ? intro?.content : null}
+            </Fragment>
           );
         })}
 

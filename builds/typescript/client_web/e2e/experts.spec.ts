@@ -34,6 +34,26 @@ test("opens all five included Experts on first sign-in", async ({ page, isMobile
   }
 });
 
+test("starts the Create interview from the first typed request", async ({ page, isMobile }) => {
+  await loginAsLocalUser(page);
+  if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  await page.getByRole("button", { name: "New page", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Create an Expert", exact: true })).toBeVisible();
+  const request = "Help me turn workshop notes into a short plan.";
+  await visibleComposer(page).fill(request);
+  await visibleComposer(page).press("Enter");
+  const intro = page.getByRole("region", { name: "Create an Expert", exact: true });
+  await expect(intro).toContainText("Got it. Here's what an Expert can do today:");
+  await expect(intro.getByText("What would you like it to help with?")).toHaveCount(0);
+  await expect(page.getByText("What should each plan include?", { exact: true })).toBeVisible();
+  const transcriptEntries = page.locator("main article, main section[aria-label='Create an Expert']");
+  await expect(transcriptEntries).toHaveText([
+    request,
+    /Got it\. Here's what an Expert can do today:/u,
+    "What should each plan include?",
+  ]);
+});
+
 test("round-trips an Expert and approves a restore using a local model fixture", async ({ page, isMobile }, testInfo) => {
   const browser = testInfo.project.name.split("-").map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");
   const expertName = `Planning Fixture ${browser} Run ${testInfo.retry + 1}`;
@@ -59,12 +79,25 @@ test("round-trips an Expert and approves a restore using a local model fixture",
   }
 
   await openPage();
-  await expect(page.getByRole("button", { name: "Create an Expert" })).toBeVisible();
-  await page.getByRole("button", { name: "Enter a draft" }).click();
-  await page.getByLabel("Expert name").fill(expertName);
-  await page.getByLabel("What it helps with").fill("Helps check an Expert package round trip.");
-  await page.getByLabel("Instructions", { exact: true }).fill("Help the owner make a short plan.");
-  await page.getByRole("button", { name: "Save Expert", exact: true }).click();
+  await page.getByRole("button", { name: "Create an Expert", exact: true }).click();
+  const intro = page.getByRole("region", { name: "Create an Expert", exact: true });
+  await expect(intro.getByRole("heading", { name: "Create an Expert", exact: true })).toBeFocused();
+  await expect(intro.getByText("What would you like it to help with?", { exact: true })).toBeVisible();
+  await visibleComposer(page).fill("Help me turn workshop notes into a short plan.");
+  await visibleComposer(page).press("Enter");
+  await expect(page.getByText("What should each plan include?", { exact: true })).toBeVisible();
+  const transcriptEntries = page.locator("main article, main section[aria-label='Create an Expert']");
+  await expect(transcriptEntries).toHaveText([
+    /Let's create your Expert/u,
+    "Help me turn workshop notes into a short plan.",
+    "What should each plan include?",
+  ]);
+  await visibleComposer(page).fill(`Write it now. Name it ${expertName} and give me a single next step.`);
+  await visibleComposer(page).press("Enter");
+  const draftReview = page.getByRole("region", { name: "Review Expert draft" });
+  await expect(draftReview.getByRole("region", { name: "Expert draft" })).toContainText(expertName);
+  await expect(page.getByLabel("Current place")).toHaveText("New page");
+  await draftReview.getByRole("button", { name: "Save Expert", exact: true }).click();
   await expect(page.getByLabel("Current place")).toContainText(expertName);
 
   await visit("Your Files");
