@@ -7,5 +7,11 @@
     "mcp/servers.full-mcp.json",
     "builtin/page-work-tools"
   ],
+  "default_always_send_tools": [
+    "memory_read_expert_context",
+    "memory_read",
+    "memory_save_first_plan",
+    "memory_update_page_work"
+  ],
   "bind_address": "127.0.0.1"
 }

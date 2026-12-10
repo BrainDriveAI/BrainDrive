@@ -261,6 +261,26 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(screen.queryByText(/Drop file here/)).not.toBeInTheDocument();
   });
 
+  it("shows an authored opening question without sending a chat message", () => {
+    const hookState = makeHookState();
+    useGatewayChatMock.mockReturnValue(hookState);
+    const metadata = { project: "expert-page" };
+    render(<ChatPanel activeConversationId={null} activeProjectId="expert-page" isEmpty
+      messageMetadata={metadata} expertWelcome={{
+        title: "Welcome to Finance",
+        description: "Start with a goal.",
+        opening_question: "What would you most like your money to make possible?",
+      }} />);
+
+    expect(screen.getByText("What would you most like your money to make possible?")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Let's get started" })).not.toBeInTheDocument();
+    expect(hookState.append).not.toHaveBeenCalled();
+    const composer = screen.getAllByPlaceholderText("Message your BrainDrive...")[0];
+    fireEvent.change(composer, { target: { value: "I want to build an emergency fund." } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(hookState.append).toHaveBeenCalledExactlyOnceWith("I want to build an emergency fund.", { metadata });
+  });
+
   it("shows the current page and sends the same interface context with a message", async () => {
     const user = userEvent.setup();
     const hookState = makeHookState();

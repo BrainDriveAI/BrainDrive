@@ -6,6 +6,8 @@
 
 `discoverTools` loads each `tool_sources` entry. Built-in sources create in-process tools; MCP JSON sources are parsed by `mcp/config.ts`, which accepts Streamable HTTP servers, enforces unique ids, requires `system_shipped` sources to be `first_party`, resolves declared header environment references, and registers enabled servers. The MCP client lists tools and creates a local definition whose execution performs a bounded remote call.
 
+Chats for Experts with authored opening questions send a smaller set of definitions by default. The owner can set `always_send_tools` in Memory's `preferences/default.json`. The runtime suggests a set through `default_always_send_tools` in `config.json`. The always-available `tool_discover` lets the model search for other installed tools and load an authorized definition by name for the current turn. Execution still checks Auth for the loaded tool.
+
 Runtime `ToolDefinition` carries name, description, approval/read-only flags, input schema, and execution callback. It does not carry MCP trust/isolation/required fields. `mcp/config.ts` validates source/trust/isolation/required server metadata, but only the `system_shipped`/`first_party` relationship is enforced; provenance is included in the generated tool description. `ToolExecutor.listTools`/`execute` authorize using the gateway auth context and tool-name permission mapping. Read-only tool names control `requiresApproval`; this is local classification, not server attestation, independent authentication, or a guarantee of no writes. `auto-approve` also skips the approval wait.
 
 ## First-party services

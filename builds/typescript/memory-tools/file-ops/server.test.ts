@@ -81,7 +81,19 @@ describe("Expert page work", () => {
       };
       const readFiles = () => Promise.all(files.map((file) => readFile(file, "utf8")));
       expect(tool.requiresApproval).toBe(true);
-      await expect(tool.execute(context, { ...input, first_action: "" })).rejects.toMatchObject({ code: "invalid_input" });
+      await expect(tool.execute(context, {
+        ...input,
+        starting_point: "A\nB",
+        first_action: "",
+      })).rejects.toMatchObject({
+        code: "invalid_input",
+        message: expect.stringMatching(/starting_point.*single line.*first_action.*single line/),
+      });
+      await expect(tool.execute(context, { ...input, page_id: "Career" })).rejects.toMatchObject({
+        code: "invalid_input",
+        message: expect.stringContaining("page_id must be the active Expert page UUID"),
+      });
+      expect(await readFiles()).toEqual(original);
       authorize.mockImplementation(async (request) => request.resource_id?.endsWith("/journal.md")
         ? { allowed: false, reason: "policy_denied" }
         : local.authorize(request));

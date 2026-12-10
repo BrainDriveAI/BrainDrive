@@ -333,13 +333,14 @@ describe("preferences compatibility", () => {
 describe("bootstrap prompt", () => {
   it("provides the date and directions for reading owner instructions through Memory", () => {
     const prompt = buildBootstrapPrompt(new Date(2026, 4, 26));
-    const [date, orient, limits, end] = prompt.split("\n");
+    const [date, orient, scopedContext, limits, end] = prompt.split("\n");
 
     expect(date).toBe("Today's date is 2026-05-26.");
-    expect(orient).toBe("Read AGENT.md at your memory root with memory_read.");
+    expect(orient).toContain("Read the root AGENT.md through a scoped context tool");
+    expect(scopedContext).toBe("Use memory_read for root AGENT.md when no scoped context tool offers it.");
     expect(prompt).not.toContain("AGENT-user.md");
     expect(limits).toContain("Owner overlays do not override safety, Preservation Rules, authorization");
     expect(end).toBe("");
-    expect(prompt.trimEnd().split("\n")).toHaveLength(3);
+    expect(prompt.trimEnd().split("\n")).toHaveLength(4);
   });
 });

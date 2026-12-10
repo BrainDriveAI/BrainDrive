@@ -3,6 +3,10 @@ import { expect, test } from "@playwright/test";
 import { loginAsLocalUser, visibleComposer } from "./helpers";
 
 test("opens all five included Experts on first sign-in", async ({ page, isMobile }) => {
+  let chatRequests = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/message")) chatRequests += 1;
+  });
   await loginAsLocalUser(page);
   async function openNavigation() {
     if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
@@ -22,6 +26,10 @@ test("opens all five included Experts on first sign-in", async ({ page, isMobile
     await page.getByRole("button", { name, exact: true }).click();
     await expect(page.getByLabel("Current place")).toHaveText(name);
     await expect(page.getByRole("heading", { name: welcome, exact: true })).toBeVisible();
+    if (name === "Finance") {
+      await expect(page.getByText("What would you most like your money to make possible right now?", { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Let's get started", exact: true })).toHaveCount(0);
+    }
     await visit("Your Files");
     const shortcuts = page.getByRole("region", { name: "Goals, Plan and Journal" });
     for (const document of ["Your Goals", "Your Plan", "Your Journal"]) {
@@ -32,6 +40,7 @@ test("opens all five included Experts on first sign-in", async ({ page, isMobile
     await openNavigation();
     await page.getByRole("button", { name: "Home", exact: true }).click();
   }
+  expect(chatRequests).toBe(0);
 });
 
 test("round-trips an Expert and approves a restore using a local model fixture", async ({ page, isMobile }, testInfo) => {

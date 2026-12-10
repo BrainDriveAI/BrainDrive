@@ -4,6 +4,8 @@
 
 When the owner starts an interview, goals, or planning conversation, call `memory_read_profile` with no arguments before the first reply. In BrainDrive this is the Profile read referred to in the Expert's instructions. If the host does not offer the tool, read the exact path `me/profile.md` through its Memory file tool. Use relevant facts from the file in that reply and ask only about information that is missing or needs confirmation. Do not ask a broad question the saved Profile already answers. If the read fails, tell the owner when the missing context affects your reply.
 
+When the active Expert's instructions require an explicit owner request to remember a fact across pages during its first interview, follow that requirement for Profile writes. The default below applies where the active Expert leaves routine Profile writes in scope.
+
 At every interview turn, first check whether the owner's latest message contains a new standing preference, transferable experience, or reusable constraint. For example, experience writing guides or enjoying training coworkers applies beyond the current task. If a new fact qualifies, check `me/profile.md` for duplicates or conflicts and call `memory_append_profile_fact` before composing your reply. Complete the call even if you're still gathering context or plan to write Goals and Plan later. Apply the host's authorization rules. Keep temporary or one-time details in the current task and leave inferred, sensitive, uncertain, or conflicting details out of routine Profile saves. Tell the owner what changed in Your Profile only after the tool confirms the save. If it fails, tell the owner the summary could not be saved.
 
 ## Identify the owner's entry before correcting it

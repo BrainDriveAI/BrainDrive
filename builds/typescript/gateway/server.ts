@@ -103,7 +103,7 @@ import { ToolExecutionFailure } from "../tool-error.js";
 import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
 import { createChatMemoryGuard } from "../memory-tools/chat-policy.js";
-import { createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
+import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { GatewaySkillService } from "./skills.js";
 import { prepareContextWindow, type PreparedContextWindow } from "./context-window.js";
 
@@ -948,18 +948,24 @@ export async function buildServer(rootDir = process.cwd()) {
     if (scopedExpertId) {
       try {
         expertContext = await experts.chatContext(scopedExpertId);
-        expertInstructions = expertContext.prompt;
-        expertSharedGuidance = await experts.sharedGuidance();
+        if (!expertContext.openingQuestion) {
+          expertInstructions = expertContext.prompt;
+          expertSharedGuidance = await experts.sharedGuidance();
+        }
       } catch {
         reply.code(409).send({ error: "This Expert's package is damaged. Open Page Settings to review it." });
         return;
       }
     }
+    const contextTool = scopedExpertId && expertContext?.openingQuestion
+      ? createExpertContextTool(scopedExpertId, expertContext)
+      : undefined;
     const skillSaveContext = expertContext;
     const chatTools = isStarterTurn
       ? [...starterReadTools, expertDraftTool(experts, activePage.id)]
       : [
           ...tools.filter((tool) => !scopedExpertId || !tool.userReplacement),
+          ...(contextTool ? [contextTool] : []),
           ...(scopedExpertId && skillSaveContext && request.paaAuthContext?.actor.type === "owner"
             ? createExpertSkillSaveTool(body.metadata?.expert_skill_action, scopedExpertId,
                 (draft) => experts.addChatSkill(scopedExpertId, draft, skillSaveContext.packageRevision))
@@ -968,7 +974,11 @@ export async function buildServer(rootDir = process.cwd()) {
           expertInstructionChangeTool(experts, scopedExpertId, expertContext),
           expertFileRestoreTool(projects, scopedExpertId, pageId === ROOT_AGENT_CANONICAL_ID ? modelSettingsHistory : undefined),
         ];
-    const turnExecutor = new ToolExecutor(chatTools, { authService, requireDurableAudit: true });
+    const livePreferences = await loadLivePreferences();
+    const alwaysSend = contextTool
+      ? livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [contextTool.name]
+      : undefined;
+    const turnExecutor = new ToolExecutor(chatTools, { authService, requireDurableAudit: true, alwaysSend });
     const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);
     if (isStarterTurn) {
       expertInstructions = await experts.starterGuidance();
@@ -987,21 +997,19 @@ export async function buildServer(rootDir = process.cwd()) {
       truncated: promptWithSkills.truncated,
     });
 
-    // Inject project context so the AI knows which project it's operating in.
-    // Without this, the AI sees the base prompt but doesn't know which project
-    // files to read — it would read all projects and behave like the root agent.
-    const projectFiles = projectId ? (await projects.listProjectFiles(projectId))?.files ?? [] : [];
-    const projectContext = projectId
+    // Older packages keep their existing prompt. The scoped context tool supplies
+    // page context on request for packages with an authored opening question.
+    const projectFiles = projectId && !contextTool ? (await projects.listProjectFiles(projectId))?.files ?? [] : [];
+    const projectContext = projectId && !contextTool
       ? buildProjectChatContext(projectId, projectFiles)
       : "";
-    const starterGuidance = !isStarterTurn && existsSync(starterFile)
+    const starterGuidance = !isStarterTurn && !contextTool && existsSync(starterFile)
       ? `\n\nWhen the owner asks to create or change an Expert, use memory_read on ${EXPERT_STARTER_PATH} for the shared BrainDrive Starter guidance. Follow the host's available actions and approval rules.`
       : "";
     const finalPrompt = promptWithSkills.prompt + projectContext + starterGuidance +
       (expertInstructions ? `\n\n# This Expert's instructions\n${expertInstructions}` : "") +
       (expertSharedGuidance ? `\n\n${expertSharedGuidance}` : "");
 
-    const livePreferences = await loadLivePreferences();
     const liveAdapterConfig = resolveEffectiveAdapterConfig(adapterConfig, livePreferences);
     let modelAdapter: ModelAdapter | undefined;
     let providerSetupError: unknown;
