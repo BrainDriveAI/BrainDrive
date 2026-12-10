@@ -117,7 +117,7 @@ function isBlankPageWork(content: string): boolean {
 async function saveFirstPlan(context: ToolContext, input: Record<string, unknown>) {
   const parsed = firstPlanPayload.safeParse(input);
   if (!parsed.success) {
-    const invalidFields = new Set(parsed.error.issues.map(issue => issue.path[0]));
+    const invalidFields = new Set(parsed.error.issues.map(issue => issue.path.at(0)));
     const messages = Object.entries(firstPlanInputMessages)
       .filter(([field]) => invalidFields.has(field))
       .map(([, message]) => message);
