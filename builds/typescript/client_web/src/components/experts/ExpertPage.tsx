@@ -2,7 +2,7 @@ import { ArrowLeft, ArrowUpRight, ChevronDown, FilePlus, FileText, MessagesSquar
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import {
-  addExpertSkill, createExpert, createExpertWorkFile, downloadExpertExport, getExpertSettings, installExpert,
+  addExpertSkill, createExpertWorkFile, downloadExpertExport, getExpertSettings, installExpert,
   readExpertFile, removeExpertSkill, reviewExpertExport, reviewExpertInstall, reviewExpertInstructionEdit, saveExpertFile,
   type ExpertDraft, type ExpertExportOptions, type ExpertExportReview, type ExpertFile, type ExpertInstallReview,
   type ExpertSettings, type InstallSource,
@@ -42,7 +42,7 @@ function errorText(error: unknown): string {
 }
 
 export function ExpertPage({
-  page, view, files, loadingFiles, filesError, openFile, onSaved, onDeleted, onCreate, onBack, onDirtyChange, onFilesChanged, onShare,
+  page, view, files, loadingFiles, filesError, openFile, onInstalled, onDeleted, onCreate, onBack, onDirtyChange, onFilesChanged, onShare,
   startInstall, onInstall, onCancelInstall, openInstructions, setupReply, onManifestSaved,
 }: {
   page: Project;
@@ -51,7 +51,7 @@ export function ExpertPage({
   loadingFiles: boolean;
   filesError: boolean;
   openFile: (file: ProjectFile) => void;
-  onSaved: (action: "created" | "installed") => void;
+  onInstalled: () => void;
   onDeleted: () => void;
   onCreate: () => void;
   onBack: () => void;
@@ -97,8 +97,8 @@ export function ExpertPage({
             </>
           ) : blank ? (
             <>
-              <BlankExpertPage pageId={page.id} onSaved={onSaved} onCreate={onCreate} startInstall={startInstall}
-                onCancelInstall={onCancelInstall} onDirtyChange={onDirtyChange} />
+              <BlankExpertPage pageId={page.id} onInstalled={onInstalled} onCreate={onCreate} startInstall={startInstall}
+                onCancelInstall={onCancelInstall} />
               {setupReply}
             </>
           ) : (
@@ -263,13 +263,11 @@ function NewWorkFile({ pageId, onClose, onSaved, onDirtyChange }: {
 }
 
 function BlankExpertPage({
-  pageId, onSaved, onCreate, startInstall, onCancelInstall, onDirtyChange,
+  pageId, onInstalled, onCreate, startInstall, onCancelInstall,
 }: {
-  pageId: string; onSaved: (action: "created" | "installed") => void; onCreate: () => void; startInstall: boolean; onCancelInstall: () => void;
-  onDirtyChange: (dirty: boolean) => void;
+  pageId: string; onInstalled: () => void; onCreate: () => void; startInstall: boolean; onCancelInstall: () => void;
 }) {
-  const [mode, setMode] = useState<"choose" | "create" | "install">(startInstall ? "install" : "choose");
-  const [draft, setDraft] = useState<ExpertDraft>({ name: "", description: "", instructions: "" });
+  const [mode, setMode] = useState<"choose" | "install">(startInstall ? "install" : "choose");
   const fileInput = useRef<HTMLInputElement>(null);
   const elsewherePanelId = useId();
   const source = useRef<InstallSource>("forum");
@@ -292,20 +290,6 @@ function BlankExpertPage({
     }
   }
 
-  function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    void perform(async () => {
-      await createExpert(pageId, draft);
-      onDirtyChange(false);
-      onSaved("created");
-    });
-  }
-
-  function updateDraft(next: ExpertDraft) {
-    setDraft(next);
-    onDirtyChange(Boolean(next.name || next.description || next.instructions));
-  }
-
   function cancelSetup() {
     setMode("choose");
     setReview(null);
@@ -313,8 +297,6 @@ function BlankExpertPage({
     setUnderstood(false);
     setElsewhere(false);
     setError(null);
-    setDraft({ name: "", description: "", instructions: "" });
-    onDirtyChange(false);
     onCancelInstall();
   }
 
@@ -350,7 +332,7 @@ function BlankExpertPage({
               </span>
               <div className="space-y-1">
                 <h2 className="font-heading text-base font-semibold text-bd-text-heading">Start from an idea</h2>
-                <p className="text-sm leading-relaxed text-bd-text-primary">Tell BrainDrive what you want help with and build your Expert in chat.</p>
+                <p className="text-sm leading-relaxed text-bd-text-primary">Create builds a new Expert by talking it through, and can use what's already in your BrainDrive.</p>
               </div>
             </div>
             <button type="button" className={`${primary} mt-auto`} onClick={onCreate}>Create an Expert</button>
@@ -367,11 +349,6 @@ function BlankExpertPage({
             </div>
             <button type="button" className={`${button} mt-auto`} onClick={() => setMode("install")}>Install an Expert</button>
           </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-x-2 border-t border-bd-border pt-2 text-sm text-bd-text-secondary">
-          <span>Already have written instructions?</span>
-          <button type="button" className={`min-h-11 rounded-md text-bd-text-primary underline underline-offset-4 hover:text-bd-amber ${focus}`}
-            onClick={() => setMode("create")}>Enter a draft</button>
         </div>
       </div>
     );
@@ -473,27 +450,7 @@ function BlankExpertPage({
   const result = review?.result;
   return (
     <ExpertReviewCard label={result ? "From BrainDrive: review before installing" : "From BrainDrive"} tone={result ? "review" : "plain"}>
-      {mode === "create" ? (
-        <form onSubmit={save} className="space-y-4">
-          <p>Let’s create your Expert. What should it help with?</p>
-          <label className="block text-sm">
-            Expert name
-            <input required maxLength={120} className={field} value={draft.name}
-              onChange={(event) => updateDraft({ ...draft, name: event.target.value })} />
-          </label>
-          <label className="block text-sm">
-            What it helps with
-            <input required maxLength={1024} className={field} value={draft.description}
-              onChange={(event) => updateDraft({ ...draft, description: event.target.value })} />
-          </label>
-          <label className="block text-sm">
-            Instructions
-            <textarea required rows={6} className={field} value={draft.instructions}
-              onChange={(event) => updateDraft({ ...draft, instructions: event.target.value })} />
-          </label>
-          <button className={primary} disabled={busy}>Save Expert</button>
-        </form>
-      ) : result && review ? (
+      {result && review ? (
         <>
           <h2 className="font-heading text-lg text-bd-text-heading">Review {result.page_name}</h2>
           <p className="whitespace-pre-wrap break-words">{result.manifest.description?.trim() || "This Expert has no description. Read its instructions below."}</p>
@@ -527,7 +484,7 @@ function BlankExpertPage({
             if (result.install_blocked) return;
             void perform(async () => {
               await installExpert(pageId, review.archive, result.source, result.review_token);
-              onSaved("installed");
+              onInstalled();
             });
           }}>Install</button>
         </>

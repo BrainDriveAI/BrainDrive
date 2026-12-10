@@ -15,7 +15,7 @@ import Composer from "./Composer";
 import ConnectionBanner from "./ConnectionBanner";
 import EmptyState from "./EmptyState";
 import ErrorMessage from "./ErrorMessage";
-import MessageList from "./MessageList";
+import MessageList, { type ConversationIntro } from "./MessageList";
 
 const TOOL_STATUS_LABELS: Record<string, string> = {
   memory_read: "Reading from your library...",
@@ -52,6 +52,7 @@ type ChatPanelProps = {
   showCurrentPlace?: boolean;
   showComposer?: boolean;
   emptyContent?: ReactNode;
+  conversationIntro?: ConversationIntro;
   hostContent?: ReactNode;
   liveReviewOutcome?: string;
   onOpenExpertInstructions?: () => void;
@@ -143,6 +144,7 @@ export default function ChatPanel({
   showCurrentPlace = true,
   showComposer = true,
   emptyContent,
+  conversationIntro,
   hostContent,
   liveReviewOutcome,
   onOpenExpertInstructions,
@@ -305,7 +307,7 @@ export default function ChatPanel({
   const liveReviewCopy = liveReviewOutcome
     ? [...archivedReviews].reverse().find(({ text }) => text === liveReviewOutcome)
     : undefined;
-  const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading && !hostContent;
+  const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading && !hostContent && !conversationIntro;
   const shouldShowConversation = contentOverride === undefined;
 
   function resetErrorPresentation() {
@@ -414,6 +416,7 @@ export default function ChatPanel({
               messages={messages}
               isTyping={showTypingFeedback}
               typingStatus={typingStatus}
+              intro={conversationIntro}
             >
               {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
               {archivedReviews.filter((entry) => entry !== liveReviewCopy).map(({ review, text }) =>
@@ -434,8 +437,8 @@ export default function ChatPanel({
                   });
                 }
                 return <section key={approval.requestId} aria-label={reviewLabel(approval.toolName)} aria-live="polite"
-                  className="mx-auto max-w-[780px] space-y-3 rounded-xl border border-bd-border bg-bd-bg-secondary p-4">
-                  <h2 className="font-heading" tabIndex={-1} ref={focusReviewHeading}>{draft ? "Save this Expert?" : instructionChange
+                  className={`mx-auto w-full max-w-[780px] space-y-3 rounded-xl border bg-bd-bg-secondary p-4 ${draft ? "border-bd-amber/60 sm:p-6" : "border-bd-border"}`}>
+                  <h2 className="font-heading text-lg font-semibold text-bd-text-heading" tabIndex={-1} ref={focusReviewHeading}>{draft ? "Save this Expert?" : instructionChange
                     ? "Change this Expert’s instructions?" : "Approve this action?"}</h2>
                   {change ? <>
                     <p className="break-all text-sm text-bd-text-secondary">{change.path}</p>
@@ -447,7 +450,15 @@ export default function ChatPanel({
                       <summary className="cursor-pointer text-sm">See full instructions</summary>
                       <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-sm">{change.full}</pre>
                     </details>
-                  </> : <pre className="whitespace-pre-wrap break-words text-sm">{approval.summary}</pre>}
+                  </> : draft ? (
+                    <div className="space-y-3">
+                      <p className="text-sm text-bd-text-secondary">Review the instructions and starting plan for this page.</p>
+                      <div role="region" aria-label="Expert draft"
+                        className="whitespace-pre-wrap break-words rounded-lg border border-bd-border bg-bd-bg-primary p-3 text-sm leading-relaxed text-bd-text-primary sm:p-4">
+                        {approval.summary}
+                      </div>
+                    </div>
+                  ) : <pre className="whitespace-pre-wrap break-words text-sm">{approval.summary}</pre>}
                   <div className="flex flex-wrap gap-3">
                     {(!instructionChange || change) ? <button type="button"
                       className="min-h-11 rounded-md bg-bd-amber px-3 py-2 text-bd-bg-primary"
