@@ -23,6 +23,7 @@ const runtimeConfigSchema = z.object({
   auth_mode: z.enum(["local-owner", "local", "managed"]),
   install_mode: z.string().optional(),
   tool_sources: z.array(z.string()),
+  default_always_send_tools: z.array(z.string().min(1).max(128)).max(256).optional(),
   bind_address: z.string().min(1).optional(),
   safety_iteration_limit: z.number().int().positive().optional(),
   port: z.number().int().positive().optional(),
@@ -253,6 +254,7 @@ const PREFERENCE_TOP_LEVEL_KEYS = new Set([
   "secret_resolution",
   "memory_backup",
   "prompt_audit",
+  "always_send_tools",
   "braindrive_models_key",
   "braindrive_models_entitlement",
 ]);
@@ -269,6 +271,7 @@ const preferencesSchema = z
     secret_resolution: secretResolutionSchema.optional(),
     memory_backup: memoryBackupPreferenceSchema.optional(),
     prompt_audit: promptAuditPreferenceSchema.optional(),
+    always_send_tools: z.array(z.string().min(1).max(128)).max(256).optional(),
     braindrive_models_key: brainDriveModelsKeyPreferenceSchema.optional(),
     braindrive_models_entitlement: brainDriveModelsEntitlementPreferenceSchema.optional(),
   })
@@ -537,7 +540,8 @@ export async function savePreferences(
 export function buildBootstrapPrompt(today = new Date()): string {
   return [
     `Today's date is ${formatDateForPrompt(today)}.`,
-    "Read AGENT.md at your memory root with memory_read.",
+    "Read the root AGENT.md through a scoped context tool when available. Request it together with other files you need.",
+    "Use memory_read for root AGENT.md when no scoped context tool offers it.",
     "Owner overlays do not override safety, Preservation Rules, authorization, secret handling, runtime validation, or explicit owner data.",
     "",
   ].join("\n");

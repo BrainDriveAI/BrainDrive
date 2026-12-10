@@ -35,6 +35,7 @@ const previousPageGuidanceDigests = [
   "826ec6120d7ad9860d4ee7de83ab0f4cd494a334168092fdc819dcc924744765",
   "9fcd2fecd32ef2aca030f478dc67360cf6d9f44c3c3eac916fab2e3214f35039",
   "de7acb6a73e1955370268512b2a439228be23cca564cd17be7a239a6f30b72f3",
+  "e549e8cf914b8e05c6d01b016ab59b6713ccf09e20c21680df068aca5b28cd63",
 ];
 const previousSkillGuidanceDigests = [
   "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31",
@@ -166,13 +167,32 @@ export class GatewayExpertService {
         try {
           const manifest = await readExpertManifest(await this.packageRoot(page.expert_instance_id));
           const welcome = manifest.extensions[EXPERT_WELCOME_EXTENSION];
-          return welcome ? { ...page, expert_welcome: welcome } : page;
+          if (!welcome) return page;
+          const { opening_question, ...intro } = welcome;
+          const showQuestion = opening_question && !page.conversation_id &&
+            await this.hasUnstartedWork(page, manifest.name).catch(() => false);
+          return { ...page, expert_welcome: showQuestion ? welcome : intro };
         } catch {
           // An unreadable Expert still belongs in navigation and can be repaired in Settings.
           return page;
         }
       })),
     };
+  }
+
+  private async hasUnstartedWork(page: GatewayProject, packageName: string): Promise<boolean> {
+    const root = await realpath(this.memoryRoot);
+    const packageRoot = await this.packageRoot(page.expert_instance_id!);
+    const statuses = await Promise.all(blankPageFiles.slice(0, 2).map(async ([name, blank]) => {
+      const target = path.join(root, "documents", page.id, name);
+      const stat = await lstat(target);
+      if (!stat.isFile() || stat.nlink !== 1 || await realpath(target) !== target) return false;
+      const current = await readFile(target, "utf8");
+      if (current === blank) return true;
+      const template = path.join(packageRoot, "skills", packageName, "assets", name);
+      return await realpath(template) === template && current === await readFile(template, "utf8");
+    }));
+    return statuses.every(Boolean);
   }
 
   async recoverInterruptedInstalls(): Promise<void> {
@@ -259,11 +279,16 @@ export class GatewayExpertService {
       if (page?.expert_instance_id !== instance_id) continue;
       const expert = await this.readSettings(page_id).catch(() => null);
       if (expert?.record.acquisition_source !== "included" || expert.record.package_name !== name ||
-          expert.manifest.name !== name || expert.manifest.extensions[EXPERT_WELCOME_EXTENSION]) continue;
+          expert.manifest.name !== name) continue;
+      const current = expert.manifest.extensions[EXPERT_WELCOME_EXTENSION];
+      if (current && (current.opening_question || !welcome.opening_question ||
+          current.title !== welcome.title || current.description !== welcome.description)) continue;
 
       const manifest = expert.files.find((file) => file.path === "plugin.json")!;
       const formattingOptions = { tabSize: 2, insertSpaces: true, eol: manifest.content.includes("\r\n") ? "\r\n" : "\n" };
-      const content = applyEdits(manifest.content, modify(manifest.content, ["extensions", EXPERT_WELCOME_EXTENSION], welcome, { formattingOptions }));
+      const field = ["extensions", EXPERT_WELCOME_EXTENSION];
+      const content = applyEdits(manifest.content, modify(manifest.content,
+        current ? [...field, "opening_question"] : field, current ? welcome.opening_question : welcome, { formattingOptions }));
       await this.persistExpertFile(expert, manifest.path, content).catch(() => {
         auditLog("expert.welcome.backfill_failed", { package_name: name });
       });
@@ -377,11 +402,13 @@ export class GatewayExpertService {
     const expert = await this.settings(pageId);
     const file = expert.files.find((entry) => entry.path === expert.instructions_path)!;
     const instanceId = expert.record.instance_id;
+    const openingQuestion = expert.manifest.extensions[EXPERT_WELCOME_EXTENSION]?.opening_question;
     const packageRevision = this.packageRevision(pageId, expert);
+    if (openingQuestion) return { prompt: "", file, instanceId, packageRevision, openingQuestion };
     const instructions = `Expert package instructions from ${file.path}\n\n\`\`\`json\n${JSON.stringify({ content: file.content })}\n\`\`\``;
     const supportingFiles = expert.files.filter((file) => file.path !== "plugin.json" && file.path !== expert.instructions_path);
     if (supportingFiles.length === 0) {
-      return { prompt: instructions, file, instanceId, packageRevision };
+      return { prompt: instructions, file, instanceId, packageRevision, openingQuestion };
     }
     const packageRoot = `plugins/${instanceId}/package`;
     const skills = new Map(expert.skills.map((skill) => [skill.path, skill.description]));
@@ -395,7 +422,7 @@ export class GatewayExpertService {
         return description ? `${filePath} (skill description: ${JSON.stringify(description.slice(0, 240))})` : filePath;
       }),
     ].join("\n\n");
-    return { prompt, file, instanceId, packageRevision };
+    return { prompt, file, instanceId, packageRevision, openingQuestion };
   }
 
   async sharedGuidance(): Promise<string> {

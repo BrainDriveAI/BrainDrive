@@ -3,7 +3,7 @@ export type Message = {
   content: string;
 } & ({ role: "user" | "assistant" } | { role: "notice"; label?: string });
 
-export type ExpertWelcome = { title: string; description: string };
+export type ExpertWelcome = { title: string; description: string; opening_question?: string };
 
 export interface Project {
   id: string;

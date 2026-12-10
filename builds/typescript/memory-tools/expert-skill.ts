@@ -1,3 +1,5 @@
+import { lstat, readFile, realpath } from "node:fs/promises";
+import path from "node:path";
 import { z } from "zod";
 
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
@@ -82,6 +84,62 @@ export function createExpertSkillSaveTool(
 
 type InstalledExpert = Pick<ExpertPackage, "skills" | "instructions_path"> & { record: { instance_id: string } };
 const requestedName = z.string().trim().min(1).max(256);
+
+const contextFiles = ["root", "instructions", "page_overlay", "profile", "goals", "plan"] as const;
+const contextInput = z.object({
+  include: z.array(z.enum(contextFiles)).min(1).max(contextFiles.length),
+}).strict();
+
+export function createExpertContextTool(pageId: string, expert: {
+  file: ExpertFile;
+  instanceId: string;
+  openingQuestion?: string;
+}): ToolDefinition {
+  const page = `documents/${pageId}`;
+  const packageRoot = `plugins/${expert.instanceId}/package`;
+  const paths = {
+    root: "AGENT.md",
+    instructions: `${packageRoot}/${expert.file.path}`,
+    page_overlay: `${page}/AGENT-user.md`,
+    profile: "me/profile.md",
+    goals: `${page}/spec.md`,
+    plan: `${page}/plan.md`,
+  };
+  return {
+    name: "memory_read_expert_context",
+    description: "Read selected context for the current Expert. On the first substantive turn, request root, instructions, page_overlay, profile, goals, and plan together when starting or resuming an interview. Reuse the results on later turns when current. This supplies actual file contents, the page ID, and the authored welcome question. Open other skills or references only when needed for the owner's request.",
+    readOnly: true,
+    requiresApproval: false,
+    inputSchema: {
+      type: "object",
+      properties: { include: { type: "array", items: { type: "string", enum: contextFiles }, minItems: 1, maxItems: contextFiles.length } },
+      required: ["include"],
+      additionalProperties: false,
+    },
+    execute: async (context, input) => {
+      authorize(context.auth, "memory_access");
+      const parsed = contextInput.safeParse(input);
+      if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Select the Expert context files you need.");
+      const root = await realpath(context.memoryRoot);
+      const files = await Promise.all([...new Set(parsed.data.include)].map(async (kind) => {
+        const relative = paths[kind];
+        if (kind === "instructions") return { kind, path: relative, content: expert.file.content };
+        const target = path.join(root, relative);
+        try {
+          const details = await lstat(target);
+          if (!details.isFile() || details.nlink !== 1 || await realpath(target) !== target) {
+            return { kind, path: relative, status: "unavailable" };
+          }
+          return { kind, path: relative, content: await readFile(target, "utf8") };
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          return { kind, path: relative, status: "missing" };
+        }
+      }));
+      return { page_id: pageId, package_root: packageRoot, opening_question: expert.openingQuestion, files };
+    },
+  };
+}
 
 export function createExpertSkillTool(loadExpert: () => Promise<InstalledExpert | null>): ToolDefinition {
   return {

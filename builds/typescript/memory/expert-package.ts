@@ -21,6 +21,7 @@ const skillName = z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 const expertWelcomeSchema = z.object({
   title: z.string().trim().min(1).max(120),
   description: z.string().trim().min(1).max(500),
+  opening_question: z.string().trim().min(1).max(240).optional(),
 }).strict();
 export type ExpertWelcome = z.infer<typeof expertWelcomeSchema>;
 

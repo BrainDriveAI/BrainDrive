@@ -5,6 +5,7 @@ export type RuntimeConfig = {
   auth_mode: AuthMode;
   install_mode: InstallMode;
   tool_sources: string[];
+  default_always_send_tools?: string[];
   bind_address: string;
   safety_iteration_limit?: number;
   port?: number;
@@ -275,6 +276,7 @@ export type Preferences = {
   secret_resolution?: SecretResolutionPreference;
   memory_backup?: MemoryBackupPreference;
   prompt_audit?: PromptAuditPreference;
+  always_send_tools?: string[];
   braindrive_models_key?: BrainDriveModelsKeyPreference;
   braindrive_models_entitlement?: BrainDriveModelsEntitlementPreference;
 };

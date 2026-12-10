@@ -472,6 +472,39 @@ describe("useGatewayChat", () => {
     expect(submitApprovalDecisionMock).toHaveBeenCalledWith("expert-preview", "denied");
   });
 
+  it("keeps the save review visible when the draft gets its saved conversation ID", async () => {
+    let finishTurn!: () => void;
+    const ownerResponded = new Promise<void>((resolve) => { finishTurn = resolve; });
+    sendMessageMock.mockImplementation(async function* () {
+      yield { type: "approval-request", request_id: "draft-review", conversation_id: "created-chat",
+        tool_name: "expert_save_draft", summary: "Review this Expert." };
+      await ownerResponded;
+      yield { type: "text-delta", delta: "The draft is ready.", conversation_id: "created-chat" };
+      yield { type: "done", conversation_id: "created-chat", finish_reason: "stop" };
+    });
+    const { result, rerender } = renderHook<ReturnType<typeof useGatewayChat>, { conversationId: string | null }>(
+      ({ conversationId }) =>
+        useGatewayChat({ conversationId, draftKey: "create-page", projectId: "create-page" }),
+      { initialProps: { conversationId: null } },
+    );
+
+    act(() => result.current.append("Write my Expert now."));
+    await waitFor(() => expect(result.current.pendingApprovals).toHaveLength(1));
+    rerender({ conversationId: "created-chat" });
+
+    expect(result.current.isLoading).toBe(true);
+    expect(result.current.pendingApprovals[0]?.requestId).toBe("draft-review");
+    expect(submitApprovalDecisionMock).not.toHaveBeenCalled();
+    await act(() => result.current.resolveApproval("draft-review", "approved"));
+    expect(submitApprovalDecisionMock).toHaveBeenCalledWith("draft-review", "approved");
+
+    finishTurn();
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.messages.map((message) => message.content)).toEqual([
+      "Write my Expert now.", "The draft is ready.",
+    ]);
+  });
+
   it.each([
     ["ok", "expert-page", true],
     ["denied", "expert-page", false],

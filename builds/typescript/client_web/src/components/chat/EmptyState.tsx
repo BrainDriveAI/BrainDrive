@@ -51,6 +51,10 @@ export default function EmptyState({ projectId, expertWelcome, onSuggestionClick
             </button>
           ))}
         </div>
+      ) : expertWelcome?.opening_question ? (
+        <p className="mt-6 max-w-[400px] break-words text-center text-base font-medium text-bd-text-primary">
+          {expertWelcome.opening_question}
+        </p>
       ) : (
         <button type="button" onClick={() => onSuggestionClick?.("Let's get started")}
           className="mt-8 rounded-xl bg-bd-amber px-6 py-3 text-sm font-medium text-bd-bg-primary transition-colors hover:bg-bd-amber-hover">

@@ -26,6 +26,7 @@ const projects: Project[] = [
     expertInstanceId: "6f366506-77cd-4351-9e49-1f8874956931",
   },
 ];
+let selectedProject = projects[1]!;
 
 const initialProjectFiles: ProjectFile[] = [
   {
@@ -54,11 +55,11 @@ vi.mock("@/hooks/useProjects", () => ({
   useProjects: () => ({
     projects,
     selectedProjectId: expertPageId,
-    selectedProject: projects[1],
+    selectedProject,
     projectFiles: initialProjectFiles,
     isLoadingProjects: false,
     isLoadingFiles: false,
-    activeConversationId: "conv-finance",
+    activeConversationId: selectedProject.conversationId,
     selectProject: selectProjectMock,
     deselectProject: vi.fn(),
     refreshProjects: refreshProjectsMock,
@@ -80,6 +81,8 @@ vi.mock("@/components/chat/ChatPanel", () => ({
     onConversationComplete?: (conversationId: string) => void;
     messageMetadata?: Record<string, unknown>;
     onExpertDraftSaved?: (pageId: string) => void;
+    onSendMessage?: () => boolean | void;
+    conversationIntro?: { content: React.ReactNode };
     hostContent?: React.ReactNode;
     contentOverride?: React.ReactNode;
   }) => (
@@ -91,6 +94,8 @@ vi.mock("@/components/chat/ChatPanel", () => ({
       <button type="button" onClick={() => props.onExpertDraftSaved?.(expertPageId)}>
         Confirm Expert save result
       </button>
+      <button type="button" onClick={() => props.onSendMessage?.()}>Submit chat message</button>
+      {props.conversationIntro?.content}
       {props.contentOverride ?? props.hostContent}
     </div>
   ),
@@ -98,6 +103,7 @@ vi.mock("@/components/chat/ChatPanel", () => ({
 
 describe("AppShell project file refresh", () => {
   beforeEach(() => {
+    selectedProject = projects[1]!;
     refreshProjectsMock.mockReset();
     refreshSelectedProjectFilesMock.mockReset();
     refreshSelectedProjectFilesMock.mockResolvedValue([]);
@@ -130,6 +136,29 @@ describe("AppShell project file refresh", () => {
 
     expect(await screen.findByRole("dialog", { name: "Model setup" })).toBeVisible();
     expect(screen.getByRole("dialog", { name: "Model setup" })).toHaveAttribute("data-mode", "local");
+  });
+
+  it("keeps the fixed Create introduction visible when a model is needed", async () => {
+    const user = userEvent.setup();
+    selectedProject = { ...selectedProject, name: "New page", conversationId: null, expertInstanceId: null };
+    getOnboardingStatusMock.mockResolvedValueOnce({
+      onboarding_required: true,
+      active_provider_profile: null,
+      default_provider_profile: "braindrive-models",
+      providers: [],
+    });
+
+    render(<AppShell />);
+    await screen.findByRole("dialog", { name: "Model setup" });
+    expect(screen.getByRole("button", { name: "Install an Expert" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Create an Expert" }));
+
+    expect(screen.getByRole("heading", { name: "Create an Expert" })).toHaveFocus();
+    expect(screen.getByText("What would you like it to help with?")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Open Settings" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Submit chat message" }));
+    expect(screen.getByRole("heading", { name: "Choose a model to get started" })).toBeVisible();
+    expect(screen.getByText("What would you like it to help with?")).toBeVisible();
   });
 
   afterEach(() => {

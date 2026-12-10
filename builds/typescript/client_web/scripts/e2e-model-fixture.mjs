@@ -4,6 +4,7 @@ import { buffer } from "node:stream/consumers";
 const model = "braindrive-e2e";
 const restorePrompt = /^Restore the previous saved version of (documents\/[0-9a-f-]+\/plan\.md)\.$/u;
 const updatePrompt = /^Change the temporary plan in (documents\/[0-9a-f-]+\/plan\.md) because Wednesday works better\.$/u;
+const createPrompt = /^Write it now\. Name it (Planning Fixture [A-Za-z ]+ Run [0-9]+) and give me a single next step\.$/u;
 
 function toolCall(id, name, input) {
   return { role: "assistant", content: null, tool_calls: [
@@ -14,6 +15,27 @@ function toolCall(id, name, input) {
 function replyTo(messages) {
   const lastUser = messages.findLastIndex((message) => message.role === "user");
   const prompt = messages[lastUser]?.content ?? "";
+  if (prompt === "Help me turn workshop notes into a short plan.") {
+    return { role: "assistant", content: "What should each plan include?" };
+  }
+  const expertName = createPrompt.exec(prompt)?.[1];
+  if (expertName) {
+    const saved = messages.slice(lastUser + 1).find((message) => message.tool_call_id === "fixture-expert-draft");
+    if (saved) {
+      const result = JSON.parse(saved.content);
+      return { role: "assistant", content: result.output?.saved ? "You can give it some workshop notes to try it out." : "We can keep working on the draft." };
+    }
+    return toolCall("fixture-expert-draft", "expert_save_draft", {
+      name: expertName,
+      description: "Turns workshop notes into a short plan.",
+      instructions: "Turn the owner's workshop notes into a short plan with one concrete next step.",
+      work: {
+        goal: "Turn workshop notes into an actionable plan.",
+        first_step: "Share notes from one workshop.",
+        journal: "The owner wants one next step per plan.",
+      },
+    });
+  }
   const updateFile = updatePrompt.exec(prompt)?.[1];
   const file = restorePrompt.exec(prompt)?.[1];
   if (!file && !updateFile) {

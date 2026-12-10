@@ -52,7 +52,7 @@ type ConversationState = {
 const backgroundStates = new Map<string, ConversationState>();
 
 // Active background streams â€” update their cached state as events arrive
-const backgroundStreams = new Map<string, { requestToken: number }>();
+const backgroundStreams = new Map<string, { cacheKey: string }>();
 
 export function resetGatewayChatRuntime(): void {
   for (const state of backgroundStates.values()) {
@@ -105,7 +105,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
   const onExpertInstructionsChanged = options.onExpertInstructionsChanged;
 
   // Use a project-scoped key for draft chats so separate projects do not share the same draft.
-  const cacheKey = externalConversationId ?? (draftKey ? `__draft__:${draftKey}` : "__draft__");
+  const draftCacheKey = draftKey ? `__draft__:${draftKey}` : "__draft__";
+  const cacheKey = externalConversationId ?? draftCacheKey;
 
   // Check if there's a background state for this conversation
   const cached = backgroundStates.get(cacheKey);
@@ -167,6 +168,19 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
   // When conversation changes: save current state to background, restore new state
   useEffect(() => {
     const prevKey = cacheKeyRef.current;
+
+    // Once the project list discovers this draft's saved ID, keep its live turn
+    // and any approval on screen. Only a different conversation needs a reset.
+    if (prevKey === draftCacheKey && externalConversationId && externalConversationId === conversationIdRef.current) {
+      const stream = backgroundStreams.get(prevKey);
+      if (stream) {
+        backgroundStreams.delete(prevKey);
+        stream.cacheKey = cacheKey;
+        backgroundStreams.set(cacheKey, stream);
+      }
+      cacheKeyRef.current = cacheKey;
+      return;
+    }
 
     // Save current state to background cache (stream keeps running)
     if (prevKey !== cacheKey) {
@@ -351,7 +365,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
 
     requestTokenRef.current += 1;
     const requestToken = requestTokenRef.current;
-    const activeCacheKey = cacheKeyRef.current;
+    const stream = { cacheKey: cacheKeyRef.current };
     const requestProjectId = projectIdRef.current;
 
     abortControllerRef.current?.abort();
@@ -375,16 +389,16 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     }
 
     // Track this as a background stream so state updates route correctly
-    backgroundStreams.set(activeCacheKey, { requestToken });
+    backgroundStreams.set(stream.cacheKey, stream);
 
     void (async () => {
       // Helper: update state either directly (if active) or in background cache
       function isActive() {
-        return cacheKeyRef.current === activeCacheKey;
+        return cacheKeyRef.current === stream.cacheKey;
       }
 
       function updateBackground(updater: (state: ConversationState) => Partial<ConversationState>) {
-        const bg = backgroundStates.get(activeCacheKey);
+        const bg = backgroundStates.get(stream.cacheKey);
         if (bg) {
           Object.assign(bg, updater(bg));
         }
@@ -511,8 +525,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           }
 
           // Check if this stream's conversation was backgrounded
-          const bgStream = backgroundStreams.get(activeCacheKey);
-          if (bgStream && bgStream.requestToken !== requestToken) {
+          if (backgroundStreams.get(stream.cacheKey) !== stream) {
             return; // superseded by a newer request
           }
 
@@ -588,7 +601,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                   conversationId: event.conversation_id ?? null,
                 }));
               }
-              backgroundStreams.delete(activeCacheKey);
               return;
             case "error": {
               const turnError = event.failure ? new ChatTurnError(event.failure) : new Error(event.message);
@@ -607,7 +619,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                   errorCode: event.code,
                 }));
               }
-              backgroundStreams.delete(activeCacheKey);
               return;
             }
             case "tool-call":
@@ -707,7 +718,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
             error: toError(caughtError),
             errorCode: null,
           }));
-          backgroundStreams.delete(activeCacheKey);
           return;
         }
         if (requestToken !== requestTokenRef.current) {
@@ -720,7 +730,9 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
         setError(toError(caughtError));
         setErrorCode(null);
       } finally {
-        backgroundStreams.delete(activeCacheKey);
+        if (backgroundStreams.get(stream.cacheKey) === stream) {
+          backgroundStreams.delete(stream.cacheKey);
+        }
         if (isActive() && requestToken === requestTokenRef.current) {
           if (abortControllerRef.current === controller) {
             abortControllerRef.current = null;
