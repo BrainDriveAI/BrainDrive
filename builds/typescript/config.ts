@@ -540,8 +540,8 @@ export async function savePreferences(
 export function buildBootstrapPrompt(today = new Date()): string {
   return [
     `Today's date is ${formatDateForPrompt(today)}.`,
-    "Read AGENT.md at your memory root with memory_read.",
-    "If a scoped context tool offers that file, you can request it together with other files you need.",
+    "Read the root AGENT.md through a scoped context tool when available. Request it together with other files you need.",
+    "Use memory_read for root AGENT.md when no scoped context tool offers it.",
     "Owner overlays do not override safety, Preservation Rules, authorization, secret handling, runtime validation, or explicit owner data.",
     "",
   ].join("\n");

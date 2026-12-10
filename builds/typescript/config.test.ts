@@ -336,8 +336,8 @@ describe("bootstrap prompt", () => {
     const [date, orient, scopedContext, limits, end] = prompt.split("\n");
 
     expect(date).toBe("Today's date is 2026-05-26.");
-    expect(orient).toBe("Read AGENT.md at your memory root with memory_read.");
-    expect(scopedContext).toContain("together with other files you need");
+    expect(orient).toContain("Read the root AGENT.md through a scoped context tool");
+    expect(scopedContext).toBe("Use memory_read for root AGENT.md when no scoped context tool offers it.");
     expect(prompt).not.toContain("AGENT-user.md");
     expect(limits).toContain("Owner overlays do not override safety, Preservation Rules, authorization");
     expect(end).toBe("");
