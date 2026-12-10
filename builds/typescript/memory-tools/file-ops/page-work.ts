@@ -12,7 +12,8 @@ import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "..
 import { activePageFile, activePageWorkFile, findActiveExpertPages, PAGE_WORK_FILES, refreshYourPages } from "../../memory/your-pages.js";
 import { ToolExecutionFailure, toToolFailure } from "../../tool-error.js";
 
-const sentence = z.string().trim().min(1).max(500).regex(/^[^\r\n\x00-\x1f]+$/u);
+const maxSentenceLength = 500;
+const sentence = z.string().trim().min(1).max(maxSentenceLength).regex(/^[^\r\n\x00-\x1f]+$/u);
 const exactEdit = z.object({ find: z.string().min(1), replace: z.string() }).strict();
 const maxAdditionalEdits = 10;
 const firstPlanPayload = z.object({
@@ -22,6 +23,13 @@ const firstPlanPayload = z.object({
   starting_point: sentence,
   first_action: sentence,
 }).strict();
+const firstPlanInputMessages = {
+  page_id: "page_id must be the active Expert page UUID.",
+  goals_edits: `goals_edits must contain at most ${maxAdditionalEdits} edits, each with nonempty find text and a replace string.`,
+  plan_edits: `plan_edits must contain 1–${maxAdditionalEdits} edits, each with nonempty find text and a replace string.`,
+  starting_point: `starting_point must be a single line of 1–${maxSentenceLength} characters.`,
+  first_action: `first_action must be a single line of 1–${maxSentenceLength} characters.`,
+} satisfies Record<keyof z.infer<typeof firstPlanPayload>, string>;
 const changePayload = z.object({
   ...exactEdit.shape,
   additional_edits: z.array(exactEdit).max(maxAdditionalEdits).optional(),
@@ -109,7 +117,12 @@ function isBlankPageWork(content: string): boolean {
 async function saveFirstPlan(context: ToolContext, input: Record<string, unknown>) {
   const parsed = firstPlanPayload.safeParse(input);
   if (!parsed.success) {
-    throw new ToolExecutionFailure("invalid_input", "Choose an active Expert page and provide Plan edits, a starting point, and the owner's first agreed action.");
+    const invalidFields = new Set(parsed.error.issues.map(issue => issue.path[0]));
+    const messages = Object.entries(firstPlanInputMessages)
+      .filter(([field]) => invalidFields.has(field))
+      .map(([, message]) => message);
+    if (invalidFields.has(undefined)) messages.push("Use only the fields in the first-plan tool definition.");
+    throw new ToolExecutionFailure("invalid_input", messages.join(" "));
   }
   const { page_id, goals_edits = [], plan_edits, starting_point, first_action } = parsed.data;
   const { memoryRoot, paaAuthContext, authService, correlationId } = context;
@@ -376,8 +389,8 @@ export function pageWorkTools(): ToolDefinition[] {
             items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" } },
               required: ["find", "replace"], additionalProperties: false },
           },
-          starting_point: { type: "string", maxLength: 500, description: "The owner's reviewed goal, baseline and key constraints in one concise paragraph." },
-          first_action: { type: "string", maxLength: 500, description: "The owner's first agreed action." },
+          starting_point: { type: "string", minLength: 1, maxLength: maxSentenceLength, description: "The owner's reviewed goal, baseline and key constraints on one line without line breaks." },
+          first_action: { type: "string", minLength: 1, maxLength: maxSentenceLength, description: "The owner's first agreed action on one line without line breaks." },
         },
         required: ["page_id", "plan_edits", "starting_point", "first_action"],
       },
