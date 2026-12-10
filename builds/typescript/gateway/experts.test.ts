@@ -762,11 +762,16 @@ describe("Phase 1 Expert package workflow", () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const pageGuidance = path.join(memoryRoot, EXPERT_PAGE_GUIDANCE_PATH);
-    const previousFirstPlan = bundled.pageGuidance.replace(
+    const previousProfilePolicy = bundled.pageGuidance.replace(
+      /^When the active Expert's instructions require an explicit owner request[^\n]+\n\n/mu,
+      "",
+    );
+    expect(previousProfilePolicy).not.toBe(bundled.pageGuidance);
+    const previousFirstPlan = previousProfilePolicy.replace(
       /^## Save the first plan and starting snapshot together\n[\s\S]*?(?=^## Keep journal corrections and routing precise)/mu,
       "",
     );
-    expect(previousFirstPlan).not.toBe(bundled.pageGuidance);
+    expect(previousFirstPlan).not.toBe(previousProfilePolicy);
     const previousProfileRead = previousFirstPlan.replace(
       /^When the owner starts an interview, goals, or planning conversation,[^\n]+/mu,
       "When the owner starts an interview, goals, or planning conversation, call `memory_read` on `me/profile.md` before the first reply. Use relevant facts from the file in that reply and ask only about information that is missing or needs confirmation. Do not ask a broad question the saved Profile already answers. If you cannot read the Profile, say so when it matters.",
@@ -798,12 +803,12 @@ describe("Phase 1 Expert package workflow", () => {
     expect(earlier).not.toBe(previous);
     expect(previous).not.toBe(bundled.pageGuidance);
 
-    const customized = previous + "\nOwner-edited Page guidance\n";
+    const customized = previousProfilePolicy + "\nOwner-edited Page guidance\n";
     await writeFile(pageGuidance, customized);
     await experts.provisionBundled(bundled, false);
     expect(await readFile(pageGuidance, "utf8")).toBe(customized);
 
-    for (const stock of [earlier, previous, priorProfileGuidance, previousRouting, previousStock, previousProfileRead, previousFirstPlan]) {
+    for (const stock of [earlier, previous, priorProfileGuidance, previousRouting, previousStock, previousProfileRead, previousFirstPlan, previousProfilePolicy]) {
       await writeFile(pageGuidance, stock);
       await commitMemoryChange(memoryRoot, "Record previous Page guidance");
       await experts.provisionBundled(bundled, false);
