@@ -11,7 +11,7 @@ import { EXPERT_WELCOME_EXTENSION, newExpertFiles, readExpertArchive, writeExper
 import { DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
 import { initializeMemoryLayout } from "../memory/init.js";
 import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
-import { createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
+import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool } from "./expert-routes.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
 import { GatewayProjectService, projectFileRevision } from "./projects.js";
@@ -667,13 +667,60 @@ describe("Phase 1 Expert package workflow", () => {
     expect(updated).toEqual({ ...previous, extensions: { ...previous.extensions, [EXPERT_WELCOME_EXTENSION]: expected } });
     expect(await readFile(path.join(memoryRoot, financeGoals), "utf8")).toBe("My own goals.\n");
     const pages = (await experts.listProjectsWithWelcome()).projects;
-    expect(pages.find((page) => page.id === finance.page_id)?.expert_welcome).toEqual(expected);
+    expect(pages.find((page) => page.id === finance.page_id)?.expert_welcome).toEqual({
+      title: expected?.title, description: expected?.description,
+    });
     expect(pages.find((page) => page.id === fitness.page_id)?.expert_welcome).toEqual(ownerWelcome);
     expect(await projects.getProject(setup.defaults.career.page_id)).toBeNull();
 
     const previousHistory = await historyForPath(memoryRoot, financeManifest);
     await experts.provisionBundled(bundled, false);
     expect(await historyForPath(memoryRoot, financeManifest)).toEqual(previousHistory);
+  });
+
+  it("offers the authored opening question only while Goals and Plan are unstarted", async () => {
+    const bundled = (await loadBundledExperts(path.resolve(".")))!;
+    await experts.provisionBundled(bundled, true);
+    const finance = (await readExpertSetup(memoryRoot))!.defaults.finance;
+    const welcome = () => experts.listProjectsWithWelcome().then(({ projects }) =>
+      projects.find((page) => page.id === finance.page_id)?.expert_welcome);
+
+    expect((await welcome())?.opening_question).toBe("What would you most like your money to make possible right now?");
+    await projects.writeProjectFile(finance.page_id, `documents/${finance.page_id}/plan.md`, "# Your Plan\n\nSave $400.\n");
+    expect((await welcome())?.opening_question).toBeUndefined();
+  });
+
+  it("returns selected Expert files only after tool authorization and loads extra capabilities on demand", async () => {
+    const bundled = (await loadBundledExperts(path.resolve(".")))!;
+    await experts.provisionBundled(bundled, true);
+    const finance = (await readExpertSetup(memoryRoot))!.defaults.finance;
+    const snapshot = await experts.chatContext(finance.page_id);
+    expect(snapshot.prompt).toBe("");
+    await mkdir(path.join(memoryRoot, "me"), { recursive: true });
+    await writeFile(path.join(memoryRoot, "me/profile.md"), "A synthetic preference.\n");
+    const tool = createExpertContextTool(finance.page_id, snapshot);
+    const extra = createExpertSkillTool(() => experts.settings(finance.page_id));
+    const auth = { permissions: { tool_access: true, memory_access: true } } as AuthContext;
+    const paaAuthContext = { actor: { id: "fixture-owner", type: "owner", status: "active" } } as PaaAuthContext;
+    const context = { memoryRoot, auth, paaAuthContext, correlationId: "expert-context-test" };
+    const executor = new ToolExecutor([tool, extra], { alwaysSend: [tool.name] });
+    expect(executor.listTools(auth).map(({ name }) => name)).toEqual([tool.name, "tool_discover"]);
+    expect(executor.getTool(extra.name)).toBeUndefined();
+
+    const result = await executor.execute(auth, context, tool.name, { include: ["instructions", "profile", "page_overlay"] });
+    expect(result).toMatchObject({ status: "ok", output: { page_id: finance.page_id, files: [
+      { kind: "instructions", path: `plugins/${finance.instance_id}/package/skills/finance/SKILL.md`, content: snapshot.file.content },
+      { kind: "profile", path: "me/profile.md", content: "A synthetic preference.\n" },
+      { kind: "page_overlay", status: "missing" },
+    ] } });
+    const revoked = { ...paaAuthContext, actor: { ...paaAuthContext.actor, status: "revoked" as const } };
+    expect(await executor.execute(auth, { ...context, paaAuthContext: revoked }, tool.name, { include: ["profile"] }))
+      .toMatchObject({ status: "denied", output: { code: "not_permitted" } });
+    expect(await executor.execute(auth, context, "tool_discover", { query: "expert_skill" }))
+      .toMatchObject({ status: "ok", output: { matches: [{ name: extra.name, authorization: "available" }] } });
+    expect(await executor.execute(auth, context, "tool_discover", { name: extra.name }))
+      .toEqual({ status: "ok", output: { name: extra.name, status: "loaded" } });
+    expect(executor.listTools(auth).map(({ name }) => name)).toEqual([tool.name, extra.name, "tool_discover"]);
   });
 
   it("does not reserve defaults in existing Memory even if the page manifest needs repair", async () => {
