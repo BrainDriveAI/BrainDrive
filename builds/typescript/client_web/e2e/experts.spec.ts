@@ -43,6 +43,73 @@ test("opens all five included Experts on first sign-in", async ({ page, isMobile
   expect(chatRequests).toBe(0);
 });
 
+test("restores the Expert chat reading position after opening files or switching pages", async ({ page, isMobile }) => {
+  await loginAsLocalUser(page);
+  const chat = page.locator(".overflow-y-auto.overscroll-contain");
+
+  async function openNavigation() {
+    if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  }
+  async function openExpert(name: string, fromExpert = false) {
+    if (fromExpert) {
+      await openNavigation();
+      await page.getByRole("button", { name: "Home", exact: true }).click();
+      await expect(page.getByLabel("Current place")).toHaveText("Your Agent");
+    }
+    await openNavigation();
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(page.getByLabel("Current place")).toHaveText(name);
+  }
+  async function sendReadingExample(name: string) {
+    await visibleComposer(page).fill(`Show the ${name} reading example.`);
+    await visibleComposer(page).press("Enter");
+    await expect(page.getByRole("heading", { name: `${name} reading item 26`, exact: true })).toBeVisible();
+  }
+  async function visitGoals() {
+    await openNavigation();
+    await page.getByRole("navigation", { name: "Page navigation" }).getByRole("button", { name: "Your Files", exact: true }).click();
+    await page.getByRole("button", { name: "Your Goals", exact: true }).click();
+    await expect(page.getByRole("article", { name: "Document content" })).toContainText("Your Goals");
+    await page.getByRole("button", { name: "Back to Your Files", exact: true }).click();
+    await page.getByRole("button", { name: "Back to Your Expert", exact: true }).click();
+  }
+  function expectPosition(top: number) {
+    return expect.poll(() => chat.evaluate((element) => element.scrollTop)).toBe(top);
+  }
+  function expectLatest() {
+    return expect.poll(() => chat.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop))
+      .toBeLessThanOrEqual(2);
+  }
+
+  await openExpert("Finance");
+  await sendReadingExample("Finance");
+  await page.reload();
+  await expect(page.getByLabel("Current place")).toHaveText("Your Agent");
+  await openExpert("Finance");
+  await expect(page.getByRole("heading", { name: "Finance reading item 26", exact: true })).toBeInViewport();
+  await expectLatest();
+
+  await chat.evaluate((element) => { element.scrollTop = 360; });
+  await expectPosition(360);
+  await visitGoals();
+  await expectPosition(360);
+
+  await openExpert("Career", true);
+  await sendReadingExample("Career");
+  await chat.evaluate((element) => { element.scrollTop = 660; });
+  await expectPosition(660);
+  await openExpert("Finance", true);
+  await expectPosition(360);
+  await openExpert("Career", true);
+  await expectPosition(660);
+
+  await openExpert("Finance", true);
+  await expect(page.getByRole("heading", { name: "Finance reading item 26", exact: true })).toBeVisible();
+  await chat.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await visitGoals();
+  await expectLatest();
+});
+
 test("starts the Create interview from the first typed request", async ({ page, isMobile }) => {
   await loginAsLocalUser(page);
   if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();

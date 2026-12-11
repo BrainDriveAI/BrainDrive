@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown } from "lucide-react";
 
 import type { Message, PageWorkSave } from "@/types/ui";
@@ -6,11 +6,19 @@ import MarkdownContent from "@/components/markdown/MarkdownContent";
 import { ExpertReviewCard, ExpertSavedNotice } from "@/components/experts/ExpertPage";
 import TypingIndicator from "./TypingIndicator";
 
+export type ConversationScrollPosition = { top: number; atBottom: boolean };
+
 type MessageListProps = {
   messages: Message[];
   isTyping?: boolean;
   typingStatus?: string;
   activePageName?: string | null;
+  conversationScroll?: {
+    id: string;
+    positions: Map<string, ConversationScrollPosition>;
+    ready: boolean;
+    streaming: boolean;
+  };
   onOpenExpertSettings?: () => void;
   children?: ReactNode;
 };
@@ -74,6 +82,7 @@ export default function MessageList({
   isTyping = false,
   typingStatus,
   activePageName,
+  conversationScroll,
   onOpenExpertSettings,
   children
 }: MessageListProps) {
@@ -83,27 +92,49 @@ export default function MessageList({
   const isNearBottomRef = useRef(true);
   const prevMessageCountRef = useRef(0);
   const hasRenderedMessagesRef = useRef(false);
+  const restoredConversationRef = useRef<string | null>(null);
+  const { id: scrollConversationId, positions, ready, streaming } = conversationScroll ?? {};
 
-  useEffect(() => {
+  const updateScrollIndicators = useCallback((container: HTMLDivElement) => {
+    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    isNearBottomRef.current = distanceFromBottom < 150;
+    setShowJumpToBottom(distanceFromBottom > 150);
+  }, []);
+
+  useLayoutEffect(() => {
     const container = scrollRef.current;
     if (!container) return;
 
+    function rememberPosition() {
+      if (!container || !positions || !scrollConversationId || restoredConversationRef.current !== scrollConversationId) return;
+      positions.set(scrollConversationId, {
+        top: Math.max(0, container.scrollTop),
+        atBottom: container.scrollHeight - container.scrollTop - container.clientHeight <= 2,
+      });
+    }
+
     function handleScroll() {
       if (!container) return;
-      const distanceFromBottom =
-        container.scrollHeight - container.scrollTop - container.clientHeight;
-      isNearBottomRef.current = distanceFromBottom < 150;
-      setShowJumpToBottom(distanceFromBottom > 150);
+      updateScrollIndicators(container);
+      rememberPosition();
     }
 
     container.addEventListener("scroll", handleScroll);
-    return () => container.removeEventListener("scroll", handleScroll);
-  }, []);
+    return () => {
+      rememberPosition();
+      container.removeEventListener("scroll", handleScroll);
+    };
+  }, [positions, scrollConversationId, updateScrollIndicators]);
 
   // Keep assistant replies anchored so users can read from the start as content streams in.
   // User messages still scroll down to reveal the submitted prompt and response area.
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const container = scrollRef.current;
+    if (!container) return;
     const messageCount = messages.length;
+    if (scrollConversationId && (!ready || messageCount === 0)) return;
+
+    const shouldRestore = Boolean(scrollConversationId && restoredConversationRef.current !== scrollConversationId);
     const lastMessage = messages[messageCount - 1];
     const shouldScrollForNewUserMessage =
       hasRenderedMessagesRef.current &&
@@ -111,13 +142,26 @@ export default function MessageList({
       lastMessage?.role === "user" &&
       isNearBottomRef.current;
 
-    if (shouldScrollForNewUserMessage) {
+    if (shouldRestore && scrollConversationId) {
+      // Assigning an ID to a draft already on screen should keep its current viewport.
+      const draftAlreadyVisible = restoredConversationRef.current === null && prevMessageCountRef.current > 0;
+      if (!draftAlreadyVisible) {
+        const position = positions?.get(scrollConversationId);
+        if (position && (!position.atBottom || streaming)) {
+          container.scrollTop = position.top;
+        } else if (!streaming) {
+          container.scrollTop = container.scrollHeight;
+        }
+      }
+      updateScrollIndicators(container);
+    } else if (shouldScrollForNewUserMessage) {
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
     }
 
+    restoredConversationRef.current = scrollConversationId ?? null;
     hasRenderedMessagesRef.current = true;
     prevMessageCountRef.current = messageCount;
-  }, [messages]);
+  }, [messages, scrollConversationId, positions, ready, streaming, updateScrollIndicators]);
 
   function scrollToBottom() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });

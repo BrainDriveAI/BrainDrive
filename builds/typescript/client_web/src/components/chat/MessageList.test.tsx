@@ -34,6 +34,39 @@ it("groups consecutive saves by turn and formats the expanded details", async ()
 });
 
 describe("MessageList scroll behavior", () => {
+  it("restores the saved viewport when an assistant reply is still streaming", () => {
+    const userMessage: Message = { id: "u-1", role: "user", content: "Continue with the plan" };
+    const assistantMessage: Message = { id: "a-1", role: "assistant", content: "Let's review the steps." };
+    const conversationScroll = {
+      id: "finance-chat",
+      positions: new Map([["finance-chat", { top: 220, atBottom: true }]]),
+      ready: true,
+      streaming: true,
+    };
+    const { container, rerender } = render(
+      <MessageList messages={[userMessage]} conversationScroll={conversationScroll} />
+    );
+    const viewport = container.firstElementChild!;
+    expect(viewport.scrollTop).toBe(220);
+
+    rerender(<MessageList messages={[userMessage, assistantMessage]} conversationScroll={conversationScroll} />);
+    expect(viewport.scrollTop).toBe(220);
+    expect(scrollIntoViewMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the viewport when a visible draft receives its conversation ID", () => {
+    const messages: Message[] = [{ id: "u-1", role: "user", content: "Start my plan" }];
+    const { container, rerender } = render(<MessageList messages={messages} />);
+    const viewport = container.firstElementChild!;
+    viewport.scrollTop = 125;
+    const conversationScroll = { id: "new-chat", positions: new Map(), ready: true, streaming: false };
+
+    rerender(<MessageList messages={messages} conversationScroll={conversationScroll} />);
+
+    expect(viewport.scrollTop).toBe(125);
+    expect(scrollIntoViewMock).not.toHaveBeenCalled();
+  });
+
   it("does not jump to the bottom when an assistant response starts", () => {
     const userMessage: Message = { id: "u-1", role: "user", content: "Build me a fitness plan" };
     const assistantMessage: Message = { id: "a-1", role: "assistant", content: "Here is a plan..." };
