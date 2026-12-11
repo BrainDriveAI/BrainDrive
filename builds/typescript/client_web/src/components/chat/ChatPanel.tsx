@@ -86,11 +86,13 @@ function mapConversationMessages(conversation: ConversationDetail): Message[] {
   }
 
   let expertSavedThisTurn = false;
+  let turnId: string | undefined;
   const messages = conversation.messages.flatMap<Message>((message, index) => {
     const id = `${conversation.id}-${index + 1}`;
     const notices = reviews.get(index) ?? [];
     if (message.role === "user") {
       expertSavedThisTurn = false;
+      turnId = id;
       return [...notices, { id, role: message.role, content: message.content }];
     }
     if (notices.some((notice) => notice.role === "notice" && notice.presentation === "expert-saved")) {
@@ -99,8 +101,11 @@ function mapConversationMessages(conversation: ConversationDetail): Message[] {
     if (message.role === "tool") {
       const skill = storedExpertSkillNotice(message.content);
       if (skill) return [...notices, { id, role: "notice", label: "Saved Expert skill", content: skill }];
-      const content = storedPageWorkNotice(message.content);
-      return content ? [...notices, { id, role: "notice", content }] : notices;
+      const note = storedPageWorkNotice(message.content);
+      return note ? [...notices, {
+        id, role: "notice", content: note.content,
+        ...(note.save ? { pageWork: { ...note.save, turnId: turnId ?? id } } : {}),
+      }] : notices;
     }
     if (message.role === "assistant" && !expertSavedThisTurn) {
       return [...notices, { id, role: message.role, content: message.content }];
@@ -446,6 +451,7 @@ export default function ChatPanel({
               messages={creation ? [] : chatMessages}
               isTyping={!creation && showTypingFeedback}
               typingStatus={typingStatus}
+              activePageName={activeProjectName}
               onOpenExpertSettings={onOpenExpertSettings}
             >
               {creation ? (

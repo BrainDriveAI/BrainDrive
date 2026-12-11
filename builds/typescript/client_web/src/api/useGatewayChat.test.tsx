@@ -344,6 +344,26 @@ describe("useGatewayChat", () => {
     expect(result.current.errorCode).toBe("context_overflow");
   });
 
+  it("keeps text on either side of a page-work receipt in stream order", async () => {
+    sendMessageMock.mockImplementation(() => streamEvents([
+      { type: "text-delta", delta: "Before the save." },
+      { type: "tool-call", id: "journal-write", name: "memory_append_page_journal", input: {} },
+      { type: "tool-result", id: "journal-write", status: "ok",
+        output: { page_change: { page: "Finance", document: "Your Journal", change: "Saved a check-in." } } },
+      { type: "text-delta", delta: "After the save." },
+      { type: "done", finish_reason: "stop", conversation_id: "save-chat" },
+    ]));
+    const { result } = renderHook(() => useGatewayChat());
+    act(() => result.current.append("Save a check-in."));
+
+    await waitFor(() => expect(result.current.messages.map(({ role, content }) => [role, content])).toEqual([
+      ["user", "Save a check-in."],
+      ["assistant", "Before the save."],
+      ["notice", "Saved a check-in."],
+      ["assistant", "After the save."],
+    ]));
+  });
+
   it("stores context warning metadata passed from the gateway adapter", async () => {
     sendMessageMock.mockImplementation((_conversationId, _content, options) =>
       (async function* contextWarningStream() {

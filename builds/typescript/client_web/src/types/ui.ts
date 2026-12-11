@@ -1,7 +1,17 @@
+export type PageWorkSave = {
+  page?: string;
+  files: { title: "Your Goals" | "Your Plan" | "Your Journal"; detail: string }[];
+};
+
 export type Message = {
   id: string;
   content: string;
-} & ({ role: "user" | "assistant" } | { role: "notice"; label?: string; presentation?: "expert-saved" | "review" });
+} & ({ role: "user" | "assistant" } | {
+  role: "notice";
+  label?: string;
+  presentation?: "expert-saved" | "review";
+  pageWork?: PageWorkSave & { turnId: string };
+});
 
 export type ExpertWelcome = { title: string; description: string; opening_question?: string };
 
