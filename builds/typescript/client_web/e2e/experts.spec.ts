@@ -43,6 +43,42 @@ test("opens all five included Experts on first sign-in", async ({ page, isMobile
   expect(chatRequests).toBe(0);
 });
 
+test("backs out of a Settings file one level at a time and protects draft edits", async ({ page, isMobile }) => {
+  await loginAsLocalUser(page);
+  if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  await page.getByRole("button", { name: "Finance", exact: true }).click();
+  if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  await page.getByRole("navigation", { name: "Page navigation" }).getByRole("button", { name: "Settings", exact: true }).click();
+
+  const settingsList = page.getByRole("region", { name: "What Finance comes with", exact: true });
+  const instructions = settingsList.getByRole("button", { name: "Instructions", exact: true });
+  const editor = page.getByRole("textbox", { name: "Edit Instructions", exact: true });
+  const backToSettings = page.getByRole("button", { name: "Back to Page Settings", exact: true });
+  await instructions.click();
+  await expect(editor).toBeVisible();
+  const original = await editor.inputValue();
+  await backToSettings.click({ timeout: 10_000 });
+  await expect(settingsList).toBeVisible();
+
+  await instructions.click();
+  await editor.fill(original + "\n\nTemporary unsaved text.");
+  await backToSettings.click();
+  const leave = page.getByRole("dialog", { name: "Keep your unsaved changes?" });
+  await leave.getByRole("button", { name: "Keep editing", exact: true }).click();
+  await expect(editor).toHaveValue(original + "\n\nTemporary unsaved text.");
+  await backToSettings.click();
+  await leave.getByRole("button", { name: "Discard and continue", exact: true }).click();
+  await expect(settingsList).toBeVisible();
+
+  await instructions.click();
+  await expect(editor).toHaveValue(original);
+  await backToSettings.click();
+  await page.getByRole("button", { name: "Back to Your Expert", exact: true }).click();
+  await expect(page.getByLabel("Current place")).toHaveText("Finance");
+  await expect(visibleComposer(page)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Page Settings", exact: true })).toHaveCount(0);
+});
+
 test("restores the Expert chat reading position after opening files or switching pages", async ({ page, isMobile }) => {
   await loginAsLocalUser(page);
   const chat = page.locator(".overflow-y-auto.overscroll-contain");
