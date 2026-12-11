@@ -446,15 +446,30 @@ describe("useGatewayChat", () => {
       { type: "approval-result", request_id: "change-review", decision: "denied" },
       { type: "done", finish_reason: "stop", conversation_id: "expert-chat" },
     ]));
-    const onExpertInstructionsChanged = vi.fn();
-    const { result } = renderHook(() => useGatewayChat({ projectId: "fixture-page", onExpertInstructionsChanged }));
+    const { result } = renderHook(() => useGatewayChat({ projectId: "fixture-page" }));
     act(() => result.current.append("Update the instructions."));
 
     await waitFor(() => expect(result.current.messages).toContainEqual(expect.objectContaining({
       role: "notice", label: "Expert review outcome", content: "The instructions change was declined.",
     })));
     expect(result.current.pendingApprovals).toEqual([]);
-    expect(onExpertInstructionsChanged).not.toHaveBeenCalled();
+  });
+
+  it("places a confirmed instructions change in the current turn", async () => {
+    sendMessageMock.mockImplementation(() => streamEvents([
+      { type: "tool-call", id: "edit", name: "expert_change_instructions", input: {} },
+      { type: "tool-result", id: "edit", status: "ok", output: { page_id: "fixture-page", updated: "Keep the first step brief." } },
+      { type: "text-delta", delta: "We can use that next time." },
+      { type: "done", finish_reason: "stop", conversation_id: "expert-chat" },
+    ]));
+    const { result } = renderHook(() => useGatewayChat({ projectId: "fixture-page" }));
+    act(() => result.current.append("Update the instructions."));
+
+    await waitFor(() => expect(result.current.messages.map(({ role, content }) => [role, content])).toEqual([
+      ["user", "Update the instructions."],
+      ["notice", "Updated: Keep the first step brief."],
+      ["assistant", "We can use that next time."],
+    ]));
   });
 
   it("waits for the owner's decision before saving an Expert draft", async () => {
@@ -516,6 +531,7 @@ describe("useGatewayChat", () => {
       yield { type: "tool-call", id: "draft-save", name: "expert_save_draft", input: {} } as const;
       yield { type: "tool-result", id: "draft-save", status, output: { saved: true, page_id: resultPage } } as const;
       await pendingFinish;
+      yield { type: "text-delta", delta: "Your Expert draft is ready for review." } as const;
       yield { type: "done", conversation_id: "expert-chat", finish_reason: "stop" } as const;
     });
     const onExpertDraftSaved = vi.fn();
@@ -524,11 +540,15 @@ describe("useGatewayChat", () => {
     if (confirmed) {
       await waitFor(() => expect(onExpertDraftSaved).toHaveBeenCalledWith("expert-page"));
       expect(result.current.isLoading).toBe(true);
+      expect(result.current.messages.map(({ role, content }) => [role, content])).toEqual([
+        ["user", "Draft my Expert."],
+        ["notice", "Your Expert is saved."],
+      ]);
     }
     finishTurn();
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(onExpertDraftSaved).toHaveBeenCalledTimes(confirmed ? 1 : 0);
-    if (confirmed) expect(onExpertDraftSaved).toHaveBeenCalledWith("expert-page");
+    expect(result.current.messages.some((message) => message.role === "assistant")).toBe(!confirmed);
   });
 
   it("handles /skills slash command without invoking message streaming", async () => {

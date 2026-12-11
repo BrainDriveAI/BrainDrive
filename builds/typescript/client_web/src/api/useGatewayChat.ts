@@ -73,7 +73,6 @@ type UseGatewayChatOptions = {
   initialMessages?: Message[];
   draftKey?: string | null;
   onExpertDraftSaved?: (pageId: string) => void;
-  onExpertInstructionsChanged?: (pageId: string, wording: string) => void;
 };
 
 type AppendOptions = {
@@ -102,7 +101,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
   const externalMessages = options.initialMessages ?? EMPTY_MESSAGES;
   const draftKey = options.draftKey ?? null;
   const onExpertDraftSaved = options.onExpertDraftSaved;
-  const onExpertInstructionsChanged = options.onExpertInstructionsChanged;
 
   // Use a project-scoped key for draft chats so separate projects do not share the same draft.
   const draftCacheKey = draftKey ? `__draft__:${draftKey}` : "__draft__";
@@ -460,8 +458,13 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       const pendingToolCalls = new Map<string, string>();
       const approvalTools = new Map<string, string>();
 
-      function appendNotice(id: string, content: string, label?: string) {
-        const message: Message = { id, role: "notice", content, label };
+      function appendNotice(
+        id: string,
+        content: string,
+        label?: string,
+        presentation?: "expert-saved" | "review",
+      ) {
+        const message: Message = { id, role: "notice", content, label, ...(presentation ? { presentation } : {}) };
         if (isActive()) setMessages((current) => [...current, message]);
         else updateBackground((background) => ({ messages: [...background.messages, message] }));
       }
@@ -469,7 +472,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       let assistantResponseStarted = false;
       let confirmedSavedWork = false;
       let confirmedExpertSave = false;
-      let changedInstructions: string | undefined;
 
       function appendFailureRecoveryMessage() {
         const recoveryMessage: Message = {
@@ -542,6 +544,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               if (event.delta.trim().length > 0) {
                 assistantResponseStarted = true;
               }
+              // The save receipt is the visible conclusion of the creation turn.
+              if (confirmedExpertSave) break;
               if (isActive()) {
                 setToolStatus(null);
                 setMessages((current) => {
@@ -652,11 +656,13 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                 && "saved" in output && output.saved === true;
               if (savedExpert && !confirmedExpertSave) {
                 confirmedExpertSave = true;
+                appendNotice(`expert-saved-${event.id}`, "Your Expert is saved.", undefined, "expert-saved");
                 onExpertDraftSaved?.(requestProjectId);
               }
-              if (confirmedPage && toolName === "expert_change_instructions"
-                  && "updated" in output && typeof output.updated === "string") {
-                changedInstructions = output.updated;
+              const changedInstructions = confirmedPage && toolName === "expert_change_instructions"
+                && "updated" in output && typeof output.updated === "string";
+              if (changedInstructions) {
+                appendNotice(`expert-updated-${event.id}`, `Updated: ${output.updated}`, "Change this Expert’s instructions", "review");
               }
               if (savedExpert || changedInstructions || note || skill || (event.status === "ok" &&
                   (toolName === "memory_write" || toolName === "memory_edit" || toolName === "memory_restore"))) {
@@ -742,9 +748,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           }
 
           setIsLoading(false);
-        }
-        if (changedInstructions && requestProjectId) {
-          onExpertInstructionsChanged?.(requestProjectId, changedInstructions);
         }
       }
     })();

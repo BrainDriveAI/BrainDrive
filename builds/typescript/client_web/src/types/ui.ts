@@ -1,7 +1,7 @@
 export type Message = {
   id: string;
   content: string;
-} & ({ role: "user" | "assistant" } | { role: "notice"; label?: string });
+} & ({ role: "user" | "assistant" } | { role: "notice"; label?: string; presentation?: "expert-saved" | "review" });
 
 export type ExpertWelcome = { title: string; description: string; opening_question?: string };
 

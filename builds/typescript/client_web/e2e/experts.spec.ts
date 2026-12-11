@@ -223,6 +223,7 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await draftReview.getByRole("button", { name: "Request changes" }).click();
   await creator.getByRole("textbox", { name: "What would you like to change?" }).fill(`Rename it ${expertName} and include a due date for every action.`);
   await expect(draftReview.getByRole("button", { name: "Save Expert", exact: true })).toHaveCount(0);
+  const revisedTurn = page.waitForResponse((item) => new URL(item.url()).pathname === "/api/message" && item.request().method() === "POST");
   await creator.getByRole("button", { name: "Update draft" }).click();
   const revisedDraft = draftReview.getByRole("region", { name: "Expert draft" });
   await expect(revisedDraft).toContainText(expertName);
@@ -234,7 +235,10 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   expect(draftDecisions.map(({ decision }) => decision)).toEqual(["denied", "approved"]);
   expect(new Set(draftDecisions.map(({ id }) => id)).size).toBe(2);
   await expect(page.getByRole("heading", { name: "Your Expert is saved." })).toBeVisible();
-  await expect(page.getByText("Review and manage this Expert’s skills in Settings.", { exact: true })).toBeVisible();
+  const staleDraftReply = "Your Expert draft is ready for review.";
+  expect(await (await revisedTurn).text()).toContain(staleDraftReply);
+  await expect(page.getByText(staleDraftReply, { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Send a message to try it out, or open Expert Settings to review its skills.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Open Expert Settings", exact: true }).click();
   const newExpertSettings = page.getByRole("region", { name: `What ${expertName} comes with`, exact: true });
   await expect(newExpertSettings.getByRole("button", { name: "Workshop action plan", exact: true })).toBeVisible();
@@ -245,9 +249,24 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await expect(sharedInstructions).not.toHaveValue(/Include a due date for every action\./u);
   await openNavigation();
   await page.getByRole("navigation", { name: "Page navigation" }).getByRole("button", { name: "Your Expert", exact: true }).click();
-  await visibleComposer(page).fill("Turn this note into an action plan: Lee will pick the next workshop date by Friday.");
+  const followUp = "Turn this note into an action plan: Lee will pick the next workshop date by Friday.";
+  await visibleComposer(page).fill(followUp);
   await visibleComposer(page).press("Enter");
   await expect(page.getByText("Next step: Lee picks the next workshop date by Friday.", { exact: true })).toBeVisible();
+
+  const savedNotice = page.getByRole("heading", { name: "Your Expert is saved.", exact: true });
+  const saveCard = page.getByRole("region", { name: "From BrainDrive", exact: true }).filter({ has: savedNotice });
+  const followUpAfterSave = saveCard.locator("xpath=following-sibling::article").getByText(followUp, { exact: true });
+  await expect(savedNotice).toHaveCount(1);
+  await expect(followUpAfterSave).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("Current place")).toHaveText("Your Agent");
+  await openNavigation();
+  await page.getByRole("button", { name: expertName, exact: true }).click();
+  await expect(savedNotice).toHaveCount(1);
+  await expect(followUpAfterSave).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open Expert Settings", exact: true })).toBeVisible();
+  await expect(page.getByText(staleDraftReply, { exact: true })).toHaveCount(0);
 
   await visit("Your Files");
   await expect(page.getByRole("region", { name: "Goals, Plan and Journal" })).toBeVisible();

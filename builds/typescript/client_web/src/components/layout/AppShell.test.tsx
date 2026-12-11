@@ -82,6 +82,7 @@ vi.mock("@/components/chat/ChatPanel", () => ({
     onConversationComplete?: (conversationId: string) => void;
     messageMetadata?: Record<string, unknown>;
     onExpertDraftSaved?: (pageId: string) => void;
+    onOpenExpertSettings?: () => void;
     onSendMessage?: () => boolean | void;
     expertCreation?: ExpertCreationOptions;
     hostContent?: React.ReactNode;
@@ -95,6 +96,9 @@ vi.mock("@/components/chat/ChatPanel", () => ({
       <button type="button" onClick={() => props.onExpertDraftSaved?.(expertPageId)}>
         Confirm Expert save result
       </button>
+      {props.onOpenExpertSettings ? (
+        <button type="button" onClick={props.onOpenExpertSettings}>Open Expert Settings</button>
+      ) : null}
       <button type="button" onClick={() => props.onSendMessage?.()}>Submit chat message</button>
       {props.expertCreation ? <ExpertCreationForm {...props.expertCreation} messages={[]} restoring={false} working={false}
         onSend={() => props.onSendMessage?.() !== false} onDecide={async () => {}} /> : null}
@@ -199,7 +203,7 @@ describe("AppShell project file refresh", () => {
     );
   });
 
-  it("opens the saved Expert's Settings from the confirmation", async () => {
+  it("refreshes the Expert page on save and opens its Settings from chat", async () => {
     const user = userEvent.setup();
     const instructionsPath = "skills/finance/SKILL.md";
     getExpertSettingsMock.mockResolvedValueOnce({
@@ -210,10 +214,9 @@ describe("AppShell project file refresh", () => {
       skills: [],
     });
     render(<AppShell />);
-    expect(screen.queryByRole("heading", { name: "Your Expert is saved." })).not.toBeInTheDocument();
+    const refreshesBeforeSave = refreshProjectsMock.mock.calls.length;
     await user.click(screen.getByRole("button", { name: "Confirm Expert save result" }));
-    expect(screen.getByRole("heading", { name: "Your Expert is saved." })).toBeVisible();
-    expect(screen.getByText("Review and manage this Expert’s skills in Settings.")).toBeVisible();
+    expect(refreshProjectsMock).toHaveBeenCalledTimes(refreshesBeforeSave + 1);
     await user.click(screen.getByRole("button", { name: "Open Expert Settings" }));
     expect(await screen.findByRole("region", { name: "What Finance comes with" })).toBeVisible();
     expect(getExpertSettingsMock).toHaveBeenCalledWith(expertPageId);

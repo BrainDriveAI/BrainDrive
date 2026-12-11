@@ -689,7 +689,7 @@ export function ExpertReviewCard({ label, children, tone = "review" }: { label: 
 export function ExpertSavedNotice({ onOpenSettings }: { onOpenSettings: () => void }) {
   return <ExpertReviewCard label="From BrainDrive" tone="plain">
     <h2 className="font-heading text-base text-bd-text-heading">Your Expert is saved.</h2>
-    <p>Review and manage this Expert’s skills in Settings.</p>
+    <p>Send a message to try it out, or open Expert Settings to review its skills.</p>
     <button type="button" className={button} onClick={onOpenSettings}>Open Expert Settings</button>
   </ExpertReviewCard>;
 }

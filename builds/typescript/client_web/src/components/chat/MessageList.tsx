@@ -3,12 +3,14 @@ import { ArrowDown } from "lucide-react";
 
 import type { Message } from "@/types/ui";
 import MarkdownContent from "@/components/markdown/MarkdownContent";
+import { ExpertReviewCard, ExpertSavedNotice } from "@/components/experts/ExpertPage";
 import TypingIndicator from "./TypingIndicator";
 
 type MessageListProps = {
   messages: Message[];
   isTyping?: boolean;
   typingStatus?: string;
+  onOpenExpertSettings?: () => void;
   children?: ReactNode;
 };
 
@@ -16,6 +18,7 @@ export default function MessageList({
   messages,
   isTyping = false,
   typingStatus,
+  onOpenExpertSettings,
   children
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -81,6 +84,14 @@ export default function MessageList({
       <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
         {messages.map((message) => {
           if (message.role === "notice") {
+            if (message.presentation === "expert-saved" && onOpenExpertSettings) {
+              return <ExpertSavedNotice key={message.id} onOpenSettings={onOpenExpertSettings} />;
+            }
+            if (message.presentation) {
+              return <ExpertReviewCard key={message.id} label={message.label ?? "From BrainDrive"} tone="plain">
+                <p role="status" className="whitespace-pre-wrap break-words">{message.content}</p>
+              </ExpertReviewCard>;
+            }
             return <section key={message.id} aria-label={message.label ?? "Saved page change"} className="rounded-lg border border-bd-border p-4 text-sm">
               <p className="font-heading text-bd-text-heading">From BrainDrive</p>
               {message.label === "Saved Expert skill"
