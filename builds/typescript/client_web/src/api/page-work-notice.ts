@@ -1,15 +1,25 @@
-export function pageWorkNotice(tool: string | undefined, status: unknown, output: unknown): string | null {
+import type { PageWorkSave } from "@/types/ui";
+
+type PageWorkNotice = { content: string; save?: PageWorkSave };
+
+export function pageWorkNotice(tool: string | undefined, status: unknown, output: unknown): PageWorkNotice | null {
   if (status !== "ok" || typeof output !== "object" || output === null) return null;
   if (tool === "memory_save_first_plan") {
-    return "status" in output && output.status === "saved"
-      && "snapshot_saved" in output && output.snapshot_saved === true
-      ? "Starting snapshot saved. You can read or edit Your Journal anytime in Your Files."
-      : null;
+    if (!("status" in output) || output.status !== "saved"
+        || !("snapshot_saved" in output) || output.snapshot_saved !== true) return null;
+    const snapshot = "Starting snapshot saved. You can read or edit Your Journal anytime in Your Files.";
+    const files: PageWorkSave["files"] = [
+      { title: "Your Plan", detail: "first_action" in output && typeof output.first_action === "string"
+        ? output.first_action : "First plan saved." },
+      { title: "Your Journal", detail: snapshot },
+    ];
+    if ("goals_changed" in output && output.goals_changed === true) files.unshift({ title: "Your Goals", detail: "Goals saved for this plan." });
+    return { content: snapshot, save: { files } };
   }
   if (tool === "memory_repair_page_journal") {
     return "pending_entry_saved" in output && output.pending_entry_saved === true
       && "recovery_path" in output && typeof output.recovery_path === "string" && output.recovery_path
-      ? `Check-in saved in ${output.recovery_path}. The original Journal was preserved.`
+      ? { content: `Check-in saved in ${output.recovery_path}. The original Journal was preserved.` }
       : null;
   }
   if ((tool !== "memory_update_page_work" && tool !== "memory_append_page_journal")
@@ -17,16 +27,26 @@ export function pageWorkNotice(tool: string | undefined, status: unknown, output
   const change = output.page_change;
   if (typeof change !== "object" || change === null || !("document" in change) || !("change" in change)
       || typeof change.change !== "string") return null;
+  const page = "page" in change && typeof change.page === "string" ? change.page : undefined;
   if (tool === "memory_append_page_journal") {
-    return change.document === "Your Journal" && "page" in change && typeof change.page === "string"
-      ? `${change.page} · Your Journal: ${change.change}` : null;
+    return change.document === "Your Journal" && page !== undefined
+      ? { content: change.change, save: { page, files: [{ title: change.document, detail: change.change }] } }
+      : null;
   }
   if (change.document !== "Your Plan" && change.document !== "Your Goals") return null;
-  const page = "page" in change && typeof change.page === "string" ? `${change.page} · ` : "";
-  return `${page}${change.document}: ${change.change} · Recorded in Your Journal`;
+  return {
+    content: change.change,
+    save: {
+      page,
+      files: [
+        { title: change.document, detail: change.change },
+        { title: "Your Journal", detail: `Recorded the change to ${change.document}.` },
+      ],
+    },
+  };
 }
 
-export function storedPageWorkNotice(content: string): string | null {
+export function storedPageWorkNotice(content: string): PageWorkNotice | null {
   try {
     const result = JSON.parse(content);
     return pageWorkNotice(result?.call?.name, result?.status, result?.output);

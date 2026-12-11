@@ -3,7 +3,7 @@ import { buffer } from "node:stream/consumers";
 
 const model = "braindrive-e2e";
 const restorePrompt = /^Restore the previous saved version of (documents\/[0-9a-f-]+\/plan\.md)\.$/u;
-const updatePrompt = /^Change the temporary plan in (documents\/[0-9a-f-]+\/plan\.md) because Wednesday works better\.$/u;
+const updatePrompt = /^Change the temporary plan in (documents\/[0-9a-f-]+\/plan\.md) because Wednesday works better\. Also update the goals and Journal for (.+)\.$/u;
 const revisePrompt = /^Please revise my Expert draft with this feedback and show me the updated draft\.\n\nRename it (Planning Fixture [A-Za-z ]+ Run [0-9]+) and include a due date for every action\.$/u;
 
 function toolCall(id, name, input) {
@@ -73,22 +73,35 @@ function replyTo(messages) {
       },
     });
   }
-  const updateFile = updatePrompt.exec(prompt)?.[1];
+  const update = updatePrompt.exec(prompt);
   const file = restorePrompt.exec(prompt)?.[1];
-  if (!file && !updateFile) {
+  if (!file && !update) {
     return { role: "assistant", content: "This is a local test reply. The browser can keep this conversation visible while the owner reads previous messages, opens an Expert page, or writes a note in Your Files." };
   }
 
   const results = new Map(messages.slice(lastUser + 1)
     .filter((message) => message.role === "tool")
     .map((message) => [message.tool_call_id, JSON.parse(message.content)]));
-  if (updateFile) {
-    const saved = results.get("fixture-update");
-    if (saved) return { role: "assistant", content: saved.status === "ok" ? "Wednesday is the next step." : "I could not update the plan." };
-    return toolCall("fixture-update", "memory_update_page_work", {
-      path: updateFile, find: "Temporary test plan.", replace: "Wednesday is the next step.",
+  if (update) {
+    const [, planPath, pageName] = update;
+    const plan = results.get("fixture-update");
+    if (!plan) return toolCall("fixture-update", "memory_update_page_work", {
+      path: planPath, find: "Temporary test plan.", replace: "Wednesday is the next step.",
       change: "Moved the next step to Wednesday", reason: "Wednesday works better",
     });
+    const goals = results.get("fixture-goals");
+    if (!goals) return toolCall("fixture-goals", "memory_update_page_work", {
+      path: planPath.replace(/plan\.md$/u, "spec.md"),
+      find: "# Your Goals", replace: "# Your Goals\n\nKeep Wednesday open.",
+      change: "Kept Wednesday open for the workshop", reason: "The owner confirmed their availability",
+    });
+    const journal = results.get("fixture-journal");
+    if (!journal) return toolCall("fixture-journal", "memory_append_page_journal", {
+      page_name: pageName, entry: "The owner confirmed the plan.\n\n## Check-in details\n\n- Materials are ready.",
+      extend_entry_contains: null, show_change_notice: true,
+    });
+    return { role: "assistant", content: [plan, goals, journal].every((result) => result.status === "ok")
+      ? "Wednesday is the next step." : "I could not save all the changes." };
   }
   const restored = results.get("fixture-restore");
   if (restored) {

@@ -376,7 +376,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       role: "user",
       content: trimmed
     };
-    const assistantMessageId = nextMessageId();
+    let replyMessageId = nextMessageId();
 
     setError(null);
     setErrorCode(null);
@@ -458,15 +458,18 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       const pendingToolCalls = new Map<string, string>();
       const approvalTools = new Map<string, string>();
 
+      function appendMessage(message: Message) {
+        if (isActive()) setMessages((current) => [...current, message]);
+        else updateBackground((background) => ({ messages: [...background.messages, message] }));
+      }
+
       function appendNotice(
         id: string,
         content: string,
         label?: string,
         presentation?: "expert-saved" | "review",
       ) {
-        const message: Message = { id, role: "notice", content, label, ...(presentation ? { presentation } : {}) };
-        if (isActive()) setMessages((current) => [...current, message]);
-        else updateBackground((background) => ({ messages: [...background.messages, message] }));
+        appendMessage({ id, role: "notice", content, label, ...(presentation ? { presentation } : {}) });
       }
 
       let assistantResponseStarted = false;
@@ -474,6 +477,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       let confirmedExpertSave = false;
 
       function appendFailureRecoveryMessage() {
+        const assistantMessageId = replyMessageId;
         const recoveryMessage: Message = {
           id: assistantMessageId,
           role: "assistant",
@@ -540,7 +544,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           }
 
           switch (event.type) {
-            case "text-delta":
+            case "text-delta": {
+              const assistantMessageId = replyMessageId;
               if (event.delta.trim().length > 0) {
                 assistantResponseStarted = true;
               }
@@ -590,6 +595,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                 });
               }
               break;
+            }
             case "done":
               if (isActive()) {
                 setToolStatus(null);
@@ -641,7 +647,15 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               const toolName = pendingToolCalls.get(event.id);
               const { output } = event;
               const note = pageWorkNotice(toolName, event.status, output);
-              if (note) appendNotice(`saved-${event.id}`, note);
+              if (note) {
+                const id = `saved-${userMessage.id}-${event.id}`;
+                appendMessage({
+                  id, role: "notice", content: note.content,
+                  ...(note.save ? { pageWork: { ...note.save, turnId: userMessage.id } } : {}),
+                });
+                // A later text segment belongs after this receipt, as it does in saved history.
+                replyMessageId = `assistant-after-${id}`;
+              }
               const skill = expertSkillNotice(toolName, event.status, output);
               if (skill) appendNotice(`saved-${event.id}`, skill, "Saved Expert skill");
               if (event.status === "error" && (toolName === "expert_change_instructions" || toolName === "expert_save_draft")) {

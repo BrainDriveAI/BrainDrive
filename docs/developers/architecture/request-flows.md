@@ -51,6 +51,8 @@ A direct skill-save request typed into an Expert's composer carries a structured
 
 The Journal append tool resolves the named destination to one active Expert page. Auth authorizes the write to the resolved Journal before the tool records the change in Memory history. The successful tool result names the page used by the client's notice. The Starter and the shared page-work guidance are stored in Your Memory. Provisioning refreshes recognized bundled versions and preserves owner-edited versions. Settings explains when an installed Expert's declaration is missing or invalid. Recovery follows the existing approved file restore.
 
+The web client groups consecutive visible page-work receipts from the same turn into one expandable status line. The line names the saved files, and expanded details render the receipt's Markdown. The client applies the same grouping when it restores a conversation from Memory.
+
 Model Settings saves record revisions of `preferences/default.json` in Memory history. From Your Agent, an owner can review and approve an earlier model and provider selection. Restore checks that the reviewed Settings are still current, validates the selected provider against current Settings, and records a new revision. Credentials, provider endpoints, service state, and other preferences retain their current values.
 
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown } from "lucide-react";
 
-import type { Message } from "@/types/ui";
+import type { Message, PageWorkSave } from "@/types/ui";
 import MarkdownContent from "@/components/markdown/MarkdownContent";
 import { ExpertReviewCard, ExpertSavedNotice } from "@/components/experts/ExpertPage";
 import TypingIndicator from "./TypingIndicator";
@@ -10,14 +10,70 @@ type MessageListProps = {
   messages: Message[];
   isTyping?: boolean;
   typingStatus?: string;
+  activePageName?: string | null;
   onOpenExpertSettings?: () => void;
   children?: ReactNode;
 };
+
+type SavedWorkGroup = { id: string; turnId: string; saves: PageWorkSave[] };
+
+function groupPageWorkSaves(messages: Message[]): (Message | SavedWorkGroup)[] {
+  const items: (Message | SavedWorkGroup)[] = [];
+  for (const message of messages) {
+    if (message.role !== "notice" || !message.pageWork) {
+      items.push(message);
+      continue;
+    }
+    const save = message.pageWork;
+    const previous = items.at(-1);
+    if (previous && "saves" in previous && previous.turnId === save.turnId) {
+      previous.saves.push(save);
+    } else {
+      items.push({ id: message.id, turnId: save.turnId, saves: [save] });
+    }
+  }
+  return items;
+}
+
+const pageFileOrder = ["Your Goals", "Your Plan", "Your Journal"];
+
+function SavedPageWork({ saves, activePageName }: { saves: PageWorkSave[]; activePageName?: string | null }) {
+  const details = new Map<string, { order: number; changes: string[] }>();
+  for (const save of saves) {
+    for (const file of save.files) {
+      const label = save.page && save.page !== activePageName ? `${file.title} (${save.page})` : file.title;
+      const existing = details.get(label);
+      if (existing) existing.changes.push(file.detail);
+      else details.set(label, { order: pageFileOrder.indexOf(file.title), changes: [file.detail] });
+    }
+  }
+  const files = [...details].sort((a, b) => a[1].order - b[1].order);
+
+  return (
+    <details aria-label="Saved page changes" className="rounded-md border border-bd-border/70 bg-bd-bg-secondary/50 text-sm">
+      <summary className="cursor-pointer break-words px-3 py-2 text-bd-text-secondary hover:text-bd-text-primary">
+        <span>Saved: {files.map(([label]) => label).join(", ")}</span>
+      </summary>
+      <div className="space-y-3 border-t border-bd-border/70 px-3 py-3">
+        <p className="text-xs font-medium text-bd-text-muted">From BrainDrive</p>
+        {files.map(([label, { changes }]) => (
+          <section aria-label={label} key={label} className="space-y-1.5 break-words">
+            <p className="font-medium text-bd-text-heading">{label}</p>
+            {changes.map((change, index) => (
+              <div key={index} className="text-bd-text-secondary"><MarkdownContent content={change} /></div>
+            ))}
+          </section>
+        ))}
+      </div>
+    </details>
+  );
+}
 
 export default function MessageList({
   messages,
   isTyping = false,
   typingStatus,
+  activePageName,
   onOpenExpertSettings,
   children
 }: MessageListProps) {
@@ -82,7 +138,10 @@ export default function MessageList({
       }}
     >
       <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
-        {messages.map((message) => {
+        {groupPageWorkSaves(messages).map((message) => {
+          if ("saves" in message) {
+            return <SavedPageWork key={message.id} saves={message.saves} activePageName={activePageName} />;
+          }
           if (message.role === "notice") {
             if (message.presentation === "expert-saved" && onOpenExpertSettings) {
               return <ExpertSavedNotice key={message.id} onOpenSettings={onOpenExpertSettings} />;
