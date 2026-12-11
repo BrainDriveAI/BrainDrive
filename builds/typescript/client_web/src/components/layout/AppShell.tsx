@@ -27,6 +27,7 @@ type AppShellProps = {
 
 type PendingDocumentNavigation =
   | { kind: "back" }
+  | { kind: "close-settings-file"; close: () => void }
   | { kind: "file"; file: ProjectFile }
   | { kind: "expert-view"; view: ExpertPageView }
   | { kind: "new-page" }
@@ -267,6 +268,14 @@ export default function AppShell({
     navigateExpertView("settings");
   }
 
+  function requestSettingsFileClose(close: () => void) {
+    if (hasUnsavedDocumentChanges) {
+      setPendingDocumentNavigation({ kind: "close-settings-file", close });
+      return;
+    }
+    close();
+  }
+
   function handleSelectPage(pageId: string) {
     if (pageId === selectedProjectId) {
       return;
@@ -281,6 +290,10 @@ export default function AppShell({
   function discardDocumentChangesAndNavigate() {
     const pending = pendingDocumentNavigation;
     setPendingDocumentNavigation(null);
+    if (pending?.kind === "close-settings-file") {
+      pending.close();
+      return;
+    }
     setHasUnsavedDocumentChanges(false);
 
     setActiveFile(pending?.kind === "file" ? pending.file : null);
@@ -412,6 +425,7 @@ export default function AppShell({
       filesError={Boolean(filesError)}
       openFile={handleFileClick}
       onBack={() => navigateExpertView("chat")}
+      onCloseSettingsFile={requestSettingsFileClose}
       onDirtyChange={setHasUnsavedDocumentChanges}
       onInstalled={handleExpertInstalled}
       onManifestSaved={refreshProjects}

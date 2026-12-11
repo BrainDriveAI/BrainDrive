@@ -42,7 +42,7 @@ function errorText(error: unknown): string {
 }
 
 export function ExpertPage({
-  page, view, files, loadingFiles, filesError, openFile, onInstalled, onDeleted, onCreate, onBack, onDirtyChange, onFilesChanged, onShare,
+  page, view, files, loadingFiles, filesError, openFile, onInstalled, onDeleted, onCreate, onBack, onCloseSettingsFile, onDirtyChange, onFilesChanged, onShare,
   startInstall, onInstall, onCancelInstall, setupReply, onManifestSaved,
   writingDraft, onWriteDraft, onCancelDraft, onCreated,
 }: {
@@ -56,6 +56,7 @@ export function ExpertPage({
   onDeleted: () => void;
   onCreate: () => void;
   onBack: () => void;
+  onCloseSettingsFile: (close: () => void) => void;
   onDirtyChange: (dirty: boolean) => void;
   onFilesChanged: () => Promise<ProjectFile[]>;
   onShare: (review: ExpertExportReview) => void;
@@ -71,47 +72,60 @@ export function ExpertPage({
 }) {
   const blank = page.expertInstanceId === null;
   const title = view === "files" ? "Your Files" : view === "settings" ? "Page Settings" : "New page";
+  const pageBack = view === "chat" ? undefined : onBack;
+  if (!blank && view !== "files") {
+    return <ExpertPageSettings page={page} title={title} onBack={pageBack} onCloseSettingsFile={onCloseSettingsFile}
+      onDeleted={onDeleted} onDirtyChange={onDirtyChange} onShare={onShare} onManifestSaved={onManifestSaved} />;
+  }
+
+  return (
+    <ExpertPageLayout title={title} onBack={pageBack}>
+      {view === "files" ? (
+        <ExpertFiles page={page} files={files} loading={loadingFiles} failed={filesError} openFile={openFile} onFilesChanged={onFilesChanged} onDirtyChange={onDirtyChange} />
+      ) : view === "settings" ? (
+        <>
+          <p className="text-sm text-bd-text-secondary">What shapes this page.</p>
+          <ContentSection title="What this Expert comes with">
+            <div className="rounded-lg border border-dashed border-bd-border p-5 text-sm text-bd-text-secondary">
+              <p>This page has no Expert yet.</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button type="button" className={primary} onClick={onCreate}>Create an Expert</button>
+                <button type="button" className={button} onClick={onInstall}>Install an Expert</button>
+              </div>
+            </div>
+          </ContentSection>
+          <DeletePageSection page={page} onDeleted={onDeleted} />
+        </>
+      ) : writingDraft ? (
+        <ExpertDraftForm pageId={page.id} onSaved={onCreated} onCancel={onCancelDraft} onDirtyChange={onDirtyChange} />
+      ) : (
+        <>
+          <BlankExpertPage pageId={page.id} onInstalled={onInstalled} onCreate={onCreate} onWriteDraft={onWriteDraft} startInstall={startInstall}
+            onCancelInstall={onCancelInstall} />
+          {setupReply}
+        </>
+      )}
+    </ExpertPageLayout>
+  );
+}
+
+function ExpertPageLayout({ title, onBack, backLabel = "Back to Your Expert", backDisabled, children }: {
+  title: string; onBack?: () => void; backLabel?: string; backDisabled?: boolean; children: ReactNode;
+}) {
   return (
     <section aria-label={title} className="flex h-full min-h-0 flex-col bg-bd-bg-chat pb-[var(--mobile-composer-height,0px)] md:pb-0">
-      {view !== "chat" ? <header className="shrink-0 border-b border-bd-border px-4 py-4 sm:px-8">
+      {onBack ? <header className="shrink-0 border-b border-bd-border px-4 py-4 sm:px-8">
         <div className="mx-auto flex max-w-[780px] flex-wrap items-center justify-between gap-2">
           <h1 className="font-heading text-xl text-bd-text-heading">{title}</h1>
-            <button type="button" onClick={onBack}
-              className={`flex items-center gap-2 rounded-md p-2 text-sm text-bd-text-secondary hover:bg-bd-bg-hover ${focus}`}>
-              <ArrowLeft size={16} aria-hidden="true" /> Back to Your Expert
-            </button>
+          <button type="button" onClick={onBack} disabled={backDisabled}
+            className={`flex items-center gap-2 rounded-md p-2 text-sm text-bd-text-secondary hover:bg-bd-bg-hover disabled:opacity-50 ${focus}`}>
+            <ArrowLeft size={16} aria-hidden="true" /> {backLabel}
+          </button>
         </div>
       </header> : null}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8 sm:py-8">
         <div className="mx-auto max-w-[780px] space-y-7">
-          {view === "files" ? (
-            <ExpertFiles page={page} files={files} loading={loadingFiles} failed={filesError} openFile={openFile} onFilesChanged={onFilesChanged} onDirtyChange={onDirtyChange} />
-          ) : blank && view === "settings" ? (
-            <>
-              <p className="text-sm text-bd-text-secondary">What shapes this page.</p>
-              <ContentSection title="What this Expert comes with">
-                <div className="rounded-lg border border-dashed border-bd-border p-5 text-sm text-bd-text-secondary">
-                  <p>This page has no Expert yet.</p>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <button type="button" className={primary} onClick={onCreate}>Create an Expert</button>
-                    <button type="button" className={button} onClick={onInstall}>Install an Expert</button>
-                  </div>
-                </div>
-              </ContentSection>
-              <DeletePageSection page={page} onDeleted={onDeleted} />
-            </>
-          ) : blank && writingDraft ? (
-            <ExpertDraftForm pageId={page.id} onSaved={onCreated} onCancel={onCancelDraft} onDirtyChange={onDirtyChange} />
-          ) : blank ? (
-            <>
-              <BlankExpertPage pageId={page.id} onInstalled={onInstalled} onCreate={onCreate} onWriteDraft={onWriteDraft} startInstall={startInstall}
-                onCancelInstall={onCancelInstall} />
-              {setupReply}
-            </>
-          ) : (
-            <ExpertPageSettings page={page} onDeleted={onDeleted} onDirtyChange={onDirtyChange}
-              onShare={onShare} onManifestSaved={onManifestSaved} />
-          )}
+          {children}
         </div>
       </div>
     </section>
@@ -694,7 +708,8 @@ export function ExpertSavedNotice({ onOpenSettings }: { onOpenSettings: () => vo
   </ExpertReviewCard>;
 }
 
-function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, onManifestSaved }: {
+function ExpertPageSettings({ page, title, onBack, onCloseSettingsFile, onDeleted, onDirtyChange, onShare, onManifestSaved }: {
+  title: string; onBack?: () => void; onCloseSettingsFile: (close: () => void) => void;
   page: Project; onDeleted: () => void; onDirtyChange: (dirty: boolean) => void; onShare: (review: ExpertExportReview) => void;
   onManifestSaved: () => void;
 }) {
@@ -738,8 +753,16 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, onManifes
     }
   }
 
+  function renderSettings(content: ReactNode) {
+    const back = activeFile && onBack ? () => onCloseSettingsFile(closeEditor) : onBack;
+    return <ExpertPageLayout title={title} onBack={back}
+      backLabel={activeFile ? "Back to Page Settings" : undefined} backDisabled={Boolean(activeFile && busy)}>
+      {content}
+    </ExpertPageLayout>;
+  }
+
   if (!expert) {
-    return error ? <ErrorNotice error={error} /> : <p role="status">Loading the Expert…</p>;
+    return renderSettings(error ? <ErrorNotice error={error} /> : <p role="status">Loading the Expert…</p>);
   }
   const creator = expert.record.acquisition_source === "owner_created" ? "made by you" :
     `by ${expert.manifest.author?.name ?? "unknown"}`;
@@ -769,7 +792,7 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, onManifes
       onDirtyChange(Boolean(next.name || next.description || next.instructions));
     }
 
-    return <form className="space-y-4" onSubmit={(event) => {
+    return renderSettings(<form className="space-y-4" onSubmit={(event) => {
       event.preventDefault();
       void perform(async () => {
         const file = await addExpertSkill(page.id, newSkill, expert.package_revision);
@@ -798,7 +821,7 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, onManifes
         <button type="button" className={button} disabled={busy} onClick={closeEditor}>Cancel edit</button>
       </div>
       <ErrorNotice error={error} />
-    </form>;
+    </form>);
   }
 
   if (activeFile) {
@@ -816,7 +839,7 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, onManifes
       closeEditor();
       setExpert(await getExpertSettings(page.id));
     });
-    return <div className="space-y-4">
+    return renderSettings(<div className="space-y-4">
       <h2 className="font-heading text-lg text-bd-text-heading">{label}</h2>
       <label className="block text-sm">
         <span className="sr-only">Edit {label}</span>
@@ -872,7 +895,7 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, onManifes
           setInstructionReview(null);
           onDirtyChange(false);
         })}>Discard draft and reload instructions</button> : null}
-    </div>;
+    </div>);
   }
 
   const instruction = expert.files.find((file) => file.path === expert.instructions_path);
@@ -889,7 +912,7 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, onManifes
     about.push(["Version", expert.record.installed_version_label], ["Installed", new Date(expert.record.installed_at).toLocaleDateString()]);
   }
   about.push(["Skills", skills.length ? skills.map((file) => humanize(skillFiles.get(file.path)!.name)).join(", ") : "None. It works from its instructions."]);
-  return (
+  return renderSettings(
     <div className="space-y-7">
       <p className="text-sm text-bd-text-secondary">What shapes this page.</p>
       {expert.journal_status && expert.journal_status !== "ok" && (
