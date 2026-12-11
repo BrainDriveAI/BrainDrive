@@ -36,7 +36,6 @@ const getProviderModelsMock = vi.fn<
   (providerProfile?: string) => Promise<GatewayModelCatalog>
 >();
 const getCreditsStatusMock = vi.fn();
-const getModelsDiagnosticsMock = vi.fn();
 const createCreditsCheckoutMock = vi.fn();
 const getEmailCreditCapabilityMock = vi.fn();
 const claimEmailCreditMock = vi.fn();
@@ -83,7 +82,6 @@ vi.mock("@/api/gateway-adapter", () => ({
     patch: Partial<Pick<GatewaySettings, "default_model" | "active_provider_profile">>
   ) => updateSettingsMock(patch),
   getCreditsStatus: () => getCreditsStatusMock(),
-  getModelsDiagnostics: () => getModelsDiagnosticsMock(),
   createCreditsCheckout: (payload: { amount: number; email: string }) => createCreditsCheckoutMock(payload),
   getEmailCreditCapability: () => getEmailCreditCapabilityMock(),
   claimEmailCredit: (payload: { email: string }) => claimEmailCreditMock(payload),
@@ -410,25 +408,14 @@ describe("SettingsModal", () => {
     delete window.__TAURI_INTERNALS__;
   });
 
-  it("keeps live Models diagnostics off the setup screen and loads them on demand in Support", async () => {
+  it("keeps live Models diagnostics out of owner settings", async () => {
     getSettingsMock.mockResolvedValue(brainDriveModelsSettings);
-    getModelsDiagnosticsMock.mockReset().mockResolvedValue({
-      client_alias: "braindrive-models-default", provider: "BrainDrive Models",
-      backing_route: "fixture route", configuration_source: "fixture settings",
-      process_start_time: "2026-12-06T12:00:00.000Z", live_vs_disk_match: false, verified: false,
-    });
-    render(<SettingsModal onClose={vi.fn()} />);
+    render(<SettingsModal mode="local" onClose={vi.fn()} />);
     await screen.findAllByText("BrainDrive Models", { exact: true });
     expect(screen.queryByRole("link", { name: "BrainDrive Terms" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "View diagnostics" })).not.toBeInTheDocument();
-    expect(getModelsDiagnosticsMock).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getAllByRole("button", { name: /^Support$/ })[0]!);
-    expect(getModelsDiagnosticsMock).not.toHaveBeenCalled();
-    fireEvent.click(screen.getAllByRole("button", { name: /^View diagnostics$/ })[0]!);
-    expect(getModelsDiagnosticsMock).toHaveBeenCalledTimes(1);
-    expect(await screen.findAllByText("Mismatch — unverified")).not.toHaveLength(0);
-    expect(screen.getAllByText("fixture route")).not.toHaveLength(0);
+    expect(screen.queryAllByRole("button", { name: /^Support$/ })).toHaveLength(0);
+    expect(screen.queryByText("Live BrainDrive Models status", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^View diagnostics$/ })).not.toBeInTheDocument();
   });
 
   it("activates and expands an Ollama provider card with one click", async () => {
