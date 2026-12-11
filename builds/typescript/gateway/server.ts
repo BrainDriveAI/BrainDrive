@@ -1000,7 +1000,8 @@ export async function buildServer(rootDir = process.cwd()) {
     // Older packages keep their existing prompt. The scoped context tool supplies
     // page context on request for packages with an authored opening question.
     const projectFiles = projectId && !contextTool ? (await projects.listProjectFiles(projectId))?.files ?? [] : [];
-    const projectContext = projectId && !contextTool
+    // The empty Starter page has no project files or instructions to load.
+    const projectContext = projectId && !contextTool && (!isStarterTurn || projectFiles.length > 0)
       ? buildProjectChatContext(projectId, projectFiles)
       : "";
     const starterGuidance = !isStarterTurn && !contextTool && existsSync(starterFile)
@@ -1109,7 +1110,7 @@ export async function buildServer(rootDir = process.cwd()) {
 
     const streamHeaders: Record<string, string> = {
       ...buildDesktopCorsHeaders(request.headers.origin, desktopCorsOrigin, Boolean(desktopApiToken)),
-      "content-type": "text/event-stream",
+      "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-cache",
       connection: "keep-alive",
       "x-conversation-id": conversationId,

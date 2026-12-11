@@ -510,14 +510,22 @@ describe("useGatewayChat", () => {
     ["denied", "expert-page", false],
     ["ok", "different-page", false],
   ] as const)("uses the confirmed Expert save result (%s, %s)", async (status, resultPage, confirmed) => {
-    sendMessageMock.mockImplementation(() => streamEvents([
-      { type: "tool-call", id: "draft-save", name: "expert_save_draft", input: {} },
-      { type: "tool-result", id: "draft-save", status, output: { saved: true, page_id: resultPage } },
-      { type: "done", conversation_id: "expert-chat", finish_reason: "stop" },
-    ]));
+    let finishTurn!: () => void;
+    const pendingFinish = new Promise<void>((resolve) => { finishTurn = resolve; });
+    sendMessageMock.mockImplementation(async function* () {
+      yield { type: "tool-call", id: "draft-save", name: "expert_save_draft", input: {} } as const;
+      yield { type: "tool-result", id: "draft-save", status, output: { saved: true, page_id: resultPage } } as const;
+      await pendingFinish;
+      yield { type: "done", conversation_id: "expert-chat", finish_reason: "stop" } as const;
+    });
     const onExpertDraftSaved = vi.fn();
     const { result } = renderHook(() => useGatewayChat({ projectId: "expert-page", onExpertDraftSaved }));
     act(() => result.current.append("Draft my Expert."));
+    if (confirmed) {
+      await waitFor(() => expect(onExpertDraftSaved).toHaveBeenCalledWith("expert-page"));
+      expect(result.current.isLoading).toBe(true);
+    }
+    finishTurn();
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(onExpertDraftSaved).toHaveBeenCalledTimes(confirmed ? 1 : 0);
     if (confirmed) expect(onExpertDraftSaved).toHaveBeenCalledWith("expert-page");

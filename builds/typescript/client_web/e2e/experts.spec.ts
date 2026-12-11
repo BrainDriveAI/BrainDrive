@@ -51,22 +51,127 @@ test("starts the Create interview from the first typed request", async ({ page, 
   const request = "Help me turn workshop notes into a short plan.";
   await visibleComposer(page).fill(request);
   await visibleComposer(page).press("Enter");
-  const intro = page.getByRole("region", { name: "Create an Expert", exact: true });
-  await expect(intro).toContainText("Got it. Here's what an Expert can do today:");
-  await expect(intro.getByText("What would you like it to help with?")).toHaveCount(0);
-  await expect(page.getByText("What should each plan include?", { exact: true })).toBeVisible();
-  const transcriptEntries = page.locator("main article, main section[aria-label='Create an Expert']");
-  await expect(transcriptEntries).toHaveText([
-    request,
-    /Got it\. Here's what an Expert can do today:/u,
-    "What should each plan include?",
-  ]);
+  const creator = page.getByRole("region", { name: "Create an Expert", exact: true });
+  await expect(creator.getByText("What should each plan include?", { exact: true })).toBeVisible();
+  await expect(creator.getByRole("textbox", { name: "Your answer" })).toBeVisible();
+  await creator.getByText("Previous answers", { exact: true }).click();
+  await expect(creator.getByText(request, { exact: true })).toBeVisible();
 });
 
-test("round-trips an Expert and approves a restore using a local model fixture", async ({ page, isMobile }, testInfo) => {
+test("saves a manually entered Expert with the owner's instructions", async ({ page, isMobile }, testInfo) => {
+  let modelRequests = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/message")) modelRequests += 1;
+  });
+  const name = `Written Draft ${testInfo.project.name} ${testInfo.retry + 1}`;
+  const instructions = "List each decision before suggesting a single next step.";
+  await loginAsLocalUser(page);
+  if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  await page.getByRole("button", { name: "New page", exact: true }).click();
+  await page.getByRole("button", { name: "Enter a draft" }).click();
+  const form = page.getByRole("region", { name: "Enter an Expert draft" });
+  await expect(form.getByRole("heading")).toBeFocused();
+  await expect(form.getByRole("button", { name: "Save Expert", exact: true })).toBeDisabled();
+  await form.getByRole("textbox", { name: "Expert name" }).fill(name);
+  await form.getByRole("textbox", { name: "What it helps with" }).fill("Turn workshop decisions into next steps.");
+  await form.getByRole("textbox", { name: "Instructions", exact: true }).fill(instructions);
+  if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  await page.getByRole("navigation", { name: "Page navigation" }).getByRole("button", { name: "Your Files", exact: true }).click();
+  const discard = page.getByRole("dialog", { name: "Keep your unsaved changes?" });
+  await discard.getByRole("button", { name: "Keep editing" }).click();
+  await expect(form.getByRole("textbox", { name: "Instructions", exact: true })).toHaveValue(instructions);
+  await form.getByRole("button", { name: "Save Expert", exact: true }).click();
+  await expect(page.getByLabel("Current place")).toHaveText(name);
+  await page.getByRole("button", { name: "Open Expert Settings", exact: true }).click();
+  await expect(page.getByRole("region", { name: `What ${name} comes with`, exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Instructions", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Edit Instructions" })).toHaveValue(/List each decision before suggesting a single next step\./u);
+  expect(modelRequests).toBe(0);
+});
+
+test("deletes Expert pages and existing drafts from their own Settings", async ({ page, isMobile }, testInfo) => {
+  const browser = testInfo.project.name.split("-").map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");
+  const name = `Removal Fixture ${browser} ${testInfo.retry + 1}`;
+  const home = page.getByLabel("Current place").getByText("Your Agent", { exact: true });
+  await loginAsLocalUser(page);
+  async function navigate(label: string) {
+    if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+    await page.getByRole("button", { name: label, exact: true }).click();
+  }
+  async function newPage() {
+    const created = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/experts/pages"
+      && response.request().method() === "POST" && response.status() === 201);
+    await navigate("New page");
+    const { id } = await (await created).json() as { id: string };
+    await expect(page.getByRole("button", { name: "Create an Expert", exact: true })).toBeVisible();
+    return id;
+  }
+  async function confirmDelete(id: string, dialogName: string) {
+    const deleted = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/projects/${id}`
+      && response.request().method() === "DELETE");
+    const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/projects"
+      && response.request().method() === "GET");
+    await page.getByRole("alertdialog", { name: dialogName }).getByRole("button", { name: "Confirm delete page" }).click();
+    expect((await deleted).status()).toBe(204);
+    const { projects } = await (await refreshed).json() as { projects: { id: string; expert_instance_id?: string | null }[] };
+    expect(projects.map((project) => project.id)).not.toContain(id);
+    await expect(home).toBeVisible();
+    return projects.filter((project) => project.expert_instance_id === null).map((project) => project.id);
+  }
+
+  const expertId = await newPage();
+  await page.getByRole("button", { name: "Enter a draft" }).click();
+  const form = page.getByRole("region", { name: "Enter an Expert draft" });
+  await form.getByRole("textbox", { name: "Expert name" }).fill(name);
+  await form.getByRole("textbox", { name: "What it helps with" }).fill("Organize task notes.");
+  await form.getByRole("textbox", { name: "Instructions", exact: true }).fill("List the next action for each task.");
+  await form.getByRole("button", { name: "Save Expert", exact: true }).click();
+  await expect(page.getByLabel("Current place")).toHaveText(name);
+  await navigate("Home");
+
+  const draftId = await newPage();
+  await navigate("Home");
+  if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  const draftPages = page.getByRole("group", { name: "Drafts" }).getByRole("button", { name: "Draft page", exact: true });
+  const draftCount = await draftPages.count();
+  expect(draftCount).toBeGreaterThan(0);
+  await page.getByRole("button", { name, exact: true }).click();
+  await navigate("Settings");
+  await page.getByRole("button", { name: "Delete page", exact: true }).click();
+  const draftsAfterExpert = await confirmDelete(expertId, `Delete ${name}?`);
+  expect(draftsAfterExpert).toHaveLength(draftCount);
+  expect(draftsAfterExpert.at(-1)).toBe(draftId);
+
+  if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0);
+  await expect(draftPages).toHaveCount(draftCount);
+  await draftPages.last().click();
+  await navigate("Settings");
+  const deleteDraft = page.getByRole("button", { name: "Delete draft page", exact: true });
+  await deleteDraft.click();
+  const draftDialog = page.getByRole("alertdialog", { name: "Delete this draft page?" });
+  await draftDialog.getByRole("button", { name: "Keep page" }).click();
+  await expect(draftDialog).toHaveCount(0);
+  await deleteDraft.click();
+  expect(await confirmDelete(draftId, "Delete this draft page?")).toEqual(draftsAfterExpert.slice(0, -1));
+  await page.reload();
+  await expect(home).toBeVisible();
+  if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  await expect(draftPages).toHaveCount(draftCount - 1);
+  await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0);
+});
+
+test("creates, revises, uses, and shares an Expert with task skills", async ({ page, isMobile }, testInfo) => {
   const browser = testInfo.project.name.split("-").map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");
   const expertName = `Planning Fixture ${browser} Run ${testInfo.retry + 1}`;
   const installedName = `${expertName} 2`;
+  const draftDecisions: { id: string; decision: string }[] = [];
+  page.on("request", (request) => {
+    const id = /\/approvals\/([^/]+)\/decision$/u.exec(new URL(request.url()).pathname)?.[1];
+    if (request.method() === "POST" && id) {
+      draftDecisions.push({ id, decision: request.postDataJSON().decision });
+    }
+  });
   await loginAsLocalUser(page);
   async function openNavigation() {
     if (isMobile) {
@@ -89,25 +194,60 @@ test("round-trips an Expert and approves a restore using a local model fixture",
 
   await openPage();
   await page.getByRole("button", { name: "Create an Expert", exact: true }).click();
-  const intro = page.getByRole("region", { name: "Create an Expert", exact: true });
-  await expect(intro.getByRole("heading", { name: "Create an Expert", exact: true })).toBeFocused();
-  await expect(intro.getByText("What would you like it to help with?", { exact: true })).toBeVisible();
-  await visibleComposer(page).fill("Help me turn workshop notes into a short plan.");
-  await visibleComposer(page).press("Enter");
-  await expect(page.getByText("What should each plan include?", { exact: true })).toBeVisible();
-  const transcriptEntries = page.locator("main article, main section[aria-label='Create an Expert']");
-  await expect(transcriptEntries).toHaveText([
-    /Let's create your Expert/u,
-    "Help me turn workshop notes into a short plan.",
-    "What should each plan include?",
-  ]);
-  await visibleComposer(page).fill(`Write it now. Name it ${expertName} and give me a single next step.`);
-  await visibleComposer(page).press("Enter");
-  const draftReview = page.getByRole("region", { name: "Review Expert draft" });
-  await expect(draftReview.getByRole("region", { name: "Expert draft" })).toContainText(expertName);
+  const creator = page.getByRole("region", { name: "Create an Expert", exact: true });
+  await expect(creator.getByRole("heading", { name: "Create an Expert", exact: true })).toBeFocused();
+  const purpose = creator.getByRole("textbox", { name: "What should this Expert help you do?" });
+  await expect(creator.getByRole("button", { name: "Continue with BrainDrive" })).toBeDisabled();
+  await purpose.fill("Help me turn workshop notes into a short plan.");
+  await creator.getByRole("button", { name: "Continue with BrainDrive" }).click();
+  await expect(creator.getByText("What should each plan include?", { exact: true })).toBeVisible();
+  await creator.getByRole("textbox", { name: "Your answer" }).fill("Give me one next step and its owner, and help me write a follow-up email.");
+  const response = page.waitForResponse((item) => new URL(item.url()).pathname === "/api/message" && item.request().method() === "POST");
+  await creator.getByRole("button", { name: "Continue", exact: true }).click();
+  const stream = await response;
+  expect(stream.headers()["content-type"]).toBe("text/event-stream; charset=utf-8");
+  await expect(creator.getByText("For example, Ana’s café workshop ran 9–10 — start with the next action.", { exact: true })).toBeVisible();
+  expect(await stream.text()).toContain("Ana’s café workshop ran 9–10 — start");
+  await expect(creator.getByText("I’ll give you a skill for action plans and a skill for follow-up emails.", { exact: true })).toBeVisible();
+  const draftButton = creator.getByRole("button", { name: "Draft Expert", exact: true });
+  await expect(draftButton).toBeInViewport({ ratio: 1 });
+  await draftButton.click();
+  const draftReview = creator.getByRole("region", { name: "Review Expert draft" });
+  const proposedDraft = draftReview.getByRole("region", { name: "Expert draft" });
+  await expect(proposedDraft).toContainText("Workshop Planner");
+  await expect(proposedDraft).toContainText("Skill: Workshop action plan");
+  await expect(proposedDraft).toContainText("Skill: Workshop follow-up email");
   await expect(page.getByLabel("Current place")).toHaveText("New page");
+  await expect(draftReview.getByRole("button", { name: "Save Expert", exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(draftReview.getByRole("button", { name: "Request changes" })).toBeInViewport({ ratio: 1 });
+  await draftReview.getByRole("button", { name: "Request changes" }).click();
+  await creator.getByRole("textbox", { name: "What would you like to change?" }).fill(`Rename it ${expertName} and include a due date for every action.`);
+  await expect(draftReview.getByRole("button", { name: "Save Expert", exact: true })).toHaveCount(0);
+  await creator.getByRole("button", { name: "Update draft" }).click();
+  const revisedDraft = draftReview.getByRole("region", { name: "Expert draft" });
+  await expect(revisedDraft).toContainText(expertName);
+  await expect(revisedDraft).toContainText("Include a due date for every action.");
+  await expect(page.getByLabel("Current place")).toHaveText("New page");
+  expect(draftDecisions.map(({ decision }) => decision)).toEqual(["denied"]);
   await draftReview.getByRole("button", { name: "Save Expert", exact: true }).click();
   await expect(page.getByLabel("Current place")).toContainText(expertName);
+  expect(draftDecisions.map(({ decision }) => decision)).toEqual(["denied", "approved"]);
+  expect(new Set(draftDecisions.map(({ id }) => id)).size).toBe(2);
+  await expect(page.getByRole("heading", { name: "Your Expert is saved." })).toBeVisible();
+  await expect(page.getByText("Review and manage this Expert’s skills in Settings.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Open Expert Settings", exact: true }).click();
+  const newExpertSettings = page.getByRole("region", { name: `What ${expertName} comes with`, exact: true });
+  await expect(newExpertSettings.getByRole("button", { name: "Workshop action plan", exact: true })).toBeVisible();
+  await expect(newExpertSettings.getByRole("button", { name: "Workshop follow up email", exact: true })).toBeVisible();
+  await newExpertSettings.getByRole("button", { name: "Instructions", exact: true }).click();
+  const sharedInstructions = page.getByRole("textbox", { name: "Edit Instructions" });
+  await expect(sharedInstructions).toHaveValue(/Help the owner follow through after workshops\. Flag missing facts\./u);
+  await expect(sharedInstructions).not.toHaveValue(/Include a due date for every action\./u);
+  await openNavigation();
+  await page.getByRole("navigation", { name: "Page navigation" }).getByRole("button", { name: "Your Expert", exact: true }).click();
+  await visibleComposer(page).fill("Turn this note into an action plan: Lee will pick the next workshop date by Friday.");
+  await visibleComposer(page).press("Enter");
+  await expect(page.getByText("Next step: Lee picks the next workshop date by Friday.", { exact: true })).toBeVisible();
 
   await visit("Your Files");
   await expect(page.getByRole("region", { name: "Goals, Plan and Journal" })).toBeVisible();
@@ -133,11 +273,15 @@ test("round-trips an Expert and approves a restore using a local model fixture",
   await visit("Settings");
   await expect(page.getByRole("region", { name: "About this Expert" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Instructions", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Workshop action plan", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Workshop follow up email", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Workshop notes", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Share this Expert" }).click();
   const share = page.getByRole("region", { name: "From BrainDrive: share this Expert" });
   await expect(share.getByText("BrainDrive pages, Your Memory and BrainDrive's tools don't travel with this Expert.", { exact: true })).toBeVisible();
   await expect(page.locator("main summary").filter({ hasText: /^plugin.json$/ })).toBeVisible();
+  await expect(page.locator("main summary").filter({ hasText: /^skills\/workshop-action-plan\/SKILL\.md$/ })).toBeVisible();
+  await expect(page.locator("main summary").filter({ hasText: /^skills\/workshop-follow-up-email\/SKILL\.md$/ })).toBeVisible();
   const downloadEvent = page.waitForEvent("download");
   await page.getByRole("button", { name: "Save as a plugin" }).click();
   const download = await downloadEvent;

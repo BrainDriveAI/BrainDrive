@@ -60,6 +60,10 @@ export async function openBlankExpertPage(): Promise<{ id: string }> {
   return (await callExpert("/experts/pages", "POST")).json();
 }
 
+export async function createExpert(pageId: string, draft: ExpertDraft): Promise<void> {
+  await callExpert(expertPagePath(pageId, "create"), "POST", draft);
+}
+
 export async function readExpertFile(file: File): Promise<string> {
   if (file.size > 6 * 1024 * 1024) {
     throw new Error("Choose an Expert ZIP file under 6 MiB.");

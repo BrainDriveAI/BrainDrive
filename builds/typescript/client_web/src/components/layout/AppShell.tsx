@@ -8,7 +8,6 @@ import { buildInterfaceContext, type InterfaceDocumentState } from "@/api/interf
 import type { GatewayOnboardingStatus } from "@/api/types";
 import ChatPanel from "@/components/chat/ChatPanel";
 import DocumentView from "@/components/document/DocumentView";
-import ExpertCreateIntro from "@/components/experts/ExpertCreateIntro";
 import { ExpertPage, ExpertReviewCard, ExpertSavedNotice, isExpertShareCommand, ShareExpertCard, type ExpertPageView } from "@/components/experts/ExpertPage";
 import SettingsModal from "@/components/settings/SettingsModal";
 import { useProjects } from "@/hooks/useProjects";
@@ -29,7 +28,7 @@ type AppShellProps = {
 type PendingDocumentNavigation =
   | { kind: "back" }
   | { kind: "file"; file: ProjectFile }
-  | { kind: "expert-view"; view: ExpertPageView; openInstructions: boolean }
+  | { kind: "expert-view"; view: ExpertPageView }
   | { kind: "new-page" }
   | { kind: "select-page"; pageId: string }
   | null;
@@ -53,10 +52,10 @@ export default function AppShell({
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [modelSetupNeeded, setModelSetupNeeded] = useState(false);
   const [expertView, setExpertView] = useState<ExpertPageView>("chat");
-  const [openExpertInstructions, setOpenExpertInstructions] = useState(false);
   const [savedExpertPages, setSavedExpertPages] = useState<ReadonlySet<string>>(() => new Set());
   const [updatedExpertInstructions, setUpdatedExpertInstructions] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const [expertInterview, setExpertInterview] = useState<"create" | "typed" | null>(null);
+  const [startingExpert, setStartingExpert] = useState(false);
+  const [writingExpertDraft, setWritingExpertDraft] = useState(false);
   const [modelSetupPage, setModelSetupPage] = useState<string | null>(null);
   const [startExpertInstall, setStartExpertInstall] = useState(false);
   const [shareReview, setShareReview] = useState<{ pageId: string; review: ExpertExportReview } | null>(null);
@@ -109,7 +108,7 @@ export default function AppShell({
   const liveReviewOutcome = showShareReview ? undefined
     : updatedInstructions ? `Updated: ${updatedInstructions}`
     : showSavedNotice ? "Your Expert is saved." : undefined;
-  const blankInterview = expertInterview ?? (activeConversationId ? "typed" : null);
+  const blankInterview = startingExpert || Boolean(activeConversationId);
   const showModelSetupReply = modelSetupNeeded && modelSetupPage === (selectedProjectId ?? ROOT_AGENT_PROJECT_ID);
 
   // Send heartbeat to gateway every 5 minutes in managed mode so the idle
@@ -150,8 +149,8 @@ export default function AppShell({
     setHasUnsavedDocumentChanges(false);
     setPendingDocumentNavigation(null);
     setExpertView("chat");
-    setOpenExpertInstructions(false);
-    setExpertInterview(null);
+    setStartingExpert(false);
+    setWritingExpertDraft(false);
     setStartExpertInstall(false);
     setShareReview(null);
     setShareError(null);
@@ -256,18 +255,21 @@ export default function AppShell({
     setHasUnsavedDocumentChanges(false);
   }
 
-  function navigateExpertView(view: ExpertPageView, openInstructions = false) {
+  function navigateExpertView(view: ExpertPageView) {
     if (view === expertView && !activeFile) {
       return;
     }
     if (hasUnsavedDocumentChanges) {
-      setPendingDocumentNavigation({ kind: "expert-view", view, openInstructions });
+      setPendingDocumentNavigation({ kind: "expert-view", view });
       return;
     }
 
     setExpertView(view);
-    setOpenExpertInstructions(openInstructions);
     handleReturnToChat();
+  }
+
+  function openExpertSettings() {
+    navigateExpertView("settings");
   }
 
   function handleSelectPage(pageId: string) {
@@ -290,7 +292,6 @@ export default function AppShell({
     setActiveDocumentState("viewing");
     if (pending?.kind === "expert-view") {
       setExpertView(pending.view);
-      setOpenExpertInstructions(pending.openInstructions);
     }
     if (pending?.kind === "new-page") {
       void handleNewPage();
@@ -411,7 +412,7 @@ export default function AppShell({
     </ExpertReviewCard>
   ) : undefined;
   const expertContent = selectedProject && isExpertPage &&
-      (expertView !== "chat" || (selectedProject.expertInstanceId === null && (!blankInterview || startExpertInstall))) ? (
+      (expertView !== "chat" || (selectedProject.expertInstanceId === null && (!blankInterview || startExpertInstall || writingExpertDraft))) ? (
     <ExpertPage
       key={`${selectedProject.id}:${expertView}`}
       page={selectedProject}
@@ -424,13 +425,23 @@ export default function AppShell({
       onDirtyChange={setHasUnsavedDocumentChanges}
       onInstalled={handleExpertInstalled}
       onManifestSaved={refreshProjects}
-      openInstructions={openExpertInstructions}
       setupReply={modelSetupReply}
       onFilesChanged={refreshSelectedProjectFiles}
       startInstall={startExpertInstall}
+      writingDraft={writingExpertDraft}
+      onWriteDraft={() => setWritingExpertDraft(true)}
+      onCancelDraft={() => {
+        setHasUnsavedDocumentChanges(false);
+        setWritingExpertDraft(false);
+      }}
+      onCreated={() => {
+        confirmExpertSave(selectedProject.id);
+        void refreshSelectedProjectFiles().catch(() => {});
+      }}
       onInstall={() => {
         setStartExpertInstall(true);
-        setExpertInterview(null);
+        setWritingExpertDraft(false);
+        setStartingExpert(false);
         navigateExpertView("chat");
       }}
       onCancelInstall={() => setStartExpertInstall(false)}
@@ -441,9 +452,10 @@ export default function AppShell({
       }}
       onCreate={() => {
         setStartExpertInstall(false);
+        setWritingExpertDraft(false);
         setExpertView("chat");
         setModelSetupPage(null);
-        setExpertInterview("create");
+        setStartingExpert(true);
       }}
       onDeleted={() => {
         deselectProject();
@@ -587,23 +599,23 @@ export default function AppShell({
               messageMetadata={messageMetadata}
               contentOverride={documentContent ?? expertContent}
               showCurrentPlace={!isExpertPage}
-              showComposer={(!selectedProjectId || Boolean(selectedProject)) && (!isExpertPage || !hasUnsavedDocumentChanges)}
-              conversationIntro={selectedProject?.expertInstanceId === null && expertInterview ? {
-                content: <ExpertCreateIntro
-                  entry={expertInterview}
-                  onOpenSettings={modelSetupNeeded && !showModelSetupReply ? () => setIsSettingsOpen(true) : undefined}
-                />,
-                afterFirstUser: expertInterview === "typed",
+              showComposer={(!selectedProjectId || Boolean(selectedProject)) && (!isExpertPage || !hasUnsavedDocumentChanges)
+                && !(writingExpertDraft && selectedProject?.expertInstanceId === null && expertView === "chat")}
+              expertCreation={selectedProject?.expertInstanceId === null && blankInterview ? {
+                onOpenSettings: modelSetupNeeded ? () => setIsSettingsOpen(true) : undefined,
+                onBack: () => {
+                  setStartingExpert(false);
+                  setModelSetupPage(null);
+                },
               } : undefined}
               liveReviewOutcome={liveReviewOutcome}
-              onOpenExpertInstructions={selectedProject?.expertInstanceId
-                ? () => navigateExpertView("settings", true) : undefined}
+              onOpenExpertSettings={selectedProject?.expertInstanceId ? openExpertSettings : undefined}
               hostContent={showShareReview ? (
                 <ShareExpertCard page={selectedProject} review={shareReview.review} onCancel={() => setShareReview(null)} />
               ) : updatedInstructions ? (
                 <p role="status" className="whitespace-pre-wrap break-words text-sm text-bd-text-primary">{liveReviewOutcome}</p>
               ) : showSavedNotice ? (
-                <ExpertSavedNotice onOpenInstructions={() => navigateExpertView("settings", true)} />
+                <ExpertSavedNotice onOpenSettings={openExpertSettings} />
               ) : modelSetupReply}
               onComposerCommand={expertView === "chat" && !activeFile ? handleComposerCommand : undefined}
               canSaveExpertSkill={Boolean(selectedProject?.expertInstanceId && expertView === "chat" && !activeFile)}
@@ -615,7 +627,7 @@ export default function AppShell({
                   return false;
                 }
                 if (selectedProject?.expertInstanceId === null && !blankInterview) {
-                  setExpertInterview("typed");
+                  setStartingExpert(true);
                 }
                 navigateExpertView("chat");
               }}
@@ -649,7 +661,7 @@ export default function AppShell({
               Keep your unsaved changes?
             </h2>
             <p className="mt-2 text-sm text-bd-text-secondary">
-              Your changes are still here. Choose Keep editing or discard them before leaving this document.
+              Keep editing or discard your changes to continue.
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button

@@ -650,7 +650,10 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                 && "page_id" in output && output.page_id === requestProjectId;
               const savedExpert = confirmedPage && toolName === "expert_save_draft"
                 && "saved" in output && output.saved === true;
-              if (savedExpert) confirmedExpertSave = true;
+              if (savedExpert && !confirmedExpertSave) {
+                confirmedExpertSave = true;
+                onExpertDraftSaved?.(requestProjectId);
+              }
               if (confirmedPage && toolName === "expert_change_instructions"
                   && "updated" in output && typeof output.updated === "string") {
                 changedInstructions = output.updated;
@@ -739,9 +742,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           }
 
           setIsLoading(false);
-        }
-        if (confirmedExpertSave && requestProjectId) {
-          onExpertDraftSaved?.(requestProjectId);
         }
         if (changedInstructions && requestProjectId) {
           onExpertInstructionsChanged?.(requestProjectId, changedInstructions);

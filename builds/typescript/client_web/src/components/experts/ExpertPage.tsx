@@ -2,7 +2,7 @@ import { ArrowLeft, ArrowUpRight, ChevronDown, FilePlus, FileText, MessagesSquar
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import {
-  addExpertSkill, createExpertWorkFile, downloadExpertExport, getExpertSettings, installExpert,
+  addExpertSkill, createExpert, createExpertWorkFile, downloadExpertExport, getExpertSettings, installExpert,
   readExpertFile, removeExpertSkill, reviewExpertExport, reviewExpertInstall, reviewExpertInstructionEdit, saveExpertFile,
   type ExpertDraft, type ExpertExportOptions, type ExpertExportReview, type ExpertFile, type ExpertInstallReview,
   type ExpertSettings, type InstallSource,
@@ -43,7 +43,8 @@ function errorText(error: unknown): string {
 
 export function ExpertPage({
   page, view, files, loadingFiles, filesError, openFile, onInstalled, onDeleted, onCreate, onBack, onDirtyChange, onFilesChanged, onShare,
-  startInstall, onInstall, onCancelInstall, openInstructions, setupReply, onManifestSaved,
+  startInstall, onInstall, onCancelInstall, setupReply, onManifestSaved,
+  writingDraft, onWriteDraft, onCancelDraft, onCreated,
 }: {
   page: Project;
   view: ExpertPageView;
@@ -61,9 +62,12 @@ export function ExpertPage({
   startInstall: boolean;
   onInstall: () => void;
   onCancelInstall: () => void;
-  openInstructions: boolean;
   setupReply?: ReactNode;
   onManifestSaved: () => void;
+  writingDraft: boolean;
+  onWriteDraft: () => void;
+  onCancelDraft: () => void;
+  onCreated: () => void;
 }) {
   const blank = page.expertInstanceId === null;
   const title = view === "files" ? "Your Files" : view === "settings" ? "Page Settings" : "New page";
@@ -94,16 +98,19 @@ export function ExpertPage({
                   </div>
                 </div>
               </ContentSection>
+              <DeletePageSection page={page} onDeleted={onDeleted} />
             </>
+          ) : blank && writingDraft ? (
+            <ExpertDraftForm pageId={page.id} onSaved={onCreated} onCancel={onCancelDraft} onDirtyChange={onDirtyChange} />
           ) : blank ? (
             <>
-              <BlankExpertPage pageId={page.id} onInstalled={onInstalled} onCreate={onCreate} startInstall={startInstall}
+              <BlankExpertPage pageId={page.id} onInstalled={onInstalled} onCreate={onCreate} onWriteDraft={onWriteDraft} startInstall={startInstall}
                 onCancelInstall={onCancelInstall} />
               {setupReply}
             </>
           ) : (
             <ExpertPageSettings page={page} onDeleted={onDeleted} onDirtyChange={onDirtyChange}
-              onShare={onShare} openInstructions={openInstructions} onManifestSaved={onManifestSaved} />
+              onShare={onShare} onManifestSaved={onManifestSaved} />
           )}
         </div>
       </div>
@@ -119,6 +126,57 @@ function ContentSection({ title, action, children }: { title: string; action?: R
     </div>
     {children}
   </section>;
+}
+
+function DeletePageSection({ page, onDeleted, disabled }: { page: Project; onDeleted: () => void; disabled?: boolean }) {
+  const [confirm, setConfirm] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const draft = page.expertInstanceId === null;
+  const title = draft ? "Delete draft page" : "Delete page";
+  const question = draft ? "Delete this draft page?" : `Delete ${page.name}?`;
+
+  async function confirmDelete() {
+    setDeleting(true);
+    setError(null);
+    try {
+      await deleteProject(page.id);
+      onDeleted();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  return <ContentSection title={title}>
+    <div className="space-y-3 rounded-lg border border-red-400/40 p-5">
+      {confirm ? (
+        <div role="alertdialog" aria-label={question} className="space-y-3">
+          <p className="font-medium">{question}</p>
+          <p className="text-sm text-bd-text-secondary">You’ll return Home. Any files and conversations stay in Your Memory. Page deletion can’t be undone here.</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={button} disabled={disabled || deleting} onClick={() => void confirmDelete()}>Confirm delete page</button>
+            <button type="button" className={button} disabled={deleting} onClick={() => {
+              setConfirm(false);
+              setError(null);
+            }}>Keep page</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <p className="text-sm leading-relaxed text-bd-text-secondary">
+            {draft ? "Remove this draft from the sidebar." : "Remove this page from the sidebar and stop its Expert."}
+          </p>
+          <button type="button" className={`${button} ${focus} inline-flex items-center gap-2 border-red-400/60 text-red-400`}
+            disabled={disabled} onClick={() => setConfirm(true)}>
+            <Trash2 size={16} aria-hidden="true" />{title}
+          </button>
+        </>
+      )}
+      <ErrorNotice error={error} />
+    </div>
+  </ContentSection>;
 }
 
 type FileRow = {
@@ -262,10 +320,85 @@ function NewWorkFile({ pageId, onClose, onSaved, onDirtyChange }: {
   </form>;
 }
 
+function focusDraftHeading(heading: HTMLHeadingElement | null) {
+  heading?.focus({ preventScroll: true });
+}
+
+function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
+  pageId: string;
+  onSaved: () => void;
+  onCancel: () => void;
+  onDirtyChange: (dirty: boolean) => void;
+}) {
+  const [draft, setDraft] = useState<ExpertDraft>({ name: "", description: "", instructions: "" });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dirty = Boolean(draft.name || draft.description || draft.instructions);
+  const complete = Boolean(draft.name.trim() && draft.description.trim() && draft.instructions.trim());
+  const draftField = `${field} max-sm:text-base`;
+
+  function updateDraft(key: keyof ExpertDraft, value: string) {
+    const next = { ...draft, [key]: value };
+    setDraft(next);
+    onDirtyChange(Boolean(next.name || next.description || next.instructions));
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!complete || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await createExpert(pageId, draft);
+      onDirtyChange(false);
+      onSaved();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section aria-label="Enter an Expert draft" className="space-y-5 rounded-2xl border border-bd-border bg-bd-bg-secondary p-5 sm:space-y-6 sm:p-8">
+      <div className="space-y-2">
+        <h1 tabIndex={-1} ref={focusDraftHeading}
+          className="font-heading text-2xl font-semibold text-bd-text-heading sm:text-3xl">Enter an Expert draft</h1>
+        <p className="text-sm leading-relaxed text-bd-text-secondary">Give your Expert a job and tell it how you want that work done.</p>
+      </div>
+      <form onSubmit={(event) => void save(event)} className="space-y-5">
+        <fieldset disabled={saving} className="min-w-0 space-y-4">
+          <label className="block text-sm font-medium text-bd-text-heading">
+            Expert name
+            <input required maxLength={120} className={draftField} value={draft.name}
+              placeholder="Workshop Planner" onChange={(event) => updateDraft("name", event.target.value)} />
+          </label>
+          <label className="block text-sm font-medium text-bd-text-heading">
+            What it helps with
+            <input required maxLength={1024} className={draftField} value={draft.description}
+              placeholder="Turn workshop notes into a plan." onChange={(event) => updateDraft("description", event.target.value)} />
+          </label>
+          <label className="block text-sm font-medium text-bd-text-heading">
+            Instructions
+            <textarea required rows={6} maxLength={240_000} className={`${draftField} resize-y`} value={draft.instructions}
+              placeholder="Summarize the decisions, name who owns each action, and flag missing details."
+              onChange={(event) => updateDraft("instructions", event.target.value)} />
+          </label>
+        </fieldset>
+        <ErrorNotice error={error} />
+        <div className="flex flex-wrap gap-2 border-t border-bd-border pt-4">
+          <button type="submit" disabled={!complete || saving} className={primary}>{saving ? "Saving…" : "Save Expert"}</button>
+          <button type="button" disabled={saving} className={button} onClick={onCancel}>{dirty ? "Discard draft" : "Back to setup"}</button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
 function BlankExpertPage({
-  pageId, onInstalled, onCreate, startInstall, onCancelInstall,
+  pageId, onInstalled, onCreate, onWriteDraft, startInstall, onCancelInstall,
 }: {
-  pageId: string; onInstalled: () => void; onCreate: () => void; startInstall: boolean; onCancelInstall: () => void;
+  pageId: string; onInstalled: () => void; onCreate: () => void; onWriteDraft: () => void; startInstall: boolean; onCancelInstall: () => void;
 }) {
   const [mode, setMode] = useState<"choose" | "install">(startInstall ? "install" : "choose");
   const fileInput = useRef<HTMLInputElement>(null);
@@ -332,7 +465,7 @@ function BlankExpertPage({
               </span>
               <div className="space-y-1">
                 <h2 className="font-heading text-base font-semibold text-bd-text-heading">Start from an idea</h2>
-                <p className="text-sm leading-relaxed text-bd-text-primary">Create builds a new Expert by talking it through, and can use what's already in your BrainDrive.</p>
+                <p className="text-sm leading-relaxed text-bd-text-primary">Describe a task and build an Expert with BrainDrive’s help.</p>
               </div>
             </div>
             <button type="button" className={`${primary} mt-auto`} onClick={onCreate}>Create an Expert</button>
@@ -349,6 +482,13 @@ function BlankExpertPage({
             </div>
             <button type="button" className={`${button} mt-auto`} onClick={() => setMode("install")}>Install an Expert</button>
           </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 border-t border-bd-border pt-2 text-sm text-bd-text-secondary">
+          <span>Already have instructions?</span>
+          <button type="button" onClick={onWriteDraft}
+            className={`min-h-11 rounded-md font-medium text-bd-amber underline underline-offset-4 hover:text-bd-amber-hover ${focus}`}>
+            Enter a draft
+          </button>
         </div>
       </div>
     );
@@ -546,17 +686,16 @@ export function ExpertReviewCard({ label, children, tone = "review" }: { label: 
   </section>;
 }
 
-export function ExpertSavedNotice({ onOpenInstructions }: { onOpenInstructions: () => void }) {
+export function ExpertSavedNotice({ onOpenSettings }: { onOpenSettings: () => void }) {
   return <ExpertReviewCard label="From BrainDrive" tone="plain">
     <h2 className="font-heading text-base text-bd-text-heading">Your Expert is saved.</h2>
-    <p>Its instructions are in Settings, where you can read and change them. Give it a real task to try it out.</p>
-    <button type="button" className={button} onClick={onOpenInstructions}>Open instructions</button>
+    <p>Review and manage this Expert’s skills in Settings.</p>
+    <button type="button" className={button} onClick={onOpenSettings}>Open Expert Settings</button>
   </ExpertReviewCard>;
 }
 
-function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstructions, onManifestSaved }: {
+function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, onManifestSaved }: {
   page: Project; onDeleted: () => void; onDirtyChange: (dirty: boolean) => void; onShare: (review: ExpertExportReview) => void;
-  openInstructions: boolean;
   onManifestSaved: () => void;
 }) {
   const [expert, setExpert] = useState<ExpertSettings | null>(null);
@@ -565,7 +704,6 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
   const [newSkill, setNewSkill] = useState<ExpertDraft | null>(null);
   const [removeSkillConfirm, setRemoveSkillConfirm] = useState(false);
   const [instructionReview, setInstructionReview] = useState<{ file: ExpertFile; token: string } | null>(null);
-  const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const displayedPage = useRef<string | null>(null);
@@ -576,13 +714,6 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
     void getExpertSettings(page.id).then((result) => {
       if (current) {
         setExpert(result);
-        if (openInstructions) {
-          const instructions = result.files.find((file) => file.path === result.instructions_path);
-          if (instructions) {
-            setActiveFile(instructions);
-            setDraftContent(instructions.content);
-          }
-        }
       }
     }).catch((failure) => {
       if (current) {
@@ -593,7 +724,7 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
       current = false;
       displayedPage.current = null;
     };
-  }, [page.id, openInstructions]);
+  }, [page.id]);
 
   async function perform(action: () => Promise<void>) {
     setError(null);
@@ -778,7 +909,10 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
           <FileList rows={instruction ? [describeFile(instruction, "Instructions", "How this Expert works with you")] : []}
             empty="Instructions are unavailable." disabled={busy} />
           <FileList rows={[
-            ...skills.map((file) => describeFile(file, humanize(skillFiles.get(file.path)!.name), "Method or reference file")),
+            ...skills.map((file) => {
+              const skill = skillFiles.get(file.path)!;
+              return describeFile(file, humanize(skill.name), skill.description);
+            }),
             ...references.map((file) => describeFile(file, undefined, "Reference file")),
           ]} disabled={busy} />
           <FileList rows={templates.map((file) => describeFile(file, undefined, "Template"))} disabled={busy} empty="No templates saved yet." />
@@ -810,27 +944,7 @@ function ExpertPageSettings({ page, onDeleted, onDirtyChange, onShare, openInstr
             })}>Share this Expert</button>
           </div>
       </ContentSection>
-      <ContentSection title="Delete page">
-        <div className="space-y-3 rounded-lg border border-red-400/40 p-5">
-          <p className="text-sm leading-relaxed text-bd-text-secondary">Deleting this page removes it from the sidebar and stops its Expert. Your files stay in Memory.</p>
-          {deleteConfirm ? (
-            <div role="alertdialog" aria-label={`Delete ${page.name}?`} className="space-y-3">
-              <p className="font-medium">Delete {page.name}?</p>
-              <p className="text-sm text-bd-text-secondary">You’ll return Home. The page stops running its Expert and disappears from the sidebar. Your files, including the Expert’s work, and your conversation stay readable in Your Memory. You can’t restore the page in this version.</p>
-              <div className="flex flex-wrap gap-2">
-              <button className={button} disabled={busy} onClick={() => void perform(async () => {
-                await deleteProject(page.id);
-                onDeleted();
-              })}>Confirm delete page</button>
-              <button className={button} disabled={busy} onClick={() => setDeleteConfirm(false)}>Keep page</button>
-              </div>
-            </div>
-          ) : <button className={`${button} ${focus} inline-flex items-center gap-2 border-red-400/60 text-red-400`}
-            disabled={busy} onClick={() => setDeleteConfirm(true)}>
-            <Trash2 size={16} aria-hidden="true" />Delete page
-          </button>}
-        </div>
-      </ContentSection>
+      <DeletePageSection page={page} onDeleted={onDeleted} disabled={busy} />
       <ErrorNotice error={error} />
     </div>
   );

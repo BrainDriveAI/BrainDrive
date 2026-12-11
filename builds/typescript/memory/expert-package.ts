@@ -50,6 +50,7 @@ const skillMetadata = z.object({
 });
 
 export type ExpertFile = { path: string; content: string };
+export type ExpertSkillDraft = { name: string; description: string; instructions: string };
 export type ExpertPackage = {
   manifest: z.infer<typeof manifestSchema>;
   instructions_path: string;
@@ -415,7 +416,9 @@ export function newExpertSkillFile(name: string, description: string, instructio
   };
 }
 
-export function newExpertFiles(name: string, description: string, instructions: string): ExpertFile[] {
+export function newExpertFiles(
+  name: string, description: string, instructions: string, skills: readonly ExpertSkillDraft[] = [],
+): ExpertFile[] {
   const manifest = {
     $schema: SCHEMA,
     name,
@@ -426,5 +429,6 @@ export function newExpertFiles(name: string, description: string, instructions: 
   return validateExpertFiles([
     { path: "plugin.json", content: JSON.stringify(manifest, null, 2) + "\n" },
     newExpertSkillFile(name, description, instructions),
+    ...skills.map((skill) => newExpertSkillFile(skill.name, skill.description, skill.instructions)),
   ]).files;
 }

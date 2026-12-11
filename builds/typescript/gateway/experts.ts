@@ -13,7 +13,7 @@ import {
   newExpertFiles, newExpertSkillFile,
   readExpertArchive, readExpertDirectory, readExpertManifest,
   validateExpertFiles, writeExpertArchive,
-  type ExpertFile, type ExpertWelcome,
+  type ExpertFile, type ExpertSkillDraft, type ExpertWelcome,
 } from "../memory/expert-package.js";
 import {
   bundledExpertsDirectory, DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, EXPERT_STARTER_PATH,
@@ -144,6 +144,18 @@ function slug(name: string): string {
   return id;
 }
 
+export function buildExpertCreationFiles(
+  name: string, description: string, instructions: string, skills: readonly ExpertSkillDraft[] = [],
+): ExpertFile[] {
+  const expertName = slug(name);
+  const normalizedSkills = skills.map((skill) => ({ ...skill, name: slug(skill.name) }));
+  const skillNames = new Set(normalizedSkills.map((skill) => skill.name));
+  if (skillNames.has(expertName) || skillNames.size !== normalizedSkills.length) {
+    throw new ExpertPackageError("Give each skill a distinct name that differs from the Expert’s name.");
+  }
+  return newExpertFiles(expertName, description, instructions, normalizedSkills);
+}
+
 export class GatewayExpertService {
   private tokenKey = randomBytes(32);
   private pendingChange: Promise<void> = Promise.resolve();
@@ -236,6 +248,10 @@ export class GatewayExpertService {
         "86f8fb6b3ea3a2e877e61e9b3d12b0704522698a6aa215ff7b57071e11b2f17e",
         "9aee00cc05ab5877329a57b75a95a5b1c48e4d2e0ca69c12b4f8b3001466ddf6",
         "644fef20793a328c9061f615914b7da2bb2926a06bdc73510b60d25401a39541",
+        "16d0e0e0098865188822d7b2ff4d51d4d07f570aff6cab53578ee82fde271bef",
+        "8622675abdb4508ce8f78d50de70a63e6b917a34cbed0222028381663d8bf2ed",
+        "e133601754a699286f276acad8d29915afe3052dff15e2d4b3cf2c7aeced0aa4",
+        "ea22ccb79eb30c69994cd6b7e6b53a608c227fc4f9bb1eebb2b2a1c354a5017e",
       ]);
       const setup = await provisionDefaultExperts(this.memoryRoot, {
         fresh,
@@ -322,7 +338,10 @@ export class GatewayExpertService {
     });
   }
 
-  async create(pageId: string, name: string, description: string, instructions: string, work?: ExpertInitialWork) {
+  async create(
+    pageId: string, name: string, description: string, instructions: string,
+    work?: ExpertInitialWork, skills?: readonly ExpertSkillDraft[],
+  ) {
     return this.change(async () => {
       await this.requireBlankPage(pageId);
       const date = new Date().toISOString().slice(0, 10);
@@ -331,7 +350,7 @@ export class GatewayExpertService {
         ["plan.md", `# Your Plan\n\n${work.first_step}\n`],
         ["journal.md", `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n\n## ${date} - First save\n\n- Entry: ${work.journal}\n`],
       ] : blankPageFiles;
-      return this.finish(pageId, await this.availableName(name), newExpertFiles(slug(name), description, instructions),
+      return this.finish(pageId, await this.availableName(name), buildExpertCreationFiles(name, description, instructions, skills),
         "owner_created", undefined, files);
     });
   }

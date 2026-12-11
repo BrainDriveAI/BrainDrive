@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import AppShell from "./AppShell";
+import ExpertCreationForm, { type ExpertCreationOptions } from "@/components/experts/ExpertCreateIntro";
 import type { Project, ProjectFile } from "@/types/ui";
 
 const refreshProjectsMock = vi.fn();
@@ -82,7 +83,7 @@ vi.mock("@/components/chat/ChatPanel", () => ({
     messageMetadata?: Record<string, unknown>;
     onExpertDraftSaved?: (pageId: string) => void;
     onSendMessage?: () => boolean | void;
-    conversationIntro?: { content: React.ReactNode };
+    expertCreation?: ExpertCreationOptions;
     hostContent?: React.ReactNode;
     contentOverride?: React.ReactNode;
   }) => (
@@ -95,7 +96,8 @@ vi.mock("@/components/chat/ChatPanel", () => ({
         Confirm Expert save result
       </button>
       <button type="button" onClick={() => props.onSendMessage?.()}>Submit chat message</button>
-      {props.conversationIntro?.content}
+      {props.expertCreation ? <ExpertCreationForm {...props.expertCreation} messages={[]} restoring={false} working={false}
+        onSend={() => props.onSendMessage?.() !== false} onDecide={async () => {}} /> : null}
       {props.contentOverride ?? props.hostContent}
     </div>
   ),
@@ -138,7 +140,7 @@ describe("AppShell project file refresh", () => {
     expect(screen.getByRole("dialog", { name: "Model setup" })).toHaveAttribute("data-mode", "local");
   });
 
-  it("keeps the fixed Create introduction visible when a model is needed", async () => {
+  it("keeps the Expert creation form available when a model is needed", async () => {
     const user = userEvent.setup();
     selectedProject = { ...selectedProject, name: "New page", conversationId: null, expertInstanceId: null };
     getOnboardingStatusMock.mockResolvedValueOnce({
@@ -154,11 +156,12 @@ describe("AppShell project file refresh", () => {
     await user.click(screen.getByRole("button", { name: "Create an Expert" }));
 
     expect(screen.getByRole("heading", { name: "Create an Expert" })).toHaveFocus();
-    expect(screen.getByText("What would you like it to help with?")).toBeVisible();
+    const purpose = screen.getByRole("textbox", { name: "What should this Expert help you do?" });
+    await user.type(purpose, "Summarize my workshop notes");
     expect(screen.getByRole("button", { name: "Open Settings" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Submit chat message" }));
     expect(screen.getByRole("heading", { name: "Choose a model to get started" })).toBeVisible();
-    expect(screen.getByText("What would you like it to help with?")).toBeVisible();
+    expect(purpose).toHaveValue("Summarize my workshop notes");
   });
 
   afterEach(() => {
@@ -196,7 +199,7 @@ describe("AppShell project file refresh", () => {
     );
   });
 
-  it("shows the fixed Expert save confirmation and opens the saved instructions", async () => {
+  it("opens the saved Expert's Settings from the confirmation", async () => {
     const user = userEvent.setup();
     const instructionsPath = "skills/finance/SKILL.md";
     getExpertSettingsMock.mockResolvedValueOnce({
@@ -210,10 +213,11 @@ describe("AppShell project file refresh", () => {
     expect(screen.queryByRole("heading", { name: "Your Expert is saved." })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Confirm Expert save result" }));
     expect(screen.getByRole("heading", { name: "Your Expert is saved." })).toBeVisible();
-    expect(screen.getByText("Its instructions are in Settings, where you can read and change them. Give it a real task to try it out.")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Open instructions" }));
-    expect(await screen.findByRole("textbox", { name: "Edit Instructions" }))
-      .toHaveValue("Start every reply with Budget check.");
+    expect(screen.getByText("Review and manage this Expert’s skills in Settings.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Open Expert Settings" }));
+    expect(await screen.findByRole("region", { name: "What Finance comes with" })).toBeVisible();
+    expect(getExpertSettingsMock).toHaveBeenCalledWith(expertPageId);
+    expect(screen.getByRole("button", { name: "Add skill" })).toBeVisible();
   });
 
   it("ignores stale legacy memory update notice state", () => {
