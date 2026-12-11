@@ -281,6 +281,14 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(hookState.append).toHaveBeenCalledExactlyOnceWith("I want to build an emergency fund.", { metadata });
   });
 
+  it("shows only the Your Agent title in the current place header", () => {
+    useGatewayChatMock.mockReturnValue(makeHookState());
+
+    render(<ChatPanel activeConversationId={null} activeProjectId="your-agent" isEmpty />);
+
+    expect(screen.getByLabelText("Current place")).toHaveTextContent(/^Your Agent$/);
+  });
+
   it("shows the current page and sends the same interface context with a message", async () => {
     const user = userEvent.setup();
     const hookState = makeHookState();
