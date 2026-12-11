@@ -290,6 +290,20 @@ describe("gateway-adapter SSE parsing", () => {
       message: "This session is getting long.",
     });
   });
+
+  it("shows a context notice during a tool continuation and keeps streaming", async () => {
+    const onContextWarning = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async () => sseResponse([
+      "event: tool-result", 'data: {"id":"read-1","status":"ok","output":{}}', "",
+      "event: context_notice", 'data: {"action":"omitted","omitted_turn_count":1,"message":"Earlier turns were left out."}', "",
+      "event: text-delta", 'data: {"delta":"Here is the result."}', "",
+      "event: done", 'data: {"finish_reason":"stop"}', "",
+    ].join("\n"))));
+
+    const events = await collectEvents(sendMessage(null, "Continue", { onContextWarning }));
+    expect(onContextWarning).toHaveBeenCalledExactlyOnceWith({ managed: true, message: "Earlier turns were left out." });
+    expect(events.map((event) => event.type)).toEqual(["tool-result", "text-delta", "done"]);
+  });
 });
 
 describe("gateway-adapter settings models", () => {

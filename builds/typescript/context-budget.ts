@@ -45,7 +45,15 @@ export function estimateMessagesTokens(messages: readonly GatewayMessage[]): num
     + (message.tool_call_id ? estimateContextTokens(message.tool_call_id) : 0), 0);
 }
 
-export function estimateContextOverhead(tools: readonly ToolDefinition[], bootstrapPrompt = ""): number {
+export function withBootstrapPrompt(messages: GatewayMessage[], bootstrapPrompt?: string): GatewayMessage[] {
+  if (!bootstrapPrompt) return messages;
+  const [first, ...rest] = messages;
+  return first?.role === "system"
+    ? [{ ...first, content: bootstrapPrompt + first.content }, ...rest]
+    : [{ role: "system", content: bootstrapPrompt }, ...messages];
+}
+
+export function estimateContextOverhead(tools: readonly ToolDefinition[]): number {
   const toolDefinitions = tools.map((tool) => ({
     type: "function",
     function: {
@@ -54,7 +62,7 @@ export function estimateContextOverhead(tools: readonly ToolDefinition[], bootst
       parameters: tool.inputSchema,
     },
   }));
-  return 16 + estimateContextTokens(bootstrapPrompt) + estimateContextTokens(JSON.stringify(toolDefinitions));
+  return 16 + estimateContextTokens(JSON.stringify(toolDefinitions));
 }
 
 export function contextBudgetError(code: ContextBudgetError): Extract<StreamEvent, { type: "error" }> {

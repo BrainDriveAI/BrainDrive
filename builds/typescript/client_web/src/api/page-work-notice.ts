@@ -1,6 +1,18 @@
 export function pageWorkNotice(tool: string | undefined, status: unknown, output: unknown): string | null {
+  if (status !== "ok" || typeof output !== "object" || output === null) return null;
+  if (tool === "memory_save_first_plan") {
+    return "status" in output && output.status === "saved"
+      && "snapshot_saved" in output && output.snapshot_saved === true
+      ? "Starting snapshot saved. You can read or edit Your Journal anytime in Your Files."
+      : null;
+  }
+  if (tool === "memory_repair_page_journal") {
+    return "pending_entry_saved" in output && output.pending_entry_saved === true
+      && "recovery_path" in output && typeof output.recovery_path === "string" && output.recovery_path
+      ? `Check-in saved in ${output.recovery_path}. The original Journal was preserved.`
+      : null;
+  }
   if ((tool !== "memory_update_page_work" && tool !== "memory_append_page_journal")
-      || status !== "ok" || typeof output !== "object" || output === null
       || !("page_change" in output)) return null;
   const change = output.page_change;
   if (typeof change !== "object" || change === null || !("document" in change) || !("change" in change)

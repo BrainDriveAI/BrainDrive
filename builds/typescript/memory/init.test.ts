@@ -33,6 +33,34 @@ async function readLatestRootAgentMigrationReport(memoryRoot: string): Promise<s
 }
 
 describe("memory init project scaffolding", () => {
+  it("refreshes the previous bundled Journal guidance without overwriting an owner-edited root Agent", async () => {
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), "braindrive-root-agent-journal-"));
+    const rootDir = path.resolve(".");
+    const memoryRoot = path.join(tempRoot, "memory");
+    const rootAgent = path.join(memoryRoot, "AGENT.md");
+
+    try {
+      await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
+      const bundled = await readFile(rootAgent, "utf8");
+      const journalGuidance = "If the current page's instructions call for one Journal acknowledgment per conversation, the first acknowledgment covers later unsolicited details added to that same entry. Honor an explicit request to log or edit with a brief confirmation. For the first interview,";
+      expect(bundled).toContain(journalGuidance);
+      const previousDefault = bundled.replace(journalGuidance, "Closing a first interview is the one exception:");
+
+      await writeFile(rootAgent, previousDefault);
+      const updated = await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
+      expect(updated.updated).toContain("AGENT.md");
+      await expect(readFile(rootAgent, "utf8")).resolves.toBe(bundled);
+
+      const customized = `${previousDefault}\nI prefer shorter answers.\n`;
+      await writeFile(rootAgent, customized);
+      const preserved = await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
+      expect(preserved.updated).not.toContain("AGENT.md");
+      await expect(readFile(rootAgent, "utf8")).resolves.toBe(customized);
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it("starts with only Your Agent and keeps archived page templates usable as explicit source material", async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), "memory-init-index-test-"));
     const rootDir = path.resolve(".");

@@ -1154,15 +1154,21 @@ export async function buildServer(rootDir = process.cwd()) {
     let toolRequested = false;
     let gatewayFirstDeltaTimed = false;
     let gatewayFirstSseWriteTimed = false;
+    let workingContext = contextWindow.messages;
+    let omittedTurns = 0;
+
+    const publishContextNotice = (prepared: PreparedContextWindow) => {
+      if (!prepared.warning?.managed || reply.raw.destroyed) return;
+      omittedTurns += prepared.usage.droppedUnits;
+      reply.raw.write(formatSseEvent({
+        type: "context_notice", action: "omitted", omitted_turn_count: omittedTurns,
+        message: prepared.warning.message,
+      }));
+    };
 
     try {
       if (!modelAdapter) throw providerSetupError;
-      if (contextWindow.usage.droppedUnits > 0) {
-        reply.raw.write(formatSseEvent({
-          type: "context_notice", action: "omitted", omitted_turn_count: contextWindow.usage.droppedUnits,
-          message: contextWindow.warning!.message,
-        }));
-      }
+      publishContextNotice(contextWindow);
       const events = contextWindow.failure || !contextBudget
         ? [contextBudgetError(contextWindow.failure ?? "context_limit_unknown")]
         : runAgentLoop(
@@ -1175,6 +1181,21 @@ export async function buildServer(rootDir = process.cwd()) {
           memoryRoot: runtimeConfig.memory_root,
           bootstrapPrompt,
           contextBudget,
+          refreshWorkingContext(tools, liveMessageTokens) {
+            const prepared = prepareContextWindow({
+              settings: contextBudget, messages: workingContext, bootstrapPrompt, tools, liveMessageTokens,
+            });
+            if (!prepared.warning?.managed) return undefined;
+            workingContext = prepared.messages;
+            auditLog("context.window.continuation", {
+              conversation_id: conversationId,
+              dropped_units: prepared.usage.droppedUnits,
+              estimated_prompt_tokens_after: prepared.usage.estimatedPromptTokensAfter,
+              budget_tokens: prepared.usage.budgetTokens,
+            });
+            publishContextNotice(prepared);
+            return workingContext;
+          },
           signal: streamClosed.signal,
           approvalMode: isStarterTurn ? "ask-on-write" : livePreferences.approval_mode,
           safetyIterationLimit: runtimeConfig.safety_iteration_limit,

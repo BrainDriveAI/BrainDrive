@@ -1,5 +1,5 @@
 import type { GatewayMessage, ToolDefinition } from "../contracts.js";
-import { estimateContextOverhead, estimateMessagesTokens } from "../context-budget.js";
+import { estimateContextOverhead, estimateMessagesTokens, withBootstrapPrompt } from "../context-budget.js";
 import type { ContextBudgetError, ContextWindowSettings } from "../context-budget.js";
 
 export type ContextWindowWarning = {
@@ -31,15 +31,16 @@ export type PreparedContextWindow = {
 
 export type PrepareContextWindowInput = {
   messages: GatewayMessage[];
-  tools: ToolDefinition[];
+  tools: readonly ToolDefinition[];
   bootstrapPrompt?: string;
+  liveMessageTokens?: number;
   settings: ContextWindowSettings | null;
 };
 
 export function prepareContextWindow(input: PrepareContextWindowInput): PreparedContextWindow {
   const { messages, settings } = input;
-  const overhead = estimateContextOverhead(input.tools, input.bootstrapPrompt);
-  const before = estimateMessagesTokens(messages) + overhead;
+  const overhead = estimateContextOverhead(input.tools) + (input.liveMessageTokens ?? 0);
+  const before = estimateMessagesTokens(withBootstrapPrompt(messages, input.bootstrapPrompt)) + overhead;
   const budget = settings ? Math.max(0, settings.contextWindowTokens - settings.responseHeadroomTokens) : 0;
   const threshold = settings?.warningThreshold ?? 0.8;
   const ratio = (tokens: number) => budget > 0 ? tokens / budget : 0;
@@ -84,7 +85,8 @@ export function prepareContextWindow(input: PrepareContextWindowInput): Prepared
 
   // Preserve the current turn in full, including any messages already attached to it.
   const current = turns.pop() ?? [];
-  let used = overhead + estimateMessagesTokens(systemMessages) + estimateMessagesTokens(current);
+  let used = overhead + estimateMessagesTokens(withBootstrapPrompt(systemMessages, input.bootstrapPrompt))
+    + estimateMessagesTokens(current);
   if (used > budget) return result(messages, before, 0, 0, "context_overflow");
   let firstIncluded = turns.length;
   while (firstIncluded > 0) {

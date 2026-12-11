@@ -69,15 +69,37 @@ export function prependJournalEntry(content: string, entry: string): string {
   return anchored.replace(anchor, (line) => `${line}${newline}${newline}${entry.replace(/\n/g, newline).trimEnd()}${newline}`);
 }
 
-export function correctJournalEntry(content: string, marker: string, find: string, replace: string): string | null {
+export function recentJournalContent(content: string, entryLimit: number): string {
+  const firstOmitted = [...content.matchAll(heading)][entryLimit];
+  return firstOmitted ? content.slice(0, firstOmitted.index) : content;
+}
+
+function findJournalEntry(content: string, marker: string): { start: number; end: number } | null {
   const headings = [...content.matchAll(heading)];
   const matches = headings.flatMap((entry, index) => {
     const start = entry.index + entry[0].length;
     const end = headings[index + 1]?.index ?? content.length;
     return content.slice(entry.index, end).includes(marker) ? [{ start, end }] : [];
   });
-  if (matches.length !== 1 || find === replace) return null;
-  const { start, end } = matches[0];
+  return matches.length === 1 ? matches[0] : null;
+}
+
+export function extendJournalEntry(content: string, marker: string, addition: string): string | null {
+  const entry = findJournalEntry(content, marker);
+  if (!entry) return null;
+  const original = content.slice(entry.start, entry.end);
+  const newline = original.includes("\r\n") ? "\r\n" : "\n";
+  const paragraph = `${newline}${newline}  ${addition.replace(/\n/g, newline)}`;
+  const body = original.trimEnd();
+  if (body.endsWith(paragraph)) return content;
+  const end = entry.start + body.length;
+  return content.slice(0, end) + paragraph + content.slice(end);
+}
+
+export function correctJournalEntry(content: string, marker: string, find: string, replace: string): string | null {
+  const entry = findJournalEntry(content, marker);
+  if (!entry || find === replace) return null;
+  const { start, end } = entry;
   const original = content.slice(start, end);
   if (!original.includes(find)) return null;
   const corrected = original.replaceAll(find, () => replace);

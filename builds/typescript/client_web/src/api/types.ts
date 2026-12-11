@@ -124,10 +124,10 @@ export type ChatEvent =
   | DoneEvent;
 
 export type ContextWindowWarning = {
-  estimated_tokens: number;
-  budget_tokens: number;
-  ratio: number;
-  threshold: number;
+  estimated_tokens?: number;
+  budget_tokens?: number;
+  ratio?: number;
+  threshold?: number;
   managed: boolean;
   message: string;
 };

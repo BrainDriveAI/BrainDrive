@@ -246,12 +246,21 @@ describe("Expert page work", () => {
       expect(await readFile(path.join(root, file), "utf8")).toBe(old);
       expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ resource: "memory_file", resource_id: file, action: "write" }));
 
+      await expect(tool.execute(context, {
+        page_name: input.page_name, entry: "## 2026-12-10 - Progress\n\n- Entry: Counted the pots.",
+      })).rejects.toMatchObject({ code: "invalid_input" });
+      await expect(tool.execute(context, {
+        page_name: input.page_name, entry: "- Entry: Four pots are drying.", extend_entry_contains: "Checked the shelf.",
+      })).rejects.toMatchObject({ code: "invalid_input" });
+      expect(await readFile(path.join(root, file), "utf8")).toBe(old);
+      expect(await historyForPath(root, path.join(root, file))).toHaveLength(1);
+
       const lock = path.join(root, ".git/index.lock");
       await writeFile(lock, "", { flag: "wx" });
       await expect(tool.execute(context, input)).rejects.toThrow(/history/u);
       await rm(lock);
       expect(await readFile(path.join(root, file), "utf8")).toBe(old);
-      await expect(tool.execute(context, input)).resolves.toMatchObject({ path: file, page_change: {
+      await expect(tool.execute(context, { ...input, extend_entry_contains: null })).resolves.toMatchObject({ path: file, page_change: {
         page: "Clay Inventory", document: "Your Journal", change: input.entry,
       } });
       expect(await readFile(path.join(root, "documents", source, "journal.md"), "utf8")).toBe(old);
@@ -259,10 +268,30 @@ describe("Expert page work", () => {
       expect(await readFile(path.join(root, file), "utf8")).toContain("- Entry: Checked the shelf.");
       expect(await historyForPath(root, path.join(root, file))).toHaveLength(2);
 
+      const beforeExtension = await readFile(path.join(root, file), "utf8");
+      const extension = { page_name: input.page_name, entry: "Four pots are drying." };
+      await expect(tool.execute(context, { ...extension, extend_entry_contains: "- Entry:" })).rejects.toMatchObject({ code: "invalid_input" });
+      await expect(tool.execute(context, { ...extension, extend_entry_contains: "missing text" })).rejects.toMatchObject({ code: "invalid_input" });
+      expect(await readFile(path.join(root, file), "utf8")).toBe(beforeExtension);
+      const exactExtension = { ...extension, extend_entry_contains: "Counted fourteen unpainted pots." };
+      await expect(tool.execute(context, exactExtension)).resolves.toMatchObject({ path: file, page_change: {
+        page: input.page_name, document: "Your Journal", change: extension.entry,
+      } });
+      await expect(tool.execute(context, exactExtension)).resolves.toMatchObject({ path: file, status: "already_present" });
       const after = await readFile(path.join(root, file), "utf8");
+      expect(after).toBe(beforeExtension.replace("Check the labels.", "Check the labels.\n\n  Four pots are drying."));
+      expect(await historyForPath(root, path.join(root, file))).toHaveLength(3);
+
+      const quietExtension = { ...exactExtension, entry: "The shelf label helped.", show_change_notice: false };
+      await expect(tool.execute(context, quietExtension)).resolves.toEqual({ path: file, status: "saved" });
+      const afterQuiet = await readFile(path.join(root, file), "utf8");
+      expect(afterQuiet).toBe(after.replace("Four pots are drying.", "Four pots are drying.\n\n  The shelf label helped."));
+      await expect(tool.execute(context, quietExtension)).resolves.toEqual({ path: file, status: "already_present" });
+      expect(await historyForPath(root, path.join(root, file))).toHaveLength(4);
+
       await writeFile(manifest, JSON.stringify(pages.map((page) => ({ ...page, name: "Clay Inventory" }))));
       await expect(tool.execute(context, input)).rejects.toMatchObject({ code: "invalid_input" });
-      expect(await readFile(path.join(root, file), "utf8")).toBe(after);
+      expect(await readFile(path.join(root, file), "utf8")).toBe(afterQuiet);
     } finally {
       disableAuditFileSink();
       await rm(root, { recursive: true, force: true });
@@ -328,6 +357,42 @@ describe("Expert page work", () => {
     }
   });
 
+  it("can read the newest complete journal entries without changing the saved history", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-recent-page-journal-"));
+    const pageId = "10000000-0000-4000-8000-000000000004";
+    const page = `documents/${pageId}`;
+    const journal = `${page}/journal.md`;
+    const prefix = `# Your Journal\r\n\r\n${PAGE_JOURNAL_ANCHOR}\r\n\r\n`;
+    const newest = "## 2025-03-02 - Check-in\r\n\r\n- Entry: Two walks.\r\n  One was in the rain.\r\n\r\n";
+    const older = "## 2025-03-01 - Baseline\r\n\r\n- Entry: One walk.\r\n";
+    const read = pageWorkTools().find(({ name }) => name === "memory_read_page_journal")!;
+    try {
+      await mkdir(path.join(root, page), { recursive: true });
+      await writeFile(path.join(root, "documents/projects.json"), JSON.stringify([{ id: pageId, name: "Walking", expert_instance_id: pageId }]));
+      await writeFile(path.join(root, journal), prefix + newest + older);
+      await expect(read.execute(toolContext(root), { path: journal, recent_entries: 1 })).resolves.toMatchObject({
+        content: prefix + newest, older_entries_omitted: true,
+      });
+      await expect(read.execute(toolContext(root), { path: journal, recent_entries: 2 })).resolves.toMatchObject({
+        content: prefix + newest + older, older_entries_omitted: false,
+      });
+      await expect(read.execute(toolContext(root), { path: journal })).resolves.toEqual({
+        path: path.join(root, journal), content: prefix + newest + older,
+      });
+      await expect(read.execute(toolContext(root), { path: journal, recent_entries: 0 })).rejects.toMatchObject({
+        code: "invalid_input",
+      });
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(prefix + newest + older);
+
+      await writeFile(path.join(root, journal), prefix + newest + "## 2025-03-01 - Damaged older entry\r\n");
+      await expect(read.execute(toolContext(root), { path: journal, recent_entries: 1 })).resolves.toMatchObject({
+        journal_status: "needs_repair",
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("withholds an invalid journal from the model until an authorized repair preserves the original wording", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "bd-page-journal-"));
     const pageId = "10000000-0000-4000-8000-000000000002";
@@ -350,6 +415,42 @@ describe("Expert page work", () => {
       expect(repaired.indexOf(PAGE_JOURNAL_ANCHOR)).toBeLessThan(repaired.indexOf("## 2025"));
       expect(repaired).toContain("- Entry:");
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("saves a pending check-in in recovery without changing the unreadable Journal", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-journal-pending-recovery-"));
+    const pageId = "10000000-0000-4000-8000-000000000002";
+    const journal = `documents/${pageId}/journal.md`;
+    const unreadable = Buffer.from([0xff, 0x00, 0x61]);
+    const repair = pageWorkTools().find(({ name }) => name === "memory_repair_page_journal")!;
+    const args = { path: journal, pending_entry: "Set aside $80 for registration." };
+    try {
+      await mkdir(path.dirname(path.join(root, journal)), { recursive: true });
+      await writeFile(path.join(root, "documents/projects.json"), JSON.stringify([{ id: pageId, name: "Finance", expert_instance_id: pageId }]));
+      await writeFile(path.join(root, journal), unreadable);
+      await ensureGitReady(root);
+      await commitMemoryChange(root, "Record unreadable Journal fixture");
+      configureAuditFileSink(root);
+      const local = createLocalPaaAuthService(() => ({ actor_id: "owner", actor_type: "owner", created_at: new Date().toISOString() }), root);
+      const authorize = vi.fn(local.authorize);
+      const context: ToolContext = { ...toolContext(root), authService: { ...local, authorize },
+        paaAuthContext: await local.authenticate({ authentication_id: "test-auth", correlation_id: "test-correlation" }) };
+
+      await expect(repair.execute(toolContext(root), args)).rejects.toMatchObject({ code: "permission_denied" });
+      authorize.mockImplementationOnce(local.authorize).mockResolvedValueOnce({ allowed: false, reason: "policy_denied" });
+      await expect(repair.execute(context, args)).rejects.toMatchObject({ code: "permission_denied" });
+      const result = await repair.execute(context, args) as { recovery_path: string };
+      expect(result).toMatchObject({ status: "unreadable", pending_entry_saved: true });
+      expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ resource_id: result.recovery_path, action: "write" }));
+      const recovered = path.join(root, result.recovery_path);
+      expect(await readFile(recovered, "utf8")).toMatch(/## \d{4}-\d{2}-\d{2} - Check-in\n\n- Entry: Set aside \$80 for registration\./u);
+      await expect(repair.execute(context, args)).resolves.toEqual(result);
+      expect(await historyForPath(root, recovered)).toHaveLength(1);
+      expect(await readFile(path.join(root, journal))).toEqual(unreadable);
+    } finally {
+      disableAuditFileSink();
       await rm(root, { recursive: true, force: true });
     }
   });

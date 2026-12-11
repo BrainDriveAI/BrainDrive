@@ -103,7 +103,8 @@ vi.mock("../config.js", () => ({
   }),
 }));
 
-vi.mock("../tools.js", () => ({
+vi.mock("../tools.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../tools.js")>(),
   discoverTools: vi.fn(async () => []),
 }));
 
@@ -134,6 +135,7 @@ vi.mock("./memory-backup-scheduler.js", () => ({
 }));
 
 import { buildServer } from "./server.js";
+import { discoverTools } from "../tools.js";
 import {
   loadPreferences as loadPreferencesConfigMock,
   buildBootstrapPrompt as buildBootstrapPromptConfigMock,
@@ -1368,6 +1370,68 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     const unknown = await send("Hello.");
     expect(unknown.body).toContain('"code":"context_limit_unknown"');
     expect(dispatched).toHaveLength(2);
+  });
+
+  it("omits older history before a continuation and preserves the full live tool result", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "4096");
+    vi.stubEnv("BRAINDRIVE_CONTEXT_RESPONSE_HEADROOM_TOKENS", "512");
+    const content = "synthetic tool result ".repeat(450);
+    const read = vi.fn(async () => ({ content }));
+    vi.mocked(discoverTools).mockResolvedValueOnce([{
+      name: "read_fixture", description: "Read a synthetic fixture.", readOnly: true,
+      requiresApproval: false, inputSchema: { type: "object" }, execute: read,
+    }]);
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: { base_url: "https://provider.example/v1", model: "fixture-model", api_key_env: "TEST_API_KEY" },
+    });
+    const dispatched: Array<Array<{ role: string; content: string; tool_call_id?: string }>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      dispatched.push(JSON.parse(String(init?.body)).messages);
+      if (dispatched.length === 3) {
+        const tool_calls = [{
+          index: 0, id: "read-1", type: "function",
+          function: { name: "read_fixture", arguments: "{}" },
+        }];
+        return new Response(
+          `data: ${JSON.stringify({ choices: [{ delta: { tool_calls }, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`,
+          { headers: { "content-type": "text/event-stream" } }
+        );
+      }
+      return streamingProviderResponse();
+    }));
+    const send = (content: string, conversation?: string) => context!.app.inject({
+      method: "POST",
+      url: "/message",
+      headers: { ...localOwnerAdminHeaders(), ...(conversation ? { "x-conversation-id": conversation } : {}) },
+      payload: { content },
+    });
+
+    const oldest = "older words ".repeat(850) + "END OF OLDER TURN";
+    const first = await send(oldest);
+    expect(first.body).toContain("event: done");
+    const conversation = first.headers["x-conversation-id"] as string;
+    expect((await send("Keep this recent turn.", conversation)).body).toContain("event: done");
+
+    const continued = await send("Read the fixture.", conversation);
+    expect(continued.body).toContain("event: done");
+    expect(continued.body).not.toContain("event: error");
+    expect(continued.body).toContain('"omitted_turn_count":1');
+    expect(continued.body.indexOf("event: context_notice")).toBeGreaterThan(continued.body.indexOf("event: tool-result"));
+    expect(continued.body.indexOf("event: context_notice")).toBeLessThan(continued.body.indexOf("event: text-delta"));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(dispatched).toHaveLength(4);
+    expect(dispatched[2]?.[1]?.content).toBe(oldest);
+    expect(dispatched[3]?.slice(1)).toEqual([
+      { role: "user", content: "Keep this recent turn." },
+      { role: "assistant", content: "Done." },
+      { role: "user", content: "Read the fixture." },
+      expect.objectContaining({ role: "assistant", tool_calls: [expect.objectContaining({ id: "read-1" })] }),
+      { role: "tool", tool_call_id: "read-1", content: JSON.stringify({ status: "ok", output: { content } }) },
+    ]);
+    const saved = await readFile(path.join(context.tempRoot, "memory", "conversations", conversation + ".md"), "utf8");
+    expect(saved).toContain(oldest);
+    expect(saved).toContain(content);
   });
 
   it("flushes chat headers and records every timing phase before a delayed provider delta", async () => {
