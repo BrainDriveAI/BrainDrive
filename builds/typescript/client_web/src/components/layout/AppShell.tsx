@@ -8,7 +8,7 @@ import { buildInterfaceContext, type InterfaceDocumentState } from "@/api/interf
 import type { GatewayOnboardingStatus } from "@/api/types";
 import ChatPanel from "@/components/chat/ChatPanel";
 import DocumentView from "@/components/document/DocumentView";
-import { ExpertPage, ExpertReviewCard, ExpertSavedNotice, isExpertShareCommand, ShareExpertCard, type ExpertPageView } from "@/components/experts/ExpertPage";
+import { ExpertPage, ExpertReviewCard, isExpertShareCommand, ShareExpertCard, type ExpertPageView } from "@/components/experts/ExpertPage";
 import SettingsModal from "@/components/settings/SettingsModal";
 import { useProjects } from "@/hooks/useProjects";
 import { ROOT_AGENT_PROJECT_ID, isRootAgentProjectId } from "@/lib/rootAgent";
@@ -52,8 +52,7 @@ export default function AppShell({
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [modelSetupNeeded, setModelSetupNeeded] = useState(false);
   const [expertView, setExpertView] = useState<ExpertPageView>("chat");
-  const [savedExpertPages, setSavedExpertPages] = useState<ReadonlySet<string>>(() => new Set());
-  const [updatedExpertInstructions, setUpdatedExpertInstructions] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [manuallySavedExperts, setManuallySavedExperts] = useState<ReadonlySet<string>>(() => new Set());
   const [startingExpert, setStartingExpert] = useState(false);
   const [writingExpertDraft, setWritingExpertDraft] = useState(false);
   const [modelSetupPage, setModelSetupPage] = useState<string | null>(null);
@@ -102,12 +101,8 @@ export default function AppShell({
   };
   const chatDraftKey = selectedProjectId ?? null;
   const isExpertPage = selectedProject?.expertInstanceId !== undefined;
-  const updatedInstructions = selectedProject ? updatedExpertInstructions.get(selectedProject.id) : undefined;
   const showShareReview = shareReview && shareReview.pageId === selectedProject?.id;
-  const showSavedNotice = Boolean(selectedProject?.expertInstanceId && savedExpertPages.has(selectedProject.id));
-  const liveReviewOutcome = showShareReview ? undefined
-    : updatedInstructions ? `Updated: ${updatedInstructions}`
-    : showSavedNotice ? "Your Expert is saved." : undefined;
+  const manualExpertSaved = Boolean(selectedProject?.expertInstanceId && manuallySavedExperts.has(selectedProject.id));
   const blankInterview = startingExpert || Boolean(activeConversationId);
   const showModelSetupReply = modelSetupNeeded && modelSetupPage === (selectedProjectId ?? ROOT_AGENT_PROJECT_ID);
 
@@ -320,11 +315,6 @@ export default function AppShell({
     }
   }
 
-  function confirmExpertSave(pageId: string) {
-    refreshProjects();
-    setSavedExpertPages((pages) => new Set([...pages, pageId]));
-  }
-
   function handleExpertInstalled() {
     refreshProjects();
     setModelSetupPage(null);
@@ -435,7 +425,8 @@ export default function AppShell({
         setWritingExpertDraft(false);
       }}
       onCreated={() => {
-        confirmExpertSave(selectedProject.id);
+        setManuallySavedExperts((pages) => new Set([...pages, selectedProject.id]));
+        refreshProjects();
         void refreshSelectedProjectFiles().catch(() => {});
       }}
       onInstall={() => {
@@ -592,10 +583,7 @@ export default function AppShell({
               draftKey={chatDraftKey}
               isEmpty={activeConversationId === null}
               onConversationComplete={handleConversationComplete}
-              onExpertDraftSaved={confirmExpertSave}
-              onExpertInstructionsChanged={(pageId, wording) => {
-                setUpdatedExpertInstructions((changes) => new Map(changes).set(pageId, wording));
-              }}
+              onExpertDraftSaved={refreshProjects}
               messageMetadata={messageMetadata}
               contentOverride={documentContent ?? expertContent}
               showCurrentPlace={!isExpertPage}
@@ -608,14 +596,10 @@ export default function AppShell({
                   setModelSetupPage(null);
                 },
               } : undefined}
-              liveReviewOutcome={liveReviewOutcome}
+              manualExpertSaved={manualExpertSaved}
               onOpenExpertSettings={selectedProject?.expertInstanceId ? openExpertSettings : undefined}
               hostContent={showShareReview ? (
                 <ShareExpertCard page={selectedProject} review={shareReview.review} onCancel={() => setShareReview(null)} />
-              ) : updatedInstructions ? (
-                <p role="status" className="whitespace-pre-wrap break-words text-sm text-bd-text-primary">{liveReviewOutcome}</p>
-              ) : showSavedNotice ? (
-                <ExpertSavedNotice onOpenSettings={openExpertSettings} />
               ) : modelSetupReply}
               onComposerCommand={expertView === "chat" && !activeFile ? handleComposerCommand : undefined}
               canSaveExpertSkill={Boolean(selectedProject?.expertInstanceId && expertView === "chat" && !activeFile)}

@@ -6,7 +6,6 @@ import { storedExpertSkillNotice, storedPageWorkNotice } from "@/api/page-work-n
 import { ChatTurnError, type ChatTurnFailure, type ConversationReview } from "@/api/types";
 import { useGatewayChat } from "@/api/useGatewayChat";
 import ExpertCreationForm, { type ExpertCreationOptions } from "@/components/experts/ExpertCreateIntro";
-import { ExpertReviewCard, ExpertSavedNotice } from "@/components/experts/ExpertPage";
 import { isRootAgentProjectId } from "@/lib/rootAgent";
 import { expertSkillAction } from "@/lib/expert-skill-command";
 import { projectDisplayLabel } from "@/components/layout/sidebar-labels";
@@ -47,7 +46,6 @@ type ChatPanelProps = {
   isEmpty?: boolean;
   onConversationComplete?: (conversationId: string) => void;
   onExpertDraftSaved?: (pageId: string) => void;
-  onExpertInstructionsChanged?: (pageId: string, wording: string) => void;
   messageMetadata?: Record<string, unknown>;
   contentOverride?: ReactNode;
   showCurrentPlace?: boolean;
@@ -55,7 +53,7 @@ type ChatPanelProps = {
   emptyContent?: ReactNode;
   expertCreation?: ExpertCreationOptions;
   hostContent?: ReactNode;
-  liveReviewOutcome?: string;
+  manualExpertSaved?: boolean;
   onOpenExpertSettings?: () => void;
   onComposerCommand?: (message: string, includesTransferredText: boolean) => boolean;
   onSendMessage?: () => boolean | void;
@@ -64,19 +62,52 @@ type ChatPanelProps = {
 };
 
 function mapConversationMessages(conversation: ConversationDetail): Message[] {
-  return conversation.messages.flatMap<Message>((message, index) => {
+  const reviews = new Map<number, Message[]>();
+  const sortedReviews = [...(conversation.reviews ?? [])].sort((a, b) => a.decided_at.localeCompare(b.decided_at));
+  for (const review of sortedReviews) {
+    const resultIndex = review.decision === "approved" ? conversation.messages.findIndex((message) =>
+      message.role === "tool" && message.id === review.tool_call_id
+      && message.timestamp !== undefined && message.timestamp >= review.decided_at) : -1;
+    const nextIndex = resultIndex >= 0 ? resultIndex + 1 : conversation.messages.findIndex((message) =>
+      message.timestamp !== undefined && message.timestamp > review.decided_at);
+    const index = nextIndex >= 0 ? nextIndex : conversation.messages.length;
+    const content = savedReviewText(review, conversation.messages[resultIndex]?.content);
+    const savedExpert = review.tool_name === "expert_save_draft" && content === "Your Expert is saved.";
+    const notice: Message = {
+      id: `review-${review.request_id}`,
+      role: "notice",
+      content,
+      label: reviewLabel(review.tool_name),
+      presentation: savedExpert ? "expert-saved" : "review",
+    };
+    const notices = reviews.get(index);
+    if (notices) notices.push(notice);
+    else reviews.set(index, [notice]);
+  }
+
+  let expertSavedThisTurn = false;
+  const messages = conversation.messages.flatMap<Message>((message, index) => {
     const id = `${conversation.id}-${index + 1}`;
+    const notices = reviews.get(index) ?? [];
+    if (message.role === "user") {
+      expertSavedThisTurn = false;
+      return [...notices, { id, role: message.role, content: message.content }];
+    }
+    if (notices.some((notice) => notice.role === "notice" && notice.presentation === "expert-saved")) {
+      expertSavedThisTurn = true;
+    }
     if (message.role === "tool") {
       const skill = storedExpertSkillNotice(message.content);
-      if (skill) return [{ id, role: "notice", label: "Saved Expert skill", content: skill }];
+      if (skill) return [...notices, { id, role: "notice", label: "Saved Expert skill", content: skill }];
       const content = storedPageWorkNotice(message.content);
-      return content ? [{ id, role: "notice", content }] : [];
+      return content ? [...notices, { id, role: "notice", content }] : notices;
     }
-    if (message.role === "user" || message.role === "assistant") {
-      return [{ id, role: message.role, content: message.content }];
+    if (message.role === "assistant" && !expertSavedThisTurn) {
+      return [...notices, { id, role: message.role, content: message.content }];
     }
-    return [];
+    return notices;
   });
+  return [...messages, ...(reviews.get(conversation.messages.length) ?? [])];
 }
 
 function focusReviewHeading(heading: HTMLHeadingElement | null): void {
@@ -89,16 +120,14 @@ function reviewLabel(toolName: string): string {
   return "Review tool action";
 }
 
-function savedReviewText(review: ConversationReview, conversation: ConversationDetail): string {
+function savedReviewText(review: ConversationReview, result: string | undefined): string {
   if (review.decision === "cancelled") return "Review cancelled. No changes were made.";
   if (review.decision === "expired") return "Review expired. No changes were made.";
   if (review.decision === "denied") return "Review declined. No changes were made.";
 
-  const result = conversation.messages.find((message) => message.role === "tool" &&
-    message.id === review.tool_call_id && message.timestamp && message.timestamp >= review.decided_at);
-  if (result) {
+  if (result !== undefined) {
     try {
-      const toolResult = JSON.parse(result.content);
+      const toolResult = JSON.parse(result);
       if (toolResult.status === "ok") {
         if (review.tool_name === "expert_save_draft" && toolResult.output?.saved === true) return "Your Expert is saved.";
         if (review.tool_name === "expert_change_instructions" && typeof toolResult.output?.updated === "string") {
@@ -139,7 +168,6 @@ export default function ChatPanel({
   isEmpty = false,
   onConversationComplete,
   onExpertDraftSaved,
-  onExpertInstructionsChanged,
   messageMetadata,
   contentOverride,
   showCurrentPlace = true,
@@ -147,7 +175,7 @@ export default function ChatPanel({
   emptyContent,
   expertCreation,
   hostContent,
-  liveReviewOutcome,
+  manualExpertSaved,
   onOpenExpertSettings,
   onComposerCommand,
   canSaveExpertSkill,
@@ -185,7 +213,6 @@ export default function ChatPanel({
     projectId: activeProjectId ?? null,
     draftKey,
     onExpertDraftSaved,
-    onExpertInstructionsChanged,
     initialMessages: historyMessages
   });
 
@@ -302,19 +329,16 @@ export default function ChatPanel({
         ? "The model connection was interrupted. Try again, or open BrainDrive settings if this keeps happening."
         : "The model connection was interrupted. Check BrainDrive settings or continue from your conversation."
       : visibleChatError;
-  const archivedReviews = history?.id === activeConversationId && history?.reviews
-    ? history.reviews.map((review) => ({ review, text: savedReviewText(review, history) }))
-    : [];
-  const liveReviewCopy = liveReviewOutcome
-    ? [...archivedReviews].reverse().find(({ text }) => text === liveReviewOutcome)
-    : undefined;
   const shouldShowConversation = contentOverride === undefined;
   const creation = shouldShowConversation ? expertCreation : undefined;
   const draftReview = creation ? pendingApprovals.find((approval) => approval.toolName === "expert_save_draft") : undefined;
   const otherApprovals = pendingApprovals.filter((approval) => approval !== draftReview);
   const restoringCreation = Boolean(activeConversationId && !lastUserMessage && !historyError && history?.id !== activeConversationId);
   const showBottomComposer = showComposer && !creation;
-  const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading && !hostContent && !creation;
+  const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading && !hostContent && !manualExpertSaved && !creation;
+  const chatMessages: Message[] = manualExpertSaved
+    ? [{ id: "manual-expert-save", role: "notice", presentation: "expert-saved", content: "Your Expert is saved." }, ...messages]
+    : messages;
 
   function resetErrorPresentation() {
     setHistoryError(null);
@@ -419,9 +443,10 @@ export default function ChatPanel({
             />
           ) : (
             <MessageList
-              messages={creation ? [] : messages}
+              messages={creation ? [] : chatMessages}
               isTyping={!creation && showTypingFeedback}
               typingStatus={typingStatus}
+              onOpenExpertSettings={onOpenExpertSettings}
             >
               {creation ? (
                 <ExpertCreationForm key={activeProjectId} {...creation}
@@ -429,13 +454,6 @@ export default function ChatPanel({
                   review={draftReview} onSend={sendMessage} onDecide={resolveApproval} />
               ) : null}
               {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
-              {archivedReviews.filter((entry) => entry !== liveReviewCopy && (!creation || entry.review.tool_name !== "expert_save_draft")).map(({ review, text }) =>
-                review.tool_name === "expert_save_draft" && text === "Your Expert is saved." && onOpenExpertSettings
-                  ? <ExpertSavedNotice key={review.request_id} onOpenSettings={onOpenExpertSettings} />
-                  : <ExpertReviewCard key={review.request_id} label={reviewLabel(review.tool_name)} tone="plain">
-                      <p role="status" className="whitespace-pre-wrap break-words">{text}</p>
-                    </ExpertReviewCard>
-              )}
               {otherApprovals.map((approval) => {
                 const draft = approval.toolName === "expert_save_draft";
                 const instructionChange = approval.toolName === "expert_change_instructions";

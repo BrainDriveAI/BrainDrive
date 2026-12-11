@@ -45,7 +45,7 @@ function replyTo(messages) {
     const saved = messages.slice(lastUser + 1).find((message) => message.tool_call_id === "fixture-expert-draft");
     if (saved) {
       const result = JSON.parse(saved.content);
-      return { role: "assistant", content: result.output?.saved ? "You can give it some workshop notes to try it out." : "We can keep working on the draft." };
+      return { role: "assistant", content: result.output?.saved ? "Your Expert draft is ready for review." : "We can keep working on the draft." };
     }
     return toolCall("fixture-expert-draft", "expert_save_draft", {
       name: expertName,
