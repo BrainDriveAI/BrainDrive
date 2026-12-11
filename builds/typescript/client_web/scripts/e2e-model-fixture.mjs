@@ -4,7 +4,7 @@ import { buffer } from "node:stream/consumers";
 const model = "braindrive-e2e";
 const restorePrompt = /^Restore the previous saved version of (documents\/[0-9a-f-]+\/plan\.md)\.$/u;
 const updatePrompt = /^Change the temporary plan in (documents\/[0-9a-f-]+\/plan\.md) because Wednesday works better\.$/u;
-const createPrompt = /^Write it now\. Name it (Planning Fixture [A-Za-z ]+ Run [0-9]+) and give me a single next step\.$/u;
+const revisePrompt = /^Please revise my Expert draft with this feedback and show me the updated draft\.\n\nRename it (Planning Fixture [A-Za-z ]+ Run [0-9]+) and include a due date for every action\.$/u;
 
 function toolCall(id, name, input) {
   return { role: "assistant", content: null, tool_calls: [
@@ -16,9 +16,31 @@ function replyTo(messages) {
   const lastUser = messages.findLastIndex((message) => message.role === "user");
   const prompt = messages[lastUser]?.content ?? "";
   if (prompt === "Help me turn workshop notes into a short plan.") {
+    if (messages.some((message) => message.role === "system" && /Read documents\/[^/]+\/AGENT\.md first/u.test(message.content))) {
+      return { role: "assistant", content: "The request included project file instructions for an empty page." };
+    }
     return { role: "assistant", content: "What should each plan include?" };
   }
-  const expertName = createPrompt.exec(prompt)?.[1];
+  if (prompt === "Give me one next step and its owner, and help me write a follow-up email.") {
+    return { role: "assistant", content: [
+      "I’ll give you a skill for action plans and a skill for follow-up emails.",
+      "For example, Ana’s café workshop ran 9–10 — start with the next action.",
+      ...Array.from({ length: 24 }, (_, index) => `Example ${index + 1}. Turn a workshop note into a task that names an owner and due date.`),
+    ].join("\n\n") };
+  }
+  if (prompt === "Turn this note into an action plan: Lee will pick the next workshop date by Friday.") {
+    const inventory = messages.filter((message) => message.role === "system").map((message) => message.content).join("\n");
+    const skillPath = /plugins\/[0-9a-f-]+\/package\/skills\/workshop-action-plan\/SKILL\.md/u.exec(inventory)?.[0];
+    const skillRead = messages.slice(lastUser + 1).find((message) => message.tool_call_id === "fixture-workshop-skill");
+    if (skillPath && !skillRead) return toolCall("fixture-workshop-skill", "memory_read", { path: skillPath });
+    const skill = skillRead ? JSON.parse(skillRead.content) : null;
+    const used = skill?.status === "ok" && skill.output?.content?.includes("Include a due date for every action.");
+    return { role: "assistant", content: used
+      ? "Next step: Lee picks the next workshop date by Friday."
+      : "The reviewed action-plan skill was unavailable." };
+  }
+  const revisedName = revisePrompt.exec(prompt)?.[1];
+  const expertName = revisedName ?? (prompt === "Please draft my Expert now." ? "Workshop Planner" : null);
   if (expertName) {
     const saved = messages.slice(lastUser + 1).find((message) => message.tool_call_id === "fixture-expert-draft");
     if (saved) {
@@ -28,7 +50,22 @@ function replyTo(messages) {
     return toolCall("fixture-expert-draft", "expert_save_draft", {
       name: expertName,
       description: "Turns workshop notes into a short plan.",
-      instructions: "Turn the owner's workshop notes into a short plan with one concrete next step.",
+      instructions: "Help the owner follow through after workshops. Flag missing facts.",
+      skills: [
+        {
+          name: "Workshop action plan",
+          description: "Use when turning workshop notes into an action plan.",
+          instructions: revisedName
+            ? "List one next step and its owner. Include a due date for every action."
+            : ["List one next step and its owner.", ...Array.from({ length: 24 }, (_, index) =>
+              `Example ${index + 1}. Use the owner and dates in the notes, and flag any gaps.`)].join("\n"),
+        },
+        {
+          name: "Workshop follow-up email",
+          description: "Use when writing a follow-up email after a workshop.",
+          instructions: "Draft a short email with a subject, decisions, and confirmed actions.",
+        },
+      ],
       work: {
         goal: "Turn workshop notes into an actionable plan.",
         first_step: "Share notes from one workshop.",

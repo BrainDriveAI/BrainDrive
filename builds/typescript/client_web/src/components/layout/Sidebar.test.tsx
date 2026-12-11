@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { Project } from "@/types/ui";
@@ -66,12 +66,14 @@ describe("Sidebar", () => {
     expect(profile).toHaveFocus();
   });
 
-  it.each([false, true])("only lists Expert pages and Your Agent when collapsed=%s", (isCollapsed) => {
+  it.each([false, true])("lists Experts and groups drafts on Home when collapsed=%s", (isCollapsed) => {
     render(<Sidebar {...baseProps} isCollapsed={isCollapsed} />);
 
     expect(screen.getByRole("button", { name: "Your Agent" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Finance" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Draft page" })).toBeInTheDocument();
+    const drafts = within(screen.getByRole("group", { name: "Drafts" }));
+    expect(drafts.getByRole("button", { name: "Draft page" })).toBeInTheDocument();
+    expect(drafts.queryByRole("button", { name: "Finance" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Career" })).not.toBeInTheDocument();
   });
 

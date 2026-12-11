@@ -1,68 +1,211 @@
-import { Check, Sparkles } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Sparkles } from "lucide-react";
+import { useId, useState, type FormEvent } from "react";
 
-const capabilities = [
-  "Follow your instructions: what it's for, how it works with you, how it talks",
-  "Work from files you give it, like a price list, your notes or a checklist",
-  "Learn how you like a task done and do it that way every time",
-  "Use what's already in your BrainDrive.",
-];
+import type { PendingApproval } from "@/api/types";
+import MarkdownContent from "@/components/markdown/MarkdownContent";
+import type { Message } from "@/types/ui";
+
+export type ExpertCreationOptions = {
+  onBack: () => void;
+  onOpenSettings?: () => void;
+};
+
+type ExpertCreationFormProps = ExpertCreationOptions & {
+  messages: Message[];
+  restoring: boolean;
+  working: boolean;
+  review?: PendingApproval;
+  onSend: (message: string) => boolean;
+  onDecide: (requestId: string, decision: "approved" | "denied") => Promise<void>;
+};
+
+const focus = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bd-amber";
+const secondary = `inline-flex min-h-11 items-center justify-center rounded-lg border border-bd-border px-4 text-sm font-medium text-bd-text-primary hover:bg-bd-bg-hover disabled:opacity-50 ${focus}`;
+const primary = `inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-bd-amber px-4 text-sm font-semibold text-bd-bg-primary hover:bg-bd-amber-hover disabled:opacity-50 ${focus}`;
+const actions = "sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-bd-border bg-bd-bg-secondary py-3";
+const phases = ["Describe", "Shape", "Review"];
+const draftRequest = "Please draft my Expert now.";
 
 function focusHeading(heading: HTMLHeadingElement | null) {
-  heading?.focus({ preventScroll: true });
+  heading?.focus();
 }
 
-export default function ExpertCreateIntro({ entry, onOpenSettings }: {
-  entry: "create" | "typed";
-  onOpenSettings?: () => void;
-}) {
+export default function ExpertCreationForm({
+  messages, restoring, working, review, onSend, onDecide, onBack, onOpenSettings,
+}: ExpertCreationFormProps) {
+  const inputId = useId();
+  const [answer, setAnswer] = useState("");
+  const [revising, setRevising] = useState(false);
+  const [decision, setDecision] = useState<"approved" | "denied" | null>(null);
+  const [decisionError, setDecisionError] = useState(false);
+  const [workingLabel, setWorkingLabel] = useState("BrainDrive is preparing the next step…");
+  const recentMessages = [...messages].reverse();
+  const lastAnswer = recentMessages.find((message) => message.role === "user");
+  const lastReply = recentMessages.find((message) => message.role === "assistant");
+  const showReply = Boolean(lastReply && !revising && !review && !working);
+  const previousMessages = messages.filter((message) => message.role !== "notice" && (!showReply || message.id !== lastReply?.id));
+  const latestTurnStart = lastAnswer ? messages.lastIndexOf(lastAnswer) : -1;
+  const saveFailed = messages.slice(latestTurnStart + 1).some((message) =>
+    message.role === "notice" && message.content === "BrainDrive couldn’t save this Expert.");
+  const phase = review ? 2 : lastAnswer ? 1 : 0;
+  const started = Boolean(lastAnswer);
+  const busy = working || restoring || decision !== null;
+
+  function send(message: string, label: string) {
+    if (busy || !onSend(message)) return;
+    setWorkingLabel(label);
+    setAnswer("");
+    setRevising(false);
+  }
+
+  function submitAnswer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const text = answer.trim();
+    if (!text) return;
+    if (revising) {
+      send(`Please revise my Expert draft with this feedback and show me the updated draft.\n\n${text}`, "Preparing your revised draft…");
+    } else {
+      send(text, "BrainDrive is preparing the next step…");
+    }
+  }
+
+  function requestDraft() {
+    const text = answer.trim();
+    send(text ? `${draftRequest} Please include this detail.\n\n${text}` : draftRequest, "Preparing your Expert draft…");
+  }
+
+  async function decide(action: "approved" | "denied") {
+    if (!review || decision) return;
+    setDecision(action);
+    setDecisionError(false);
+    try {
+      await onDecide(review.requestId, action);
+      setWorkingLabel(action === "approved" ? "Saving your Expert…" : "Opening the draft for changes…");
+      if (action === "denied") setRevising(true);
+    } catch {
+      setDecisionError(true);
+    } finally {
+      setDecision(null);
+    }
+  }
+
+  const fieldLabel = revising ? "What would you like to change?"
+    : started ? "Your answer" : "What should this Expert help you do?";
+
   return (
-    <section aria-label="Create an Expert" className="space-y-4 rounded-xl border border-bd-border bg-bd-bg-secondary p-4 sm:p-6">
-      <div className="flex items-start gap-3">
-        <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-bd-bg-tertiary text-bd-amber">
-          <Sparkles size={19} strokeWidth={1.5} aria-hidden="true" />
+    <section aria-label="Create an Expert" className="space-y-5 rounded-2xl border border-bd-border bg-bd-bg-secondary p-5 sm:space-y-6 sm:p-8">
+      {!started && !restoring ? <button type="button" onClick={onBack}
+        className={`inline-flex min-h-11 items-center gap-2 rounded-md pr-2 text-sm text-bd-text-secondary hover:text-bd-text-primary ${focus}`}>
+        <ArrowLeft size={16} aria-hidden="true" /> Back to setup
+      </button> : null}
+      <div className="flex items-start gap-4">
+        <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-bd-amber/10 text-bd-amber">
+          <Sparkles size={21} strokeWidth={1.5} aria-hidden="true" />
         </span>
         <div className="space-y-1">
-          <p className="text-xs font-medium text-bd-text-secondary">From BrainDrive</p>
-          <h1 tabIndex={-1} ref={entry === "create" ? focusHeading : undefined}
-            className="font-heading text-xl font-semibold text-bd-text-heading sm:text-2xl">
+          <h1 tabIndex={-1} ref={focusHeading} className="font-heading text-2xl font-semibold text-bd-text-heading sm:text-3xl">
             Create an Expert
           </h1>
+          {!started && !restoring ? <p className="max-w-lg text-sm leading-relaxed text-bd-text-secondary">
+            BrainDrive will turn the work you describe into skills you can review before saving.
+          </p> : null}
         </div>
       </div>
-      <div className="space-y-3 text-sm leading-relaxed text-bd-text-primary">
-        <p>{entry === "typed"
-          ? "Got it. Here's what an Expert can do today:"
-          : "Let's create your Expert. Here's what an Expert can do today:"}</p>
-        <ul className="grid gap-x-5 gap-y-2 sm:grid-cols-2">
-          {capabilities.map((capability) => (
-            <li key={capability} className="flex items-start gap-2">
-              <Check size={15} aria-hidden="true" className="mt-1 shrink-0 text-bd-amber" />
-              <span>{capability}</span>
-            </li>
-          ))}
-        </ul>
-        <div className="border-t border-bd-border pt-3 text-bd-text-secondary">
-          <p>Coming later: looking things up on the web, connecting to your other apps, and working on its own.</p>
-          <a href="https://community.braindrive.ai" target="_blank" rel="noreferrer"
-            className="inline-flex items-center rounded-sm py-1 text-bd-amber underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bd-amber">
-            BrainDrive community forum
-          </a>
-        </div>
-      </div>
-      {entry === "create" ? (
-        <div className="space-y-1 rounded-lg bg-bd-bg-tertiary p-3 sm:p-4">
-          <p className="font-heading text-base font-semibold text-bd-text-heading">What would you like it to help with?</p>
-          <p className="text-sm leading-relaxed text-bd-text-secondary">For example, “Help me turn my meeting notes into a short list of next steps.”</p>
-        </div>
-      ) : null}
-      {onOpenSettings ? (
-        <div className="space-y-2 border-t border-bd-border pt-3 text-sm text-bd-text-primary">
-          <p>Set up a model in BrainDrive Settings to continue the interview.</p>
-          <button type="button" onClick={onOpenSettings}
-            className="min-h-11 rounded-lg border border-bd-border px-4 py-2 text-sm hover:bg-bd-bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-bd-amber">
-            Open Settings
-          </button>
-        </div>
+      <ol aria-label="Expert creation progress" className="grid grid-cols-3 gap-2 text-sm">
+        {phases.map((label, index) => (
+          <li key={label} aria-current={index === phase ? "step" : undefined}
+            className={`flex flex-wrap items-center gap-1.5 rounded-lg border px-2 py-2 sm:px-3 ${index === phase
+              ? "border-bd-amber/50 bg-bd-amber/10 font-semibold text-bd-text-heading"
+              : "border-bd-border text-bd-text-secondary"}`}>
+            {index < phase ? <Check size={14} aria-hidden="true" className="text-bd-amber" /> : null}
+            {label}
+          </li>
+        ))}
+      </ol>
+      {review ? (
+        <section key={review.requestId} aria-label="Review Expert draft" className="space-y-4">
+          <div className="space-y-1">
+            <h2 ref={focusHeading} tabIndex={-1} className="font-heading text-lg font-semibold text-bd-text-heading">Review your draft</h2>
+            <p className="text-sm leading-relaxed text-bd-text-secondary">Review the skills, shared instructions, and starting plan.</p>
+          </div>
+          <div role="region" aria-label="Expert draft"
+            className="whitespace-pre-wrap break-words rounded-xl border border-bd-border bg-bd-bg-primary p-4 text-sm leading-relaxed text-bd-text-primary">
+            {review.summary}
+          </div>
+          <div className={actions}>
+            <button type="button" className={primary} disabled={decision !== null} onClick={() => void decide("approved")}>
+              {decision === "approved" ? "Saving…" : "Save Expert"}
+            </button>
+            <button type="button" className={secondary} disabled={decision !== null} onClick={() => void decide("denied")}>Request changes</button>
+          </div>
+          {decisionError ? <p role="alert" className="text-sm text-red-400">BrainDrive couldn’t record your choice. Try again.</p> : null}
+        </section>
+      ) : restoring || (working && !revising) ? (
+        <p role="status" className="rounded-xl border border-bd-border bg-bd-bg-primary p-4 text-sm text-bd-text-secondary">
+          {restoring ? "Loading your answers…" : workingLabel}
+        </p>
+      ) : (
+        <form onSubmit={submitAnswer} className="space-y-4">
+          {started && showReply && lastReply ? (
+            <div className="rounded-xl border border-bd-border bg-bd-bg-primary p-4">
+              <h2 key={lastReply.id} ref={focusHeading} tabIndex={-1} className="mb-2 text-sm font-semibold text-bd-text-heading">
+                From BrainDrive
+              </h2>
+              <div className="prose-bd break-words text-sm leading-relaxed text-bd-text-primary">
+                <MarkdownContent content={lastReply.content} />
+              </div>
+            </div>
+          ) : null}
+          {revising ? <h2 ref={focusHeading} tabIndex={-1} className="font-heading text-lg font-semibold text-bd-text-heading">
+            Revise the draft
+          </h2> : null}
+          {revising && working ? <p role="status" className="text-sm text-bd-text-secondary">Opening the draft for changes…</p> : null}
+          {saveFailed ? (
+            <p role="alert" className="text-sm text-red-400">BrainDrive couldn’t save this Expert. Draft it again to retry.</p>
+          ) : null}
+          <div className="space-y-2">
+            <label htmlFor={inputId} className="block text-sm font-semibold text-bd-text-heading">{fieldLabel}</label>
+            <textarea id={inputId} rows={started ? 3 : 4} required value={answer}
+              onChange={(event) => setAnswer(event.target.value)}
+              placeholder={revising ? "For example, include a due date for each action."
+                : started ? undefined : "For example, turn my meeting notes into a short list of next steps."}
+              className={`block w-full resize-y rounded-xl border border-bd-border bg-bd-bg-primary px-4 py-3 text-base leading-relaxed text-bd-text-primary placeholder:text-bd-text-muted ${focus}`} />
+            {started && !revising && !onOpenSettings ? (
+              <p className="text-sm text-bd-text-secondary">Answer to refine your Expert, or draft it with what you’ve shared.</p>
+            ) : null}
+          </div>
+          <div className={actions}>
+            {onOpenSettings ? (
+              <>
+                <button type="button" onClick={onOpenSettings} className={secondary}>Open Settings</button>
+                <p className="text-sm text-bd-text-secondary">Set up a model to continue.</p>
+              </>
+            ) : (
+              <>
+                <button type="submit" disabled={busy || !answer.trim()} className={primary}>
+                  {revising ? "Update draft" : started ? "Continue" : "Continue with BrainDrive"}
+                  <ArrowRight size={16} aria-hidden="true" />
+                </button>
+                {started && !revising ? (
+                  <button type="button" disabled={busy} className={secondary} onClick={requestDraft}>Draft Expert</button>
+                ) : null}
+              </>
+            )}
+          </div>
+        </form>
+      )}
+      {previousMessages.length > 0 ? (
+        <details className="rounded-lg border border-bd-border px-3 py-2 text-sm text-bd-text-secondary">
+          <summary className={`cursor-pointer rounded-sm py-1 ${focus}`}>Previous answers</summary>
+          <ol className="mt-2 space-y-3 border-t border-bd-border py-2">
+            {previousMessages.map((message) => (
+              <li key={message.id}>
+                <p className="font-semibold text-bd-text-heading">{message.role === "user" ? "You" : "BrainDrive"}</p>
+                <p className="whitespace-pre-wrap break-words">{message.content}</p>
+              </li>
+            ))}
+          </ol>
+        </details>
       ) : null}
     </section>
   );

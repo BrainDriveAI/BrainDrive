@@ -5,6 +5,7 @@ import { getConversation, type ConversationDetail } from "@/api/gateway-adapter"
 import { storedExpertSkillNotice, storedPageWorkNotice } from "@/api/page-work-notice";
 import { ChatTurnError, type ChatTurnFailure, type ConversationReview } from "@/api/types";
 import { useGatewayChat } from "@/api/useGatewayChat";
+import ExpertCreationForm, { type ExpertCreationOptions } from "@/components/experts/ExpertCreateIntro";
 import { ExpertReviewCard, ExpertSavedNotice } from "@/components/experts/ExpertPage";
 import { isRootAgentProjectId } from "@/lib/rootAgent";
 import { expertSkillAction } from "@/lib/expert-skill-command";
@@ -15,7 +16,7 @@ import Composer from "./Composer";
 import ConnectionBanner from "./ConnectionBanner";
 import EmptyState from "./EmptyState";
 import ErrorMessage from "./ErrorMessage";
-import MessageList, { type ConversationIntro } from "./MessageList";
+import MessageList from "./MessageList";
 
 const TOOL_STATUS_LABELS: Record<string, string> = {
   memory_read: "Reading from your library...",
@@ -52,10 +53,10 @@ type ChatPanelProps = {
   showCurrentPlace?: boolean;
   showComposer?: boolean;
   emptyContent?: ReactNode;
-  conversationIntro?: ConversationIntro;
+  expertCreation?: ExpertCreationOptions;
   hostContent?: ReactNode;
   liveReviewOutcome?: string;
-  onOpenExpertInstructions?: () => void;
+  onOpenExpertSettings?: () => void;
   onComposerCommand?: (message: string, includesTransferredText: boolean) => boolean;
   onSendMessage?: () => boolean | void;
   onOpenSettings?: () => void;
@@ -144,10 +145,10 @@ export default function ChatPanel({
   showCurrentPlace = true,
   showComposer = true,
   emptyContent,
-  conversationIntro,
+  expertCreation,
   hostContent,
   liveReviewOutcome,
-  onOpenExpertInstructions,
+  onOpenExpertSettings,
   onComposerCommand,
   canSaveExpertSkill,
   onSendMessage,
@@ -307,8 +308,13 @@ export default function ChatPanel({
   const liveReviewCopy = liveReviewOutcome
     ? [...archivedReviews].reverse().find(({ text }) => text === liveReviewOutcome)
     : undefined;
-  const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading && !hostContent && !conversationIntro;
   const shouldShowConversation = contentOverride === undefined;
+  const creation = shouldShowConversation ? expertCreation : undefined;
+  const draftReview = creation ? pendingApprovals.find((approval) => approval.toolName === "expert_save_draft") : undefined;
+  const otherApprovals = pendingApprovals.filter((approval) => approval !== draftReview);
+  const restoringCreation = Boolean(activeConversationId && !lastUserMessage && !historyError && history?.id !== activeConversationId);
+  const showBottomComposer = showComposer && !creation;
+  const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading && !hostContent && !creation;
 
   function resetErrorPresentation() {
     setHistoryError(null);
@@ -336,15 +342,18 @@ export default function ChatPanel({
     }
   }
 
+  function sendMessage(message: string, includesTransferredText = false): boolean {
+    if (onSendMessage?.() === false) return false;
+    const action = canSaveExpertSkill && activeProjectId
+      ? expertSkillAction(message, activeProjectId, includesTransferredText)
+      : undefined;
+    append(message, { metadata: action ? { ...messageMetadata, expert_skill_action: action } : messageMetadata });
+    return true;
+  }
+
   const composerProps = {
     onCommand: isLoading ? undefined : onComposerCommand,
-    onSend: (message: string, includesTransferredText: boolean) => {
-      if (onSendMessage?.() === false) return;
-      const action = canSaveExpertSkill && activeProjectId
-        ? expertSkillAction(message, activeProjectId, includesTransferredText)
-        : undefined;
-      append(message, { metadata: action ? { ...messageMetadata, expert_skill_action: action } : messageMetadata });
-    },
+    onSend: sendMessage,
     isStreaming: isWaitingForReply,
     onStop: stop
   };
@@ -353,7 +362,7 @@ export default function ChatPanel({
     ? null
     : createPortal(
         <div
-          className={`pointer-events-none fixed inset-x-0 z-40 md:hidden ${showComposer ? "" : "hidden"}`}
+          className={`pointer-events-none fixed inset-x-0 z-40 md:hidden ${showBottomComposer ? "" : "hidden"}`}
           style={{ bottom: "var(--keyboard-inset)" }}
         >
           <Composer
@@ -366,7 +375,7 @@ export default function ChatPanel({
       );
 
   const mobileComposerVar = {
-    "--mobile-composer-height": `${showComposer ? mobileComposerHeight : 0}px`
+    "--mobile-composer-height": `${showBottomComposer ? mobileComposerHeight : 0}px`
   } as CSSProperties;
 
   const isYourAgent = !activeProjectId || isRootAgentProjectId(activeProjectId);
@@ -413,20 +422,24 @@ export default function ChatPanel({
             />
           ) : (
             <MessageList
-              messages={messages}
-              isTyping={showTypingFeedback}
+              messages={creation ? [] : messages}
+              isTyping={!creation && showTypingFeedback}
               typingStatus={typingStatus}
-              intro={conversationIntro}
             >
+              {creation ? (
+                <ExpertCreationForm key={activeProjectId} {...creation}
+                  messages={messages} restoring={restoringCreation} working={isLoading}
+                  review={draftReview} onSend={sendMessage} onDecide={resolveApproval} />
+              ) : null}
               {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
-              {archivedReviews.filter((entry) => entry !== liveReviewCopy).map(({ review, text }) =>
-                review.tool_name === "expert_save_draft" && text === "Your Expert is saved." && onOpenExpertInstructions
-                  ? <ExpertSavedNotice key={review.request_id} onOpenInstructions={onOpenExpertInstructions} />
+              {archivedReviews.filter((entry) => entry !== liveReviewCopy && (!creation || entry.review.tool_name !== "expert_save_draft")).map(({ review, text }) =>
+                review.tool_name === "expert_save_draft" && text === "Your Expert is saved." && onOpenExpertSettings
+                  ? <ExpertSavedNotice key={review.request_id} onOpenSettings={onOpenExpertSettings} />
                   : <ExpertReviewCard key={review.request_id} label={reviewLabel(review.tool_name)} tone="plain">
                       <p role="status" className="whitespace-pre-wrap break-words">{text}</p>
                     </ExpertReviewCard>
               )}
-              {pendingApprovals.map((approval) => {
+              {otherApprovals.map((approval) => {
                 const draft = approval.toolName === "expert_save_draft";
                 const instructionChange = approval.toolName === "expert_change_instructions";
                 const change = instructionChange ? readInstructionProposal(approval.summary) : null;
@@ -496,7 +509,7 @@ export default function ChatPanel({
           )) : contentOverride}
         </div>
       </div>
-      <div className={showComposer ? "hidden md:block" : "hidden"}>
+      <div className={showBottomComposer ? "hidden md:block" : "hidden"}>
         <Composer {...composerProps} />
       </div>
       {mobileComposer}

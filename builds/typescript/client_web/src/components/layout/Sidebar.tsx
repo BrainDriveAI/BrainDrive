@@ -142,6 +142,31 @@ export default function Sidebar({
     onClose?.();
   }
 
+  const expertPages = projects.filter((project) => typeof project.expertInstanceId === "string");
+  const draftPages = projects.filter((project) => project.expertInstanceId === null);
+
+  function projectRow(project: Project) {
+    const Icon = getProjectIcon(project.icon);
+    const isActive = project.id === selectedProjectId;
+
+    return (
+      <div key={project.id} className={[
+        "flex w-full items-center gap-3 rounded-xl py-2 pl-4 pr-3 text-left transition-all duration-200 hover:bg-bd-bg-hover",
+        isActive && "border-l-2 border-bd-amber bg-bd-bg-tertiary pl-[14px]",
+      ].filter(Boolean).join(" ")}>
+        <button type="button" onClick={() => {
+          onSelectProject(project.id);
+          onClose?.();
+        }} className="flex min-w-0 flex-1 items-center gap-3">
+          <Icon size={17} strokeWidth={1.5} className="shrink-0 text-bd-text-secondary" />
+          <span className="truncate text-[14px] text-bd-text-primary">
+            {project.expertInstanceId === null ? "Draft page" : rootProjectDisplayLabel(project.id, project.name)}
+          </span>
+        </button>
+      </div>
+    );
+  }
+
   const home = (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -203,7 +228,7 @@ export default function Sidebar({
   if (isCollapsed) {
     return (
       <TooltipProvider>
-        <SidebarCollapsed projects={projects} selectedProjectId={selectedProjectId}
+        <SidebarCollapsed expertPages={expertPages} draftPages={draftPages} selectedProjectId={selectedProjectId}
           onSelectProject={onSelectProject} onNewPage={onNewPage} expertPage={isExpertPage}
           expertView={expertView} onExpertView={onExpertView} onGoHome={goHome}
           home={home} accountFooter={accountFooter} />
@@ -275,42 +300,18 @@ export default function Sidebar({
                 </button>
               </div>
 
-              {projects.filter((project) => project.expertInstanceId !== undefined).map((project) => {
-                const Icon = getProjectIcon(project.icon);
-                const isActive = project.id === selectedProjectId;
-
-                return (
-                  <div
-                    key={project.id}
-                    className={[
-                      "flex w-full items-center gap-3 rounded-xl py-2 pl-4 pr-3 text-left transition-all duration-200 hover:bg-bd-bg-hover",
-                      isActive &&
-                        "border-l-2 border-bd-amber bg-bd-bg-tertiary pl-[14px]"
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectProject(project.id);
-                        onClose?.();
-                      }}
-                      className="flex min-w-0 flex-1 items-center gap-3"
-                    >
-                      <Icon size={17} strokeWidth={1.5} className="shrink-0 text-bd-text-secondary" />
-                      <span className="truncate text-[14px] text-bd-text-primary">
-                        {project.expertInstanceId === null ? "Draft page" : rootProjectDisplayLabel(project.id, project.name)}
-                      </span>
-                    </button>
-                  </div>
-                );
-              })}
+              {expertPages.map(projectRow)}
               {onNewPage ? (
                 <button type="button" onClick={onNewPage}
                   className="flex min-h-11 w-full items-center gap-3 rounded-xl py-2 pl-4 pr-3 text-sm hover:bg-bd-bg-hover">
                   <Plus size={17} strokeWidth={1.5} aria-hidden="true" /> New page
                 </button>
+              ) : null}
+              {draftPages.length > 0 ? (
+                <div role="group" aria-label="Drafts" className="mt-3 space-y-1 border-t border-bd-border pt-2">
+                  <p className="px-4 text-xs font-medium text-bd-text-secondary">Drafts</p>
+                  {draftPages.map(projectRow)}
+                </div>
               ) : null}
             </div>
           )}

@@ -197,19 +197,30 @@ describe("Phase 1 Expert package workflow", () => {
     expect(pages.find((page) => page.id === second.id)).toMatchObject({ name: "Seed Test 2", expert_welcome: welcome });
   });
 
-  it("reviews the exact first-save files and stores them as page work outside the Expert package", async () => {
+  it("reviews and saves the named skills together with the Expert and its first page work", async () => {
     const blank = await projects.createBlankExpertPage();
     const tool = expertDraftTool(experts, blank.id);
     const draft = {
-      name: "Puzzle Swap", description: "Organize a neighborhood exchange.", instructions: "Track exchanges.",
+      name: "Puzzle Swap", description: "Organize a neighborhood exchange.", instructions: "Keep owners’ contact details private.",
+      skills: [
+        { name: "Match Puzzles", description: "Use when someone requests a swap.", instructions: "Compare the exchange list with each request." },
+        { name: "Write Swap Summary", description: "Use when the owner asks for an exchange summary.", instructions: "List completed and open swaps separately." },
+      ],
       work: {
         goal: "Help neighbors exchange puzzles fairly.",
         first_step: "List the five puzzles available for the first swap.",
         journal: "Meeting frequency is undecided.",
       },
     };
-    expect(await tool.approvalSummary?.(draft)).toContain(draft.work.journal);
+    const summary = await tool.approvalSummary?.(draft);
+    for (const skill of draft.skills) {
+      expect(summary).toContain(skill.name);
+      expect(summary).toContain(skill.description);
+      expect(summary).toContain(skill.instructions);
+    }
+    expect(summary).toContain(draft.work.journal);
     expect(await projects.listProjectFiles(blank.id)).toEqual({ files: [] });
+    expect((await projects.getProject(blank.id))?.expert_instance_id).toBeNull();
     const auth = { permissions: { administration: true, memory_access: true } } as AuthContext;
     await expect(tool.execute({ memoryRoot, auth, correlationId: "first-save" }, draft))
       .resolves.toMatchObject({ page_id: blank.id, saved: true });
@@ -218,8 +229,27 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await readFile(path.join(dir, "plan.md"), "utf8")).toBe(`# Your Plan\n\n${draft.work.first_step}\n`);
     expect(await readFile(path.join(dir, "journal.md"), "utf8")).toContain(`- Entry: ${draft.work.journal}`);
     const preview = await experts.reviewExport(blank.id);
-    expect((await readExpertArchive(preview.archive)).files.map((file) => file.path))
-      .toEqual(["LICENSE", "plugin.json", "skills/puzzle-swap/SKILL.md"]);
+    const archive = await readExpertArchive(preview.archive);
+    expect(archive.files.map((file) => file.path))
+      .toEqual(["LICENSE", "plugin.json", "skills/match-puzzles/SKILL.md", "skills/puzzle-swap/SKILL.md", "skills/write-swap-summary/SKILL.md"]);
+    expect(archive.files.find((file) => file.path === "skills/match-puzzles/SKILL.md")?.content)
+      .toContain(draft.skills[0]!.instructions);
+    expect(archive.files.find((file) => file.path === archive.instructions_path)?.content).toContain(draft.instructions);
+  });
+
+  it("rejects a missing or conflicting skill before offering a save review", async () => {
+    const blank = await projects.createBlankExpertPage();
+    const tool = expertDraftTool(experts, blank.id);
+    const draft = {
+      name: "Puzzle Swap", description: "Organize exchanges.", instructions: "Keep contact details private.",
+      work: { goal: "Exchange puzzles fairly.", first_step: "List the available puzzles.", journal: "The schedule is undecided." },
+    };
+    const skill = { name: "Match Puzzles", description: "Use for new swaps.", instructions: "Match requests to the exchange list." };
+    expect(() => tool.approvalSummary?.(draft)).toThrow("at least one named task skill");
+    expect(() => tool.approvalSummary?.({ ...draft, skills: [{ ...skill, name: "Puzzle Swap" }] })).toThrow("distinct name");
+    expect(() => tool.approvalSummary?.({ ...draft, skills: [skill, { ...skill, name: "match-puzzles" }] })).toThrow("distinct name");
+    expect(await projects.listProjectFiles(blank.id)).toEqual({ files: [] });
+    expect((await projects.getProject(blank.id))?.expert_instance_id).toBeNull();
   });
 
   it("allows shipped BrainDrive contents and blocks altered or unrecognized packages claiming that creator", async () => {

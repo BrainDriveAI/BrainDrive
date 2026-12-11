@@ -6,7 +6,7 @@ import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import { EXPERT_ARCHIVE_LIMIT, ExpertPackageError } from "../memory/expert-package.js";
 import type { FileRestore } from "../memory/history.js";
 import { ToolExecutionFailure } from "../tool-error.js";
-import type { GatewayExpertService } from "./experts.js";
+import { buildExpertCreationFiles, type GatewayExpertService } from "./experts.js";
 import { ExpertPageFileError, type GatewayProjectService } from "./projects.js";
 import type { createModelSettingsHistory } from "./model-settings-history.js";
 
@@ -17,13 +17,15 @@ const createRequest = z.object({
   instructions: z.string().trim().min(1).max(240_000),
 });
 const workLine = z.string().trim().min(1).max(2000).regex(/^[^\x00-\x1f\x7f]+$/u);
+const skillDraft = createRequest.extend({ instructions: z.string().trim().min(1).max(12000) }).strict();
 const draftRequest = createRequest.extend({
+  skills: z.array(skillDraft).min(1),
   work: z.object({
     goal: workLine,
     first_step: workLine,
     journal: workLine,
   }).strict(),
-});
+}).strict();
 const token = z.string().regex(/^[a-f0-9]{64}$/u);
 const encodedLimit = 4 * Math.ceil(EXPERT_ARCHIVE_LIMIT / 3);
 const archiveRequest = z.object({
@@ -38,7 +40,7 @@ const exportOptions = z.object({ creator: exportText.optional(), license: export
 export function expertDraftTool(experts: GatewayExpertService, pageId: string): ToolDefinition {
   return {
     name: "expert_save_draft",
-    description: "Propose the first save of a new Expert. Use only when the owner wants to save or asks to write it now.",
+    description: "Propose a new Expert and its task skills for owner review. Use when the owner asks for a draft or to save it.",
     readOnly: false,
     requiresApproval: true,
     inputSchema: {
@@ -49,7 +51,22 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
         instructions: {
           type: "string",
           maxLength: 12000,
-          description: "Complete instructions for future turns. Preserve the owner's explicit formatting, where and when to apply it, and any exact wording.",
+          description: "Brief Expert role and rules that apply across its tasks. Put task-specific procedures in skills.",
+        },
+        skills: {
+          type: "array",
+          minItems: 1,
+          description: "One skill per distinct workflow the owner wants. Give each skill a distinct name that differs from the Expert’s name.",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", maxLength: 120 },
+              description: { type: "string", maxLength: 1024, description: "What the skill does and when to use it." },
+              instructions: { type: "string", maxLength: 12000, description: "Reusable steps, required inputs, and the expected result. Preserve any exact wording the owner requested for this workflow." },
+            },
+            required: ["name", "description", "instructions"],
+            additionalProperties: false,
+          },
         },
         work: {
           type: "object",
@@ -62,21 +79,28 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
           additionalProperties: false,
         },
       },
-      required: ["name", "description", "instructions", "work"],
+      required: ["name", "description", "instructions", "skills", "work"],
       additionalProperties: false,
     },
     approvalSummary: (input) => {
       const parsed = draftRequest.safeParse(input);
-      if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Include the Expert's instructions, goal, first step, and opening Journal note.");
-      const { name, description, instructions, work } = parsed.data;
-      return [name, description, `Instructions: ${instructions}`, `Your Goals: ${work.goal}`,
+      if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Include the Expert’s instructions, at least one named task skill with a description and steps, and the goal, first step, and opening Journal note.");
+      const { name, description, instructions, skills, work } = parsed.data;
+      try {
+        buildExpertCreationFiles(name, description, instructions, skills);
+      } catch (error) {
+        if (error instanceof ExpertPackageError) throw new ToolExecutionFailure("invalid_input", error.message);
+        throw error;
+      }
+      const skillReviews = skills.map((skill) => `Skill: ${skill.name}\nWhen to use: ${skill.description}\nSteps: ${skill.instructions}`);
+      return [name, description, `Shared instructions: ${instructions}`, ...skillReviews, `Your Goals: ${work.goal}`,
         `Your Plan: ${work.first_step}`, `Your Journal: ${work.journal}`].join("\n\n");
     },
     execute: async (context, input) => {
       authorize(context.auth, "administration");
       authorize(context.auth, "memory_access");
       const draft = draftRequest.parse(input);
-      const page = await experts.create(pageId, draft.name, draft.description, draft.instructions, draft.work);
+      const page = await experts.create(pageId, draft.name, draft.description, draft.instructions, draft.work, draft.skills);
       return { page_id: page.id, name: page.name, saved: true };
     },
   };

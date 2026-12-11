@@ -10,7 +10,8 @@ import { getProjectIcon } from "./project-icons";
 import { rootProjectDisplayLabel } from "./sidebar-labels";
 
 type SidebarCollapsedProps = {
-  projects: Project[];
+  expertPages: Project[];
+  draftPages: Project[];
   selectedProjectId: string | null;
   onSelectProject: (projectId: string) => void;
   onGoHome: () => void;
@@ -23,7 +24,8 @@ type SidebarCollapsedProps = {
 };
 
 export default function SidebarCollapsed({
-  projects,
+  expertPages,
+  draftPages,
   selectedProjectId,
   onSelectProject,
   onGoHome,
@@ -34,6 +36,22 @@ export default function SidebarCollapsed({
   expertView,
   onExpertView
 }: SidebarCollapsedProps) {
+  function projectButton(project: Project) {
+    const Icon = getProjectIcon(project.icon);
+    const isActive = project.id === selectedProjectId;
+    const label = project.expertInstanceId === null ? "Draft page" : rootProjectDisplayLabel(project.id, project.name);
+
+    return (
+      <button type="button" key={project.id} onClick={() => onSelectProject(project.id)}
+        className={[
+          "flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-colors duration-200 hover:bg-bd-amber/80 hover:text-bd-bg-primary",
+          isActive ? "bg-bd-amber text-bd-bg-primary" : "bg-bd-bg-tertiary text-bd-text-primary",
+        ].join(" ")} title={label} aria-label={label}>
+        <Icon size={16} strokeWidth={1.8} />
+      </button>
+    );
+  }
+
   return (
     <aside className="flex h-dvh w-[48px] flex-col items-center border-r border-bd-border bg-bd-bg-secondary py-3 transition-all duration-200">
       {expertPage ? home : <button
@@ -70,29 +88,12 @@ export default function SidebarCollapsed({
             >
               <Bot size={16} strokeWidth={1.8} />
             </button>
-            {projects.filter((project) => project.expertInstanceId !== undefined).map((project) => {
-              const Icon = getProjectIcon(project.icon);
-              const isActive = project.id === selectedProjectId;
-              const label = project.expertInstanceId === null ? "Draft page" : rootProjectDisplayLabel(project.id, project.name);
-
-              return (
-                <button
-                  type="button"
-                  key={project.id}
-                  onClick={() => onSelectProject(project.id)}
-                  className={[
-                    "flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-colors duration-200 hover:bg-bd-amber/80 hover:text-bd-bg-primary",
-                    isActive
-                      ? "bg-bd-amber text-bd-bg-primary"
-                      : "bg-bd-bg-tertiary text-bd-text-primary"
-                  ].join(" ")}
-                  title={label}
-                  aria-label={label}
-                >
-                  <Icon size={16} strokeWidth={1.8} />
-                </button>
-              );
-            })}
+            {expertPages.map(projectButton)}
+            {draftPages.length > 0 ? (
+              <div role="group" aria-label="Drafts" className="flex flex-col items-center gap-2 border-t border-bd-border pt-2">
+                {draftPages.map(projectButton)}
+              </div>
+            ) : null}
           </>
         )}
       </div>
