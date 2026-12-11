@@ -5,13 +5,17 @@
   "auth_mode": "local",
   "tool_sources": [
     "mcp/servers.full-mcp.json",
-    "builtin/page-work-tools"
+    "builtin/page-work-tools",
+    "builtin/remaining-amount"
   ],
   "default_always_send_tools": [
     "memory_read_expert_context",
     "memory_read",
+    "memory_append_page_journal",
     "memory_save_first_plan",
-    "memory_update_page_work"
+    "memory_update_page_work",
+    "calculate_remaining_amount",
+    "calculate_total_amount"
   ],
   "bind_address": "127.0.0.1"
 }

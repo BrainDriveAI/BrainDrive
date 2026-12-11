@@ -3,6 +3,7 @@ import type {
   AuthContext,
   AuthService,
   GatewayEngineRequest,
+  GatewayMessage,
   StreamEvent,
   ToolDefinition,
   ToolExecutionResult
@@ -16,7 +17,7 @@ import { classifyProviderError } from "./errors.js";
 import { ToolExecutor } from "./tool-executor.js";
 import { requiresToolApproval } from "../auth/authorize.js";
 import { validatePaaAuthContext } from "../auth/policy.js";
-import { contextBudgetError, estimateContextOverhead, estimateMessagesTokens } from "../context-budget.js";
+import { contextBudgetError, estimateContextOverhead, estimateMessagesTokens, withBootstrapPrompt } from "../context-budget.js";
 import type { ContextWindowSettings } from "../context-budget.js";
 
 const EMPTY_COMPLETION_MAX_RETRIES = 1;
@@ -24,6 +25,7 @@ const EMPTY_COMPLETION_MAX_RETRIES = 1;
 type LoopOptions = {
   memoryRoot: string;
   contextBudget: ContextWindowSettings;
+  refreshWorkingContext?: (tools: readonly ToolDefinition[], liveMessageTokens: number) => GatewayMessage[] | undefined;
   bootstrapPrompt?: string;
   signal?: AbortSignal;
   approvalMode?: ApprovalMode;
@@ -59,15 +61,8 @@ export async function* runAgentLoop(
   if (request.auth_context.correlation_id !== request.metadata.correlation_id) {
     throw new Error("Auth context correlation mismatch");
   }
-  const messages = [...request.messages];
-  if (options.bootstrapPrompt) {
-    const context = messages[0];
-    if (context?.role === "system") {
-      messages[0] = { ...context, content: options.bootstrapPrompt + context.content };
-    } else {
-      messages.unshift({ role: "system", content: options.bootstrapPrompt });
-    }
-  }
+  let workingContext = withBootstrapPrompt(request.messages, options.bootstrapPrompt);
+  const liveMessages: GatewayMessage[] = [];
   const seenToolCallKeys = new Map<string, number>();
   const recentNonDestructiveMutationPaths: string[] = [];
   const repeatToolCallThreshold = options.repeatToolCallThreshold ?? 2;
@@ -108,11 +103,22 @@ export async function* runAgentLoop(
 
       try {
         const budget = options.contextBudget;
-        if (estimateMessagesTokens(messages) + estimateContextOverhead(tools) + budget.responseHeadroomTokens
-          > budget.contextWindowTokens) {
+        const messageBudget = budget.contextWindowTokens - budget.responseHeadroomTokens - estimateContextOverhead(tools);
+        const liveMessageTokens = estimateMessagesTokens(liveMessages);
+        let messageTokens = estimateMessagesTokens(workingContext) + liveMessageTokens;
+        if (messageTokens > messageBudget && liveMessages.length > 0) {
+          // The caller owns history selection. Live exchanges belong to this turn.
+          const refreshed = options.refreshWorkingContext?.(tools, liveMessageTokens);
+          if (refreshed) {
+            workingContext = withBootstrapPrompt(refreshed, options.bootstrapPrompt);
+            messageTokens = estimateMessagesTokens(workingContext) + liveMessageTokens;
+          }
+        }
+        if (messageTokens > messageBudget) {
           yield contextBudgetError("context_overflow");
           return;
         }
+        const messages = [...workingContext, ...liveMessages];
         await options.promptAudit?.recorder.append(
           "prompt_audit.model_request",
           {
@@ -235,7 +241,7 @@ export async function* runAgentLoop(
     }
 
     if (completion.assistantText.length > 0 || completion.toolCalls.length > 0) {
-      messages.push({
+      liveMessages.push({
         role: "assistant",
         content: completion.assistantText,
         ...(completion.toolCalls.length > 0
@@ -306,7 +312,7 @@ export async function* runAgentLoop(
           status: "error",
           output: unavailableOutput,
         }, modelCall);
-        messages.push({
+        liveMessages.push({
           role: "tool",
           tool_call_id: toolCall.id,
           content: JSON.stringify({
@@ -345,7 +351,7 @@ export async function* runAgentLoop(
           status: "error",
           output: loopGuardOutput,
         }, modelCall);
-        messages.push({
+        liveMessages.push({
           role: "tool",
           tool_call_id: toolCall.id,
           content: JSON.stringify({
@@ -370,7 +376,7 @@ export async function* runAgentLoop(
           status: guardedResult.status,
           output: guardedResult.output,
         }, modelCall);
-        messages.push({
+        liveMessages.push({
           role: "tool",
           tool_call_id: toolCall.id,
           content: JSON.stringify({
@@ -414,7 +420,7 @@ export async function* runAgentLoop(
           status: "error",
           output: guardOutput,
         }, modelCall);
-        messages.push({
+        liveMessages.push({
           role: "tool",
           tool_call_id: toolCall.id,
           content: JSON.stringify({
@@ -440,7 +446,7 @@ export async function* runAgentLoop(
             tool_call_id: toolCall.id,
             ...result,
           }, modelCall);
-          messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify(result) });
+          liveMessages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify(result) });
           continue;
         }
         if (options.signal?.aborted) return;
@@ -469,7 +475,7 @@ export async function* runAgentLoop(
             status: "denied",
             output: deniedOutput,
           }, modelCall);
-          messages.push({
+          liveMessages.push({
             role: "tool",
             tool_call_id: toolCall.id,
             content: JSON.stringify({
@@ -501,7 +507,7 @@ export async function* runAgentLoop(
         status: result.status,
         output: result.output,
       }, modelCall);
-      messages.push({
+      liveMessages.push({
         role: "tool",
         tool_call_id: toolCall.id,
         content: JSON.stringify({

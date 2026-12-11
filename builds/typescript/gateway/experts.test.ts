@@ -707,12 +707,33 @@ describe("Phase 1 Expert package workflow", () => {
     expect(executor.listTools(auth).map(({ name }) => name)).toEqual([tool.name, "tool_discover"]);
     expect(executor.getTool(extra.name)).toBeUndefined();
 
+    const workingFiles = await executor.execute(auth, context, tool.name, { include: ["profile"] });
+    expect(workingFiles).toMatchObject({ status: "ok", output: {
+      primary_instructions: { path: `plugins/${finance.instance_id}/package/skills/finance/SKILL.md`, content: snapshot.file.content },
+      files: [{ kind: "profile", path: "me/profile.md", content: "A synthetic preference.\n" }],
+    } });
+    const laterRead = await executor.execute(auth, context, tool.name, { include: ["profile"] });
+    expect(laterRead.output).not.toHaveProperty("primary_instructions");
+
     const result = await executor.execute(auth, context, tool.name, { include: ["instructions", "profile", "page_overlay"] });
     expect(result).toMatchObject({ status: "ok", output: { page_id: finance.page_id, files: [
       { kind: "instructions", path: `plugins/${finance.instance_id}/package/skills/finance/SKILL.md`, content: snapshot.file.content },
       { kind: "profile", path: "me/profile.md", content: "A synthetic preference.\n" },
       { kind: "page_overlay", status: "missing" },
     ] } });
+    const journalPath = `documents/${finance.page_id}/journal.md`;
+    const journalFile = path.join(memoryRoot, journalPath);
+    const template = await readFile(journalFile, "utf8");
+    const entries = Array.from({ length: 6 }, (_, index) => `\n## 2026-12-0${6 - index} - Check-in\n\n- Entry: Fixture ${index + 1}.\n`);
+    await writeFile(journalFile, template + entries.join(""));
+    const withJournal = await executor.execute(auth, context, tool.name, { include: ["recent_journal"] });
+    expect(withJournal).toMatchObject({ status: "ok", output: { files: [
+      { kind: "recent_journal", path: journalPath, content: expect.stringContaining("Fixture 5."), older_entries_omitted: true },
+    ] } });
+    expect(JSON.stringify(withJournal)).not.toContain("Fixture 6.");
+    await writeFile(journalFile, template + "\n## 2026-12-06 - Malformed entry\n");
+    expect(await executor.execute(auth, context, tool.name, { include: ["recent_journal"] }))
+      .toMatchObject({ status: "ok", output: { files: [{ kind: "recent_journal", path: journalPath, journal_status: "needs_repair" }] } });
     const revoked = { ...paaAuthContext, actor: { ...paaAuthContext.actor, status: "revoked" as const } };
     expect(await executor.execute(auth, { ...context, paaAuthContext: revoked }, tool.name, { include: ["profile"] }))
       .toMatchObject({ status: "denied", output: { code: "not_permitted" } });

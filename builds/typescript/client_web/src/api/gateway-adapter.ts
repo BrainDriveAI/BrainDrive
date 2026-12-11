@@ -61,6 +61,13 @@ type SendMessageOptions = {
   onContextWarning?: (warning: ContextWindowWarning) => void;
 };
 
+type ContextNotice = {
+  type: "context_notice";
+  action: "omitted";
+  omitted_turn_count: number;
+  message: string;
+};
+
 type ErrorPayload = {
   code?: string;
   detail?: string;
@@ -118,12 +125,16 @@ function isUsage(value: unknown): value is { prompt_tokens: number; completion_t
   );
 }
 
-function isChatEvent(value: unknown): value is ChatEvent {
+function isChatEvent(value: unknown): value is ChatEvent | ContextNotice {
   if (!isRecord(value) || typeof value.type !== "string") {
     return false;
   }
 
   switch (value.type) {
+    case "context_notice":
+      return value.action === "omitted" && typeof value.message === "string" &&
+        typeof value.omitted_turn_count === "number" &&
+        Number.isSafeInteger(value.omitted_turn_count) && value.omitted_turn_count > 0;
     case "text-delta":
       return typeof value.delta === "string";
     case "tool-call":
@@ -193,7 +204,7 @@ async function toGatewayError(response: Response): Promise<GatewayError> {
   return new GatewayError(message, response.status, code);
 }
 
-function toChatEvent(eventName: string, data: string): ChatEvent {
+function toChatEvent(eventName: string, data: string): ChatEvent | ContextNotice {
   let parsed: unknown;
 
   try {
@@ -305,6 +316,12 @@ export async function* sendMessage(
   let firstParsedTextDeltaMarked = false;
   for await (const event of parseSSE(response)) {
     const chatEvent = toChatEvent(event.event, event.data);
+    if (chatEvent.type === "context_notice") {
+      if (!contextWarning?.managed) {
+        options.onContextWarning?.({ managed: true, message: chatEvent.message });
+      }
+      continue;
+    }
     if (chatEvent.type === "text-delta" && !firstParsedTextDeltaMarked) {
       firstParsedTextDeltaMarked = true;
       markFirstParsedTextDeltaForTiming(chatTimingId);

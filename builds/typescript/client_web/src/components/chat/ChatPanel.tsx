@@ -473,10 +473,12 @@ export default function ChatPanel({
                 <div className="mx-auto w-full max-w-[780px] py-2">
                   <div className="rounded-xl border border-bd-amber/40 bg-bd-amber/10 px-4 py-3 text-sm text-bd-text-primary">
                     <p>
-                      {contextWindowWarning.message}{" "}
-                      <span className="text-bd-text-secondary">
-                        ({Math.round(contextWindowWarning.ratio * 100)}% of current prompt budget)
-                      </span>
+                      {contextWindowWarning.message}
+                      {contextWindowWarning.ratio !== undefined && (
+                        <span className="text-bd-text-secondary">
+                          {" "}({Math.round(contextWindowWarning.ratio * 100)}% of current prompt budget)
+                        </span>
+                      )}
                     </p>
                   </div>
                 </div>

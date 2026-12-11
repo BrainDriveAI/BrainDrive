@@ -6,6 +6,7 @@ import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import type { ToolDefinition } from "../contracts.js";
 import type { ExpertFile, ExpertPackage } from "../memory/expert-package.js";
 import { ToolExecutionFailure } from "../tool-error.js";
+import { readActivePageJournal } from "./file-ops/page-work.js";
 
 const skillName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const templateName = /^[a-z0-9][a-z0-9._-]*\.md$/iu;
@@ -85,7 +86,7 @@ export function createExpertSkillSaveTool(
 type InstalledExpert = Pick<ExpertPackage, "skills" | "instructions_path"> & { record: { instance_id: string } };
 const requestedName = z.string().trim().min(1).max(256);
 
-const contextFiles = ["root", "instructions", "page_overlay", "profile", "goals", "plan"] as const;
+const contextFiles = ["root", "instructions", "page_overlay", "profile", "goals", "plan", "recent_journal"] as const;
 const contextInput = z.object({
   include: z.array(z.enum(contextFiles)).min(1).max(contextFiles.length),
 }).strict();
@@ -104,10 +105,13 @@ export function createExpertContextTool(pageId: string, expert: {
     profile: "me/profile.md",
     goals: `${page}/spec.md`,
     plan: `${page}/plan.md`,
+    recent_journal: `${page}/journal.md`,
   };
+  const primaryInstructions = { path: paths.instructions, content: expert.file.content };
+  let deliveredPrimaryInstructions = false;
   return {
     name: "memory_read_expert_context",
-    description: "Read selected context for the current Expert. On the first substantive turn, request root, instructions, page_overlay, profile, goals, and plan together when starting or resuming an interview. Reuse the results on later turns when current. This supplies actual file contents, the page ID, and the authored welcome question. Open other skills or references only when needed for the owner's request.",
+    description: "Load the installed Expert's primary instructions on the first context read of your turn. Request only the current files needed to answer. To start or resume an interview, select root, page_overlay, profile, goals, and plan as needed. For follow-up with Journal history, select recent_journal for the five newest complete entries. Reuse current results and follow the installed instructions.",
     readOnly: true,
     requiresApproval: false,
     inputSchema: {
@@ -123,8 +127,12 @@ export function createExpertContextTool(pageId: string, expert: {
       const root = await realpath(context.memoryRoot);
       const files = await Promise.all([...new Set(parsed.data.include)].map(async (kind) => {
         const relative = paths[kind];
-        if (kind === "instructions") return { kind, path: relative, content: expert.file.content };
+        if (kind === "instructions") return { kind, ...primaryInstructions };
         const target = path.join(root, relative);
+        if (kind === "recent_journal") {
+          const journal = await readActivePageJournal(root, target, 5);
+          return { ...journal, kind, path: relative };
+        }
         try {
           const details = await lstat(target);
           if (!details.isFile() || details.nlink !== 1 || await realpath(target) !== target) {
@@ -136,7 +144,12 @@ export function createExpertContextTool(pageId: string, expert: {
           return { kind, path: relative, status: "missing" };
         }
       }));
-      return { page_id: pageId, package_root: packageRoot, opening_question: expert.openingQuestion, files };
+      const includePrimaryInstructions = !deliveredPrimaryInstructions && !parsed.data.include.includes("instructions");
+      deliveredPrimaryInstructions = true;
+      return {
+        page_id: pageId, package_root: packageRoot, opening_question: expert.openingQuestion, files,
+        ...(includePrimaryInstructions ? { primary_instructions: primaryInstructions } : {}),
+      };
     },
   };
 }

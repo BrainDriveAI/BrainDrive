@@ -28,7 +28,7 @@ BrainDrive does not have one universal request flow. The route, authentication m
 ### Events and decisions
 
 - `POST /message` becomes browser route `POST /api/message` through the client base.
-- The response uses `text/event-stream`. Events include `text-delta`, `tool-call`, `tool-result`, `approval-request`, `approval-result`, `error`, and `done`.
+- The response uses `text/event-stream`. Events include `text-delta`, `tool-call`, `tool-result`, `approval-request`, `approval-result`, `context_notice`, `error`, and `done`. The client shows `context_notice` when the Gateway leaves out older turns, including during a tool continuation.
 - When a tool requires approval, the web client displays a keyboard-operable review card and submits the owner’s decision. When a new conversation’s saved ID reaches the page list, the client keeps that conversation’s live stream and pending review attached to the same chat. Auth resolves the exact request and cancels an unanswered review when its stream closes.
 - Repeat-call, safety-iteration, unavailable-tool, and permission guards can return error tool results before execution. The chat Memory policy checks the resource targeted by a file mutation. Page metadata guides the model and bounds page-specific tools such as Expert review and restore. Ordinary Memory reads can use context from other pages.
 
