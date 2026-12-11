@@ -15,6 +15,13 @@ function toolCall(id, name, input) {
 function replyTo(messages) {
   const lastUser = messages.findLastIndex((message) => message.role === "user");
   const prompt = messages[lastUser]?.content ?? "";
+  const scrollFixture = /^Show the (Finance|Career) reading example\.$/u.exec(prompt)?.[1];
+  if (scrollFixture) {
+    const content = Array.from({ length: 26 }, (_, index) =>
+      `## ${scrollFixture} reading item ${index + 1}\n\nA long conversation lets the owner read an earlier part, open a file, and resume without losing their place.`
+    ).join("\n\n");
+    return { role: "assistant", content };
+  }
   if (prompt === "Help me turn workshop notes into a short plan.") {
     if (messages.some((message) => message.role === "system" && /Read documents\/[^/]+\/AGENT\.md first/u.test(message.content))) {
       return { role: "assistant", content: "The request included project file instructions for an empty page." };

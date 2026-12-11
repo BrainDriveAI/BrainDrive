@@ -15,7 +15,7 @@ import Composer from "./Composer";
 import ConnectionBanner from "./ConnectionBanner";
 import EmptyState from "./EmptyState";
 import ErrorMessage from "./ErrorMessage";
-import MessageList from "./MessageList";
+import MessageList, { type ConversationScrollPosition } from "./MessageList";
 
 const TOOL_STATUS_LABELS: Record<string, string> = {
   memory_read: "Reading from your library...",
@@ -200,6 +200,7 @@ export default function ChatPanel({
   const wasLoadingRef = useRef(false);
   const completedConversationIdRef = useRef<string | null>(null);
   const hasUsedToolRef = useRef(false);
+  const scrollPositions = useRef(new Map<string, ConversationScrollPosition>());
 
   const {
     messages,
@@ -448,10 +449,17 @@ export default function ChatPanel({
             />
           ) : (
             <MessageList
+              key={activeProjectId ?? "your-agent"}
               messages={creation ? [] : chatMessages}
               isTyping={!creation && showTypingFeedback}
               typingStatus={typingStatus}
               activePageName={activeProjectName}
+              conversationScroll={!creation && activeConversationId ? {
+                id: activeConversationId,
+                positions: scrollPositions.current,
+                ready: conversationId === activeConversationId,
+                streaming: isLoading,
+              } : undefined}
               onOpenExpertSettings={onOpenExpertSettings}
             >
               {creation ? (
