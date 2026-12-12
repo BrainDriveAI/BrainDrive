@@ -9,6 +9,7 @@ import { ROOT_AGENT_PROJECT_ID, isRootAgentProjectId } from "@/lib/rootAgent";
 import type { Project, UserProfile } from "@/types/ui";
 
 import { ExpertNavigation } from "./ExpertNavigation";
+import ExpertPageActions from "./ExpertPageActions";
 import ProfileMenu from "./ProfileMenu";
 import { rootProjectDisplayLabel } from "./sidebar-labels";
 import { getProjectIcon } from "./project-icons";
@@ -34,7 +35,8 @@ type SidebarProps = {
   onClose?: () => void;
   expertView?: ExpertPageView;
   onNewPage?: () => void;
-  onOpenDraftSettings?: (pageId: string) => void;
+  onOpenPageSettings?: (pageId: string) => void;
+  onRenamePage?: (pageId: string, name: string) => Promise<void>;
   onExpertView?: (view: ExpertPageView) => void;
 };
 
@@ -52,7 +54,8 @@ export default function Sidebar({
   onClose,
   expertView,
   onNewPage,
-  onOpenDraftSettings,
+  onOpenPageSettings,
+  onRenamePage,
   onExpertView
 }: SidebarProps) {
   const [user, setUser] = useState<UserProfile>(DEFAULT_USER);
@@ -150,26 +153,34 @@ export default function Sidebar({
   function projectRow(project: Project) {
     const Icon = getProjectIcon(project.icon);
     const isActive = project.id === selectedProjectId;
+    const canManageExpert = Boolean(project.expertInstanceId) && onOpenPageSettings !== undefined && onRenamePage !== undefined;
+    function openPageSettings() {
+      onOpenPageSettings?.(project.id);
+      onClose?.();
+    }
 
     return (
       <div key={project.id} className={[
         "flex w-full items-center gap-3 rounded-xl py-2 pl-4 pr-3 text-left transition-all duration-200 hover:bg-bd-bg-hover",
+        canManageExpert && "group/expert-row relative",
         isActive && "border-l-2 border-bd-amber bg-bd-bg-tertiary pl-[14px]",
       ].filter(Boolean).join(" ")}>
         <button type="button" onClick={() => {
           onSelectProject(project.id);
           onClose?.();
-        }} className="flex min-w-0 flex-1 items-center gap-3">
+        }} className={`flex min-w-0 flex-1 items-center gap-3${canManageExpert ? " pr-10" : ""}`}>
           <Icon size={17} strokeWidth={1.5} className="shrink-0 text-bd-text-secondary" />
           <span className="truncate text-[14px] text-bd-text-primary">
             {project.expertInstanceId === null ? "Draft page" : rootProjectDisplayLabel(project.id, project.name)}
           </span>
         </button>
-        {project.expertInstanceId === null && onOpenDraftSettings ? <button type="button" aria-label="Draft page settings" title="Draft settings"
-          onClick={() => { onOpenDraftSettings(project.id); onClose?.(); }}
+        {project.expertInstanceId === null && onOpenPageSettings ? <button type="button" aria-label="Draft page settings" title="Draft settings"
+          onClick={openPageSettings}
           className="grid min-h-9 min-w-9 shrink-0 place-items-center rounded-lg text-bd-text-secondary hover:bg-bd-bg-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-bd-amber">
           <MoreHorizontal size={17} aria-hidden="true" />
         </button> : null}
+        {canManageExpert ? <ExpertPageActions
+          pageName={project.name} onOpenSettings={openPageSettings} onRename={(name) => onRenamePage(project.id, name)} /> : null}
       </div>
     );
   }

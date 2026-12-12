@@ -7,6 +7,42 @@ import { describe, expect, it } from "vitest";
 import { GatewayProjectService } from "./projects.js";
 
 describe("GatewayProjectService projects", () => {
+  it("renames saved Expert pages without allowing names to collide", async () => {
+    const memoryRoot = await mkdtemp(path.join(os.tmpdir(), "gateway-project-rename-"));
+    try {
+      const projects = new GatewayProjectService(memoryRoot);
+      const first = await projects.createBlankExpertPage();
+      const second = await projects.createBlankExpertPage();
+      const expertId = "225b82eb-21af-4d52-8dcd-582b342b59a3";
+      await projects.completeExpertPage(first.id, expertId, "Field Notes");
+      await projects.completeExpertPage(second.id, "a59fa6b8-fa56-49cc-a7ef-6e70daad95df", "Workshop Notes");
+      await projects.attachConversation(first.id, "conversation-fixture");
+
+      await expect(projects.renameProject(first.id, " workshop NOTES ")).rejects.toMatchObject({
+        code: "project_name_conflict",
+      });
+      await expect(projects.renameProject(first.id, "Your Agent")).rejects.toMatchObject({
+        code: "project_name_conflict",
+      });
+      await expect(projects.getProject(first.id)).resolves.toMatchObject({ name: "Field Notes" });
+      await projects.renameProject(first.id, "  Field notes  ");
+      await expect(projects.getProject(first.id)).resolves.toMatchObject({
+        id: first.id, name: "Field notes", expert_instance_id: expertId, conversation_id: "conversation-fixture",
+      });
+
+      const results = await Promise.allSettled([
+        projects.renameProject(first.id, "Observation Log"),
+        projects.renameProject(second.id, "Observation log"),
+      ]);
+      expect(results).toMatchObject([
+        { status: "fulfilled" },
+        { status: "rejected", reason: { code: "project_name_conflict" } },
+      ]);
+    } finally {
+      await rm(memoryRoot, { recursive: true, force: true });
+    }
+  });
+
   it("detaches a project from its stored conversation", async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), "gateway-project-detach-conversation-"));
     const memoryRoot = path.join(tempRoot, "memory");
