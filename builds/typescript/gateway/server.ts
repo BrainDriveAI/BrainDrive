@@ -101,6 +101,7 @@ import { EXPERT_STARTER_PATH, writeMemoryFileAtomically } from "../memory/expert
 import { createModelSettingsHistory } from "./model-settings-history.js";
 import { ToolExecutionFailure } from "../tool-error.js";
 import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
+import { createExpertBuilderContextTool } from "../memory-tools/expert-builder-context.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
 import { createChatMemoryGuard } from "../memory-tools/chat-policy.js";
 import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
@@ -533,11 +534,10 @@ export async function buildServer(rootDir = process.cwd()) {
       : null;
   const authService = createLocalPaaAuthService(() => authState, runtimeConfig.memory_root);
   const chatMemoryGuard = createChatMemoryGuard(runtimeConfig.memory_root);
-  const localStarterTools = await discoverTools(rootDir, runtimeConfig.memory_root, [
-    "memory-tools/file-ops/server.ts",
-    "builtin/memory-tools",
-  ]);
-  const starterReadTools = localStarterTools.filter((tool) => tool.readOnly && tool.name !== "memory_export");
+  const builderContextTool = createExpertBuilderContextTool(async () => {
+    const { projects: current } = await projects.listProjects();
+    return current.filter((page) => page.expert_instance_id).map((page) => page.name);
+  });
   let migrationInProgress = false;
   let activeMemoryWork = 0;
   // Use an atomic OS lock as well as the in-process flag so a second worker
@@ -943,26 +943,20 @@ export async function buildServer(rootDir = process.cwd()) {
     const isStarterTurn = activePage?.expert_instance_id === null;
     let expertContext: Awaited<ReturnType<GatewayExpertService["chatContext"]>> | undefined;
     const scopedExpertId = activePage?.expert_instance_id ? activePage.id : undefined;
-    let expertInstructions = "";
-    let expertSharedGuidance = "";
     if (scopedExpertId) {
       try {
         expertContext = await experts.chatContext(scopedExpertId);
-        if (!expertContext.openingQuestion) {
-          expertInstructions = expertContext.prompt;
-          expertSharedGuidance = await experts.sharedGuidance();
-        }
       } catch {
         reply.code(409).send({ error: "This Expert's package is damaged. Open Page Settings to review it." });
         return;
       }
     }
-    const contextTool = scopedExpertId && expertContext?.openingQuestion
+    const contextTool = scopedExpertId && expertContext
       ? createExpertContextTool(scopedExpertId, expertContext, () => experts.sharedGuidance())
       : undefined;
     const skillSaveContext = expertContext;
     const chatTools = isStarterTurn
-      ? [...starterReadTools, expertDraftTool(experts, activePage.id)]
+      ? [builderContextTool, expertDraftTool(experts, activePage.id)]
       : [
           ...tools.filter((tool) => !scopedExpertId || !tool.userReplacement),
           ...(contextTool ? [contextTool] : []),
@@ -976,13 +970,11 @@ export async function buildServer(rootDir = process.cwd()) {
         ];
     const livePreferences = await loadLivePreferences();
     const alwaysSend = contextTool
-      ? livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [contextTool.name]
+      ? [contextTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
       : undefined;
     const turnExecutor = new ToolExecutor(chatTools, { authService, requireDurableAudit: true, alwaysSend });
     const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);
-    if (isStarterTurn) {
-      expertInstructions = await experts.starterGuidance();
-    }
+    const starterInstructions = isStarterTurn ? await experts.starterGuidance() : "";
     const conversationSkillIds = conversations.getConversationSkills(conversationId) ?? [];
     const projectSkillIds = projectId ? (await projects.getProjectSkills(projectId)) ?? [] : [];
     const bootstrapPrompt = buildBootstrapPrompt();
@@ -997,8 +989,7 @@ export async function buildServer(rootDir = process.cwd()) {
       truncated: promptWithSkills.truncated,
     });
 
-    // Older packages keep their existing prompt. The scoped context tool supplies
-    // page context on request for packages with an authored opening question.
+    // The Expert context tool supplies the installed instructions and owner files on request.
     const projectFiles = projectId && !contextTool ? (await projects.listProjectFiles(projectId))?.files ?? [] : [];
     // The empty Starter page has no project files or instructions to load.
     const projectContext = projectId && !contextTool && (!isStarterTurn || projectFiles.length > 0)
@@ -1008,8 +999,7 @@ export async function buildServer(rootDir = process.cwd()) {
       ? `\n\nWhen the owner asks to create or change an Expert, use memory_read on ${EXPERT_STARTER_PATH} for the shared BrainDrive Starter guidance. Follow the host's available actions and approval rules.`
       : "";
     const finalPrompt = promptWithSkills.prompt + projectContext + starterGuidance +
-      (expertInstructions ? `\n\n# This Expert's instructions\n${expertInstructions}` : "") +
-      (expertSharedGuidance ? `\n\n${expertSharedGuidance}` : "");
+      (starterInstructions ? `\n\n# BrainDrive Starter\n${starterInstructions}` : "");
 
     const liveAdapterConfig = resolveEffectiveAdapterConfig(adapterConfig, livePreferences);
     let modelAdapter: ModelAdapter | undefined;

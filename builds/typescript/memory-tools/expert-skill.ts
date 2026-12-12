@@ -4,7 +4,8 @@ import { z } from "zod";
 
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import type { ToolDefinition } from "../contracts.js";
-import type { ExpertFile, ExpertPackage } from "../memory/expert-package.js";
+import { newExpertSkillFile, type ExpertFile, type ExpertPackage } from "../memory/expert-package.js";
+import { ExpertPortabilityError, inspectExpertFiles } from "../memory/expert-portability.js";
 import { ToolExecutionFailure } from "../tool-error.js";
 import { readActivePageJournal } from "./file-ops/page-work.js";
 
@@ -35,6 +36,7 @@ export function createExpertSkillSaveTool(
     name: "memory_create_expert_skill",
     description: "Save one new skill in this Expert using the owner's action for this turn. Use the requested name if given. Supply a description saying what it does and when to use it, the complete instructions, and any necessary Markdown templates. Show the saved files in full after success.",
     requiresApproval: true,
+    approvalPolicy: "always",
     readOnly: false,
     inputSchema: {
       type: "object",
@@ -57,8 +59,15 @@ export function createExpertSkillSaveTool(
     },
     approvalSummary: (input) => {
       const draft = draftSchema.parse(input);
+      const files = [
+        newExpertSkillFile(draft.name, draft.description, draft.instructions),
+        ...(draft.templates ?? []).map(({ name, content }) => ({ path: `skills/${draft.name}/assets/${name}`, content })),
+      ];
+      const findings = inspectExpertFiles(files);
+      if (findings.some((finding) => finding.severity === "block")) throw new ExpertPortabilityError(findings);
       return [`Save the new Expert skill ${draft.name}`, draft.description, draft.instructions,
-        ...(draft.templates ?? []).map((template) => `${template.name}\n${template.content}`)].join("\n\n");
+        ...(draft.templates ?? []).map((template) => `${template.name}\n${template.content}`),
+        ...findings.map((item) => `${item.path}, line ${item.line}. ${item.message}`)].join("\n\n");
     },
     execute: async (context, input) => {
       if (context.paaAuthContext?.actor.type !== "owner") {
@@ -96,6 +105,7 @@ export function createExpertContextTool(pageId: string, expert: {
   instanceId: string;
   openingQuestion?: string;
   taskSkills: ExpertPackage["skills"];
+  packageFiles?: string[];
 }, loadGuidance: () => Promise<string>): ToolDefinition {
   const page = `documents/${pageId}`;
   const packageRoot = `plugins/${expert.instanceId}/package`;
@@ -113,7 +123,7 @@ export function createExpertContextTool(pageId: string, expert: {
   let pendingGuidance: Promise<string> | undefined;
   return {
     name: "memory_read_expert_context",
-    description: "Load the Expert's instructions, skill inventory, and BrainDrive host guidance on the first context read of your turn. Request only the current files needed to answer. To start or resume an interview, select root, page_overlay, profile, goals, and plan as needed. For follow-up with Journal history, select recent_journal for the five newest complete entries. Reuse current results and follow the host guidance for tools and owner files.",
+    description: "Load the Expert's instructions, skill inventory, and BrainDrive host guidance on the first context read of your turn. Request only the current files needed to answer. To start or resume an interview, select root, page_overlay, profile, goals, and plan as needed. For follow-up with Journal history, select recent_journal for the five newest complete entries. Reuse current results and follow the host guidance for tools and owner files. Use tool_discover by exact name for a tool that is not listed.",
     readOnly: true,
     requiresApproval: false,
     inputSchema: {
@@ -156,6 +166,7 @@ export function createExpertContextTool(pageId: string, expert: {
         page_id: pageId, package_root: packageRoot, opening_question: expert.openingQuestion, files,
         ...(firstRead ? {
           host_guidance: hostGuidance,
+          ...(expert.packageFiles?.length ? { package_files: expert.packageFiles.map((name) => `${packageRoot}/${name}`) } : {}),
           skills: expert.taskSkills.map(({ name, description, path: relative }) => ({ name, description, path: `${packageRoot}/${relative}` })),
           ...(!parsed.data.include.includes("instructions") ? { primary_instructions: primaryInstructions } : {}),
         } : {}),

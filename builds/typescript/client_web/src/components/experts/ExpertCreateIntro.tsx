@@ -4,6 +4,7 @@ import { useId, useState, type FormEvent } from "react";
 import type { PendingApproval } from "@/api/types";
 import MarkdownContent from "@/components/markdown/MarkdownContent";
 import type { Message } from "@/types/ui";
+import { ExpertDraftReviewContent, parseExpertDraftReview } from "./ExpertDraftReview";
 
 export type ExpertCreationOptions = {
   onBack: () => void;
@@ -35,6 +36,11 @@ export default function ExpertCreationForm({
 }: ExpertCreationFormProps) {
   const inputId = useId();
   const [answer, setAnswer] = useState("");
+  const [source, setSource] = useState<{ name: string; text: string } | null>(null);
+  const [sourceError, setSourceError] = useState("");
+  const [readingSource, setReadingSource] = useState(false);
+  const draft = review ? parseExpertDraftReview(review.summary) : null;
+  const blocked = draft?.findings.some((finding) => finding.severity === "block");
   const [revising, setRevising] = useState(false);
   const [decision, setDecision] = useState<"approved" | "denied" | null>(null);
   const [decisionError, setDecisionError] = useState(false);
@@ -49,12 +55,15 @@ export default function ExpertCreationForm({
     message.role === "notice" && message.content === "BrainDrive couldn’t save this Expert.");
   const phase = review ? 2 : lastAnswer ? 1 : 0;
   const started = Boolean(lastAnswer);
-  const busy = working || restoring || decision !== null;
+  const busy = working || restoring || readingSource || decision !== null;
 
   function send(message: string, label: string) {
-    if (busy || !onSend(message)) return;
+    const input = source ? `${message}\n\nSource I chose for this draft: ${source.name}\n\n${source.text}` : message;
+    if (busy || !onSend(input)) return;
     setWorkingLabel(label);
     setAnswer("");
+    setSource(null);
+    setSourceError("");
     setRevising(false);
   }
 
@@ -75,7 +84,7 @@ export default function ExpertCreationForm({
   }
 
   async function decide(action: "approved" | "denied") {
-    if (!review || decision) return;
+    if (!review || decision || (action === "approved" && blocked)) return;
     setDecision(action);
     setDecisionError(false);
     try {
@@ -126,14 +135,14 @@ export default function ExpertCreationForm({
         <section key={review.requestId} aria-label="Review Expert draft" className="space-y-4">
           <div className="space-y-1">
             <h2 ref={focusHeading} tabIndex={-1} className="font-heading text-lg font-semibold text-bd-text-heading">Review your draft</h2>
-            <p className="text-sm leading-relaxed text-bd-text-secondary">Review the skills, shared instructions, and starting plan.</p>
+            <p className="text-sm leading-relaxed text-bd-text-secondary">Check what travels with your Expert and what stays on this page.</p>
           </div>
-          <div role="region" aria-label="Expert draft"
+          {draft ? <ExpertDraftReviewContent review={draft} /> : <div role="region" aria-label="Expert draft"
             className="whitespace-pre-wrap break-words rounded-xl border border-bd-border bg-bd-bg-primary p-4 text-sm leading-relaxed text-bd-text-primary">
             {review.summary}
-          </div>
+          </div>}
           <div className={actions}>
-            <button type="button" className={primary} disabled={decision !== null} onClick={() => void decide("approved")}>
+            <button type="button" className={primary} disabled={decision !== null || blocked} onClick={() => void decide("approved")}>
               {decision === "approved" ? "Saving…" : "Save Expert"}
             </button>
             <button type="button" className={secondary} disabled={decision !== null} onClick={() => void decide("denied")}>Request changes</button>
@@ -173,6 +182,31 @@ export default function ExpertCreationForm({
             {started && !revising && !onOpenSettings ? (
               <p className="text-sm text-bd-text-secondary">Answer to refine your Expert, or draft it with what you’ve shared.</p>
             ) : null}
+          </div>
+          <div className="space-y-2 text-sm">
+            {source ? <div className="flex flex-wrap items-center gap-2 rounded-lg border border-bd-border p-2">
+              <span className="break-all">Selected source {source.name}</span>
+              <button type="button" className={secondary} disabled={busy} onClick={() => setSource(null)}>Remove source</button>
+            </div> : <label className={`relative ${secondary} cursor-pointer`}>
+              Add a source
+              <input type="file" aria-label="Add a source" accept=".md,.txt,.csv,text/plain,text/markdown,text/csv"
+                className="absolute inset-0 cursor-pointer opacity-0" disabled={busy} onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (!file) return;
+                  setSourceError("");
+                  if (file.size > 16_000 || !/\.(?:md|txt|csv)$/iu.test(file.name)) {
+                    setSourceError("Choose a Markdown, text, or CSV file no larger than 16 KB.");
+                    return;
+                  }
+                  setReadingSource(true);
+                  void file.text().then((text) => {
+                    if (!text.trim() || text.includes("\0")) setSourceError("Choose a readable file with some text.");
+                    else setSource({ name: file.name, text });
+                  }).catch(() => setSourceError("BrainDrive couldn’t read this source.")).finally(() => setReadingSource(false));
+                }} />
+            </label>}
+            {sourceError ? <p role="alert" className="text-red-400">{sourceError}</p> : null}
           </div>
           <div className={actions}>
             {onOpenSettings ? (

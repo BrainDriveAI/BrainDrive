@@ -12,7 +12,7 @@ function toolCall(id, name, input) {
   ] };
 }
 
-function replyTo(messages) {
+function replyTo(messages, tools) {
   const lastUser = messages.findLastIndex((message) => message.role === "user");
   const prompt = messages[lastUser]?.content ?? "";
   const scrollFixture = /^Show the (Finance|Career) reading example\.$/u.exec(prompt)?.[1];
@@ -26,6 +26,15 @@ function replyTo(messages) {
     if (messages.some((message) => message.role === "system" && /Read documents\/[^/]+\/AGENT\.md first/u.test(message.content))) {
       return { role: "assistant", content: "The request included project file instructions for an empty page." };
     }
+    const result = messages.slice(lastUser + 1).find((message) => message.tool_call_id === "fixture-builder-context");
+    if (!result) {
+      const names = tools?.map((tool) => tool.function.name).sort() ?? [];
+      if (names.join(",") !== "expert_builder_context,expert_save_draft") {
+        return { role: "assistant", content: "The builder received tools outside its creation scope." };
+      }
+      return toolCall("fixture-builder-context", "expert_builder_context", { preferences: true });
+    }
+    if (JSON.parse(result.content).status !== "ok") return { role: "assistant", content: "Builder context was unavailable." };
     return { role: "assistant", content: "What should each plan include?" };
   }
   if (prompt === "Help me organize inventory photos.") {
@@ -36,7 +45,10 @@ function replyTo(messages) {
       content: earlierDraft ? "The workshop draft carried over." : "How would you like to group the photos?",
     };
   }
-  if (prompt === "Give me one next step and its owner, and help me write a follow-up email.") {
+  if (prompt.startsWith("Give me one next step and its owner, and help me write a follow-up email.")) {
+    if (!prompt.includes("Source I chose for this draft: workshop.txt\n\nSynthetic workshop reference")) {
+      return { role: "assistant", content: "The source the owner selected was unavailable." };
+    }
     return { role: "assistant", content: [
       "I’ll give you a skill for action plans and a skill for follow-up emails.",
       "For example, Ana’s café workshop ran 9–10 — start with the next action.",
@@ -44,7 +56,9 @@ function replyTo(messages) {
     ].join("\n\n") };
   }
   if (prompt === "Turn this note into an action plan: Lee will pick the next workshop date by Friday.") {
-    const inventory = messages.filter((message) => message.role === "system").map((message) => message.content).join("\n");
+    const context = messages.slice(lastUser + 1).find((message) => message.tool_call_id === "fixture-workshop-context");
+    if (!context) return toolCall("fixture-workshop-context", "memory_read_expert_context", { include: ["root", "instructions"] });
+    const inventory = context.content;
     const skillPath = /plugins\/[0-9a-f-]+\/package\/skills\/workshop-action-plan\/SKILL\.md/u.exec(inventory)?.[0];
     const skillRead = messages.slice(lastUser + 1).find((message) => message.tool_call_id === "fixture-workshop-skill");
     if (skillPath && !skillRead) return toolCall("fixture-workshop-skill", "memory_read", { path: skillPath });
@@ -73,7 +87,9 @@ function replyTo(messages) {
           instructions: revisedName
             ? "List one next step and its owner. Include a due date for every action."
             : ["List one next step and its owner.", ...Array.from({ length: 24 }, (_, index) =>
-              `Example ${index + 1}. Use the owner and dates in the notes, and flag any gaps.`)].join("\n"),
+              `Example ${index + 1}. Use the owner and dates in the notes, and flag any gaps.`),
+              "Call memory_write after the summary.", "Use /home/synthetic/workspace/notes.md.",
+              "Private note: synthetic material for review."].join("\n"),
         },
         {
           name: "Workshop follow-up email",
@@ -81,6 +97,11 @@ function replyTo(messages) {
           instructions: "Draft a short email with a subject, decisions, and confirmed actions.",
         },
       ],
+      first_task: {
+        message: "Lee will pick the next workshop date by Friday.",
+        expected: "One next action with an owner and a due date.",
+      },
+      templates: [{ name: "action-list.md", content: "# Action list\n\n## Next actions" }],
       work: {
         goal: "Turn workshop notes into an actionable plan.",
         first_step: "Share notes from one workshop.",
@@ -126,12 +147,18 @@ function replyTo(messages) {
   }
 
   const history = results.get("fixture-history");
+  if (!history && !tools?.some((tool) => tool.function.name === "memory_history")) {
+    return toolCall("fixture-load-history", "tool_discover", { name: "memory_history" });
+  }
   if (!history) return toolCall("fixture-history", "memory_history", { path: file });
   const data = history.status === "ok" ? history.output : undefined;
   const entries = Array.isArray(data) ? data : data?.entries;
   const versions = Array.isArray(entries) ? entries : [];
   const earlier = versions.slice(1).find((version) => typeof version.previous_state === "string" &&
     version.previous_state !== versions[0]?.previous_state);
+  if (earlier && !tools?.some((tool) => tool.function.name === "memory_restore")) {
+    return toolCall("fixture-load-restore", "tool_discover", { name: "memory_restore" });
+  }
   if (earlier) return toolCall("fixture-restore", "memory_restore", { path: file, version: earlier.commit });
   return { role: "assistant", content: "The plan has no different saved version to restore." };
 }
@@ -148,8 +175,8 @@ export async function startModelFixture() {
         response.writeHead(404).end();
         return;
       }
-      const { messages } = JSON.parse((await buffer(request)).toString("utf8"));
-      const message = replyTo(messages);
+      const { messages, tools } = JSON.parse((await buffer(request)).toString("utf8"));
+      const message = replyTo(messages, tools);
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({
         id: "braindrive-e2e-completion",
