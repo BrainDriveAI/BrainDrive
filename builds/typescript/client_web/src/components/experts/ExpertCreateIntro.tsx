@@ -1,5 +1,5 @@
-import { ArrowLeft, ArrowRight, Check, LoaderCircle, Sparkles } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { ArrowLeft, ArrowRight, Check, Sparkles } from "lucide-react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 
 import type { ExpertCreationContext } from "@/api/expert-adapter";
 import { GatewayError, type PendingApproval } from "@/api/types";
@@ -31,9 +31,21 @@ const primary = `inline-flex min-h-11 items-center justify-center gap-2 rounded-
 const actions = "sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-bd-border bg-bd-bg-secondary py-3";
 const phases = ["Describe", "Shape", "Review"];
 const draftRequest = "Please draft my Expert now.";
+const preparingNextStep = "BrainDrive is preparing the next step";
 
 function focusHeading(heading: HTMLHeadingElement | null) {
   heading?.focus();
+}
+
+function WaitingDots() {
+  const [count, setCount] = useState(1);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setCount((current) => current % 5 + 1), 400);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return <span aria-hidden="true" className="inline-block w-[5ch] whitespace-nowrap font-mono">{".".repeat(count)}</span>;
 }
 
 export default function ExpertCreationForm({
@@ -56,17 +68,21 @@ export default function ExpertCreationForm({
   const [revising, setRevising] = useState(false);
   const [decision, setDecision] = useState<"approved" | "denied" | null>(null);
   const [decisionError, setDecisionError] = useState(false);
-  const [workingLabel, setWorkingLabel] = useState("BrainDrive is preparing the next step…");
+  const [workingLabel, setWorkingLabel] = useState(preparingNextStep);
   const recentMessages = [...messages].reverse();
   const lastAnswer = recentMessages.find((message) => message.role === "user");
   const lastReply = recentMessages.find((message) => message.role === "assistant");
-  const showReply = Boolean(lastReply && !revising && !activeReview && !working);
-  const previousMessages = messages.filter((message) => message.role !== "notice" && (!showReply || message.id !== lastReply?.id));
   const latestTurnStart = lastAnswer ? messages.lastIndexOf(lastAnswer) : -1;
+  const started = Boolean(lastAnswer);
+  // Interview text can stream. A draft stays in preparation until its review is ready.
+  const streamingReply = workingLabel === preparingNextStep && lastReply && messages.lastIndexOf(lastReply) > latestTurnStart;
+  const showReply = started && !restoring && !revising && !activeReview
+    && Boolean(lastReply?.content.trim()) && (!working || streamingReply);
+  const waitingForReply = restoring || (working && !revising);
+  const previousMessages = messages.filter((message) => message.role !== "notice" && (!showReply || message.id !== lastReply?.id));
   const saveFailed = messages.slice(latestTurnStart + 1).some((message) =>
     message.role === "notice" && message.content === "BrainDrive couldn’t save this Expert.");
-  const phase = activeReview || revising ? 2 : lastAnswer ? 1 : 0;
-  const started = Boolean(lastAnswer);
+  const phase = activeReview || revising ? 2 : started ? 1 : 0;
   const busy = working || restoring || readingSource || decision !== null;
 
   function send(message: string, label: string, action: ExpertCreationContext["action"] = "continue") {
@@ -89,21 +105,21 @@ export default function ExpertCreationForm({
     const text = answer.trim();
     if (!text) return;
     if (revising) {
-      send(`Please revise my Expert draft with this feedback and show me the updated draft.\n\n${text}`, "Preparing your revised draft…", "revise");
+      send(`Please revise my Expert draft with this feedback and show me the updated draft.\n\n${text}`, "Preparing your revised draft", "revise");
     } else {
-      send(text, "BrainDrive is preparing the next step…");
+      send(text, preparingNextStep);
     }
   }
 
   function requestDraft() {
     const text = answer.trim();
-    send(text ? `${draftRequest} Please include this detail.\n\n${text}` : draftRequest, "Preparing your Expert draft…", "draft");
+    send(text ? `${draftRequest} Please include this detail.\n\n${text}` : draftRequest, "Preparing your Expert draft", "draft");
   }
 
   async function approveProposal() {
     if (!review) throw new Error("BrainDrive couldn’t find this draft approval.");
     await onDecide(review.requestId, "approved");
-    setWorkingLabel("Saving your Expert…");
+    setWorkingLabel("Saving your Expert");
   }
 
   async function withdrawProposal() {
@@ -118,7 +134,6 @@ export default function ExpertCreationForm({
 
   async function requestChanges() {
     await withdrawProposal();
-    setWorkingLabel("Opening the draft for changes…");
     setEditingReview(undefined);
     setRevising(true);
   }
@@ -201,14 +216,13 @@ export default function ExpertCreationForm({
             {decisionError ? <p role="alert" className="text-sm text-red-400">BrainDrive couldn’t record your choice. Try again.</p> : null}
           </>}
         </section>
-      ) : restoring || (working && !revising) ? (
-        <p role="status" className="flex items-center gap-2 rounded-xl border border-bd-border bg-bd-bg-primary p-4 text-sm text-bd-text-secondary">
-          <LoaderCircle size={16} className="shrink-0 motion-safe:animate-spin" aria-hidden="true" />
-          {restoring ? "Loading your answers…" : workingLabel}
+      ) : waitingForReply && !showReply ? (
+        <p role="status" className="rounded-xl border border-bd-border bg-bd-bg-primary p-4 text-sm text-bd-text-secondary">
+          {restoring ? "Loading your answers" : workingLabel}<WaitingDots />
         </p>
       ) : (
         <form onSubmit={submitAnswer} className="space-y-4">
-          {started && showReply && lastReply ? (
+          {showReply && lastReply ? (
             <div className="rounded-xl border border-bd-border bg-bd-bg-primary p-4">
               <h2 key={lastReply.id} ref={focusHeading} tabIndex={-1} className="mb-2 text-sm font-semibold text-bd-text-heading">
                 From BrainDrive
@@ -218,67 +232,69 @@ export default function ExpertCreationForm({
               </div>
             </div>
           ) : null}
-          {revising ? <h2 ref={focusHeading} tabIndex={-1} className="font-heading text-lg font-semibold text-bd-text-heading">
-            Revise the draft
-          </h2> : null}
-          {revising && working ? <p role="status" className="text-sm text-bd-text-secondary">Opening the draft for changes…</p> : null}
-          {saveFailed ? (
-            <p role="alert" className="text-sm text-red-400">BrainDrive couldn’t save this Expert. Draft it again to retry.</p>
-          ) : null}
-          <div className="space-y-2">
-            <label htmlFor={inputId} className="block text-sm font-semibold text-bd-text-heading">{fieldLabel}</label>
-            <textarea id={inputId} rows={started ? 3 : 4} required value={answer}
-              onChange={(event) => setAnswer(event.target.value)}
-              placeholder={revising ? "For example, include a due date for each action."
-                : started ? undefined : "For example, turn my meeting notes into a short list of next steps."}
-              className={`block w-full resize-y rounded-xl border border-bd-border bg-bd-bg-primary px-4 py-3 text-base leading-relaxed text-bd-text-primary placeholder:text-bd-text-muted ${focus}`} />
-            {started && !revising && !onOpenSettings ? (
-              <p className="text-sm text-bd-text-secondary">Answer to refine your Expert, or draft it with what you’ve shared.</p>
+          {!waitingForReply ? <>
+            {revising ? <h2 ref={focusHeading} tabIndex={-1} className="font-heading text-lg font-semibold text-bd-text-heading">
+              Revise the draft
+            </h2> : null}
+            {revising && working ? <p role="status" className="text-sm text-bd-text-secondary">Opening the draft for changes<WaitingDots /></p> : null}
+            {saveFailed ? (
+              <p role="alert" className="text-sm text-red-400">BrainDrive couldn’t save this Expert. Draft it again to retry.</p>
             ) : null}
-          </div>
-          <div className="space-y-2 text-sm">
-            {source ? <div className="flex flex-wrap items-center gap-2 rounded-lg border border-bd-border p-2">
-              <span className="break-all">Selected source {source.name}</span>
-              <button type="button" className={secondary} disabled={busy} onClick={() => setSource(null)}>Remove source</button>
-            </div> : <label className={`relative ${secondary} cursor-pointer`}>
-              Add a source
-              <input type="file" aria-label="Add a source" accept=".md,.txt,.csv,text/plain,text/markdown,text/csv"
-                className="absolute inset-0 cursor-pointer opacity-0" disabled={busy} onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  event.target.value = "";
-                  if (!file) return;
-                  setSourceError("");
-                  if (file.size > 16_000 || !/\.(?:md|txt|csv)$/iu.test(file.name)) {
-                    setSourceError("Choose a Markdown, text, or CSV file no larger than 16 KB.");
-                    return;
-                  }
-                  setReadingSource(true);
-                  void file.text().then((text) => {
-                    if (!text.trim() || text.includes("\0")) setSourceError("Choose a readable file with some text.");
-                    else setSource({ name: file.name, text });
-                  }).catch(() => setSourceError("BrainDrive couldn’t read this source.")).finally(() => setReadingSource(false));
-                }} />
-            </label>}
-            {sourceError ? <p role="alert" className="text-red-400">{sourceError}</p> : null}
-          </div>
-          <div className={actions}>
-            {onOpenSettings ? (
-              <>
-                <button type="button" onClick={onOpenSettings} className={secondary}>Open Settings</button>
-                <p className="text-sm text-bd-text-secondary">Set up a model to continue.</p>
-              </>
-            ) : (
-              <>
-                <button type="submit" disabled={busy || !answer.trim()} className={primary}>
-                  {revising ? "Update draft" : started ? "Continue" : "Continue with BrainDrive"}
-                  <ArrowRight size={16} aria-hidden="true" />
-                </button>
-                {started && !revising ? (
-                  <button type="button" disabled={busy} className={secondary} onClick={requestDraft}>Draft Expert</button>
-                ) : null}
-              </>
-            )}
-          </div>
+            <div className="space-y-2">
+              <label htmlFor={inputId} className="block text-sm font-semibold text-bd-text-heading">{fieldLabel}</label>
+              <textarea id={inputId} rows={started ? 3 : 4} required value={answer}
+                onChange={(event) => setAnswer(event.target.value)}
+                placeholder={revising ? "For example, include a due date for each action."
+                  : started ? undefined : "For example, turn my meeting notes into a short list of next steps."}
+                className={`block w-full resize-y rounded-xl border border-bd-border bg-bd-bg-primary px-4 py-3 text-base leading-relaxed text-bd-text-primary placeholder:text-bd-text-muted ${focus}`} />
+              {started && !revising && !onOpenSettings ? (
+                <p className="text-sm text-bd-text-secondary">Answer to refine your Expert, or draft it with what you’ve shared.</p>
+              ) : null}
+            </div>
+            <div className="space-y-2 text-sm">
+              {source ? <div className="flex flex-wrap items-center gap-2 rounded-lg border border-bd-border p-2">
+                <span className="break-all">Selected source {source.name}</span>
+                <button type="button" className={secondary} disabled={busy} onClick={() => setSource(null)}>Remove source</button>
+              </div> : <label className={`relative ${secondary} cursor-pointer`}>
+                Add a source
+                <input type="file" aria-label="Add a source" accept=".md,.txt,.csv,text/plain,text/markdown,text/csv"
+                  className="absolute inset-0 cursor-pointer opacity-0" disabled={busy} onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (!file) return;
+                    setSourceError("");
+                    if (file.size > 16_000 || !/\.(?:md|txt|csv)$/iu.test(file.name)) {
+                      setSourceError("Choose a Markdown, text, or CSV file no larger than 16 KB.");
+                      return;
+                    }
+                    setReadingSource(true);
+                    void file.text().then((text) => {
+                      if (!text.trim() || text.includes("\0")) setSourceError("Choose a readable file with some text.");
+                      else setSource({ name: file.name, text });
+                    }).catch(() => setSourceError("BrainDrive couldn’t read this source.")).finally(() => setReadingSource(false));
+                  }} />
+              </label>}
+              {sourceError ? <p role="alert" className="text-red-400">{sourceError}</p> : null}
+            </div>
+            <div className={actions}>
+              {onOpenSettings ? (
+                <>
+                  <button type="button" onClick={onOpenSettings} className={secondary}>Open Settings</button>
+                  <p className="text-sm text-bd-text-secondary">Set up a model to continue.</p>
+                </>
+              ) : (
+                <>
+                  <button type="submit" disabled={busy || !answer.trim()} className={primary}>
+                    {revising ? "Update draft" : started ? "Continue" : "Continue with BrainDrive"}
+                    <ArrowRight size={16} aria-hidden="true" />
+                  </button>
+                  {started && !revising ? (
+                    <button type="button" disabled={busy} className={secondary} onClick={requestDraft}>Draft Expert</button>
+                  ) : null}
+                </>
+              )}
+            </div>
+          </> : null}
         </form>
       )}
       {previousMessages.length > 0 ? (

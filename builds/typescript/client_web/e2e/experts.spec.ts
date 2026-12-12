@@ -152,10 +152,42 @@ test("starts the Create interview from the first typed request", async ({ page, 
   await page.getByRole("button", { name: "New page", exact: true }).click();
   await expect(page.getByRole("button", { name: "Create an Expert", exact: true })).toBeVisible();
   const request = "Help me turn workshop notes into a short plan.";
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const pendingResponse = Promise.withResolvers<void>();
+  await page.route("**/api/message", async (route) => {
+    await pendingResponse.promise;
+    await route.continue();
+  }, { times: 1 });
   await visibleComposer(page).fill(request);
   await visibleComposer(page).press("Enter");
   const creator = page.getByRole("region", { name: "Create an Expert", exact: true });
+  const waiting = creator.getByRole("status").filter({ hasText: "BrainDrive is preparing the next step" });
+  try {
+    const dots = waiting.locator('span[aria-hidden="true"]');
+    await expect(dots).toHaveCSS("animation-name", "none");
+    const steps = await dots.evaluate((element) => new Promise<string[]>((resolve) => {
+      const sequence: string[] = [];
+      const observer = new MutationObserver(collect);
+      const deadline = window.setTimeout(finish, 5_000);
+      function finish() {
+        observer.disconnect();
+        window.clearTimeout(deadline);
+        resolve(sequence);
+      }
+      function collect() {
+        const value = element.textContent ?? "";
+        if ((sequence.length > 0 || value === ".") && sequence.at(-1) !== value) sequence.push(value);
+        if (sequence.length === 6) finish();
+      }
+      observer.observe(element, { childList: true, characterData: true, subtree: true });
+      collect();
+    }));
+    expect(steps).toEqual([".", "..", "...", "....", ".....", "."]);
+  } finally {
+    pendingResponse.resolve();
+  }
   await expect(creator.getByText("What should each plan include?", { exact: true })).toBeVisible();
+  await expect(waiting).toHaveCount(0);
   await expect(creator.getByRole("textbox", { name: "Your answer" })).toBeVisible();
   await creator.getByText("Previous answers", { exact: true }).click();
   await expect(creator.getByText(request, { exact: true })).toBeVisible();
