@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import { commitMemoryChange, commitMemoryPathWithNewFiles } from "../git.js";
 import { auditLog } from "../logger.js";
+import { ExpertPortabilityError, inspectExpertFiles, redactExpertReviewFiles, requirePortableExpertFiles } from "../memory/expert-portability.js";
 import { prepareExpertExport, type ExpertExportOptions } from "../memory/expert-export.js";
 import {
   EXPERT_WELCOME_EXTENSION, ExpertPackageError, ExpertPackageLimitError, InvalidExpertDeclarationError, MissingExpertDeclarationError,
@@ -60,7 +61,8 @@ const blankPageFiles = [
   ["journal.md", `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n`],
 ] as const;
 type PageFiles = ReadonlyArray<readonly [typeof blankPageFiles[number][0], string]>;
-export type ExpertInitialWork = { goal: string; first_step: string; journal: string };
+export type ExpertInitialWork = { goal?: string; first_step?: string; journal?: string };
+export type ExpertTemplateDraft = { name: string; content: string };
 type BundledExperts = {
   starter: string;
   skillGuidance: string;
@@ -146,16 +148,20 @@ function slug(name: string): string {
   return id;
 }
 
-export function buildExpertCreationFiles(
+export function buildExpertCreationPackage(
   name: string, description: string, instructions: string, skills: readonly ExpertSkillDraft[] = [],
-): ExpertFile[] {
+  templates: readonly ExpertTemplateDraft[] = [],
+): ReturnType<typeof validateExpertFiles> {
   const expertName = slug(name);
   const normalizedSkills = skills.map((skill) => ({ ...skill, name: slug(skill.name) }));
   const skillNames = new Set(normalizedSkills.map((skill) => skill.name));
   if (skillNames.has(expertName) || skillNames.size !== normalizedSkills.length) {
     throw new ExpertPackageError("Give each skill a distinct name that differs from the Expert’s name.");
   }
-  return newExpertFiles(expertName, description, instructions, normalizedSkills);
+  return validateExpertFiles([
+    ...newExpertFiles(expertName, description, instructions, normalizedSkills),
+    ...templates.map(({ name, content }) => ({ path: `skills/${expertName}/assets/${name}`, content })),
+  ]);
 }
 
 export class GatewayExpertService {
@@ -255,6 +261,10 @@ export class GatewayExpertService {
         "e133601754a699286f276acad8d29915afe3052dff15e2d4b3cf2c7aeced0aa4",
         "ea22ccb79eb30c69994cd6b7e6b53a608c227fc4f9bb1eebb2b2a1c354a5017e",
         "1d7485580d6895ef9b298a85d43eb55b69919820db3cfe6972b1528c97e0196f",
+        "35087293a8a77c0fb9c513a18b2dc217b8a49ccaba8bb30161e02e18a79c4942",
+        "60170dbfe32bd2f5285f6cac6effd3b6015597a277cc3ef347d6952539faf5de",
+        "4535ac0a60db223cb2a799012fbd5c5a2a8f01f2a74c0691313711caffc6d36c",
+        "2c348db87c6f4e5e85790eca4fef894ba8c97eabca2028ef6674f3fd3696eedf",
       ]);
       const setup = await provisionDefaultExperts(this.memoryRoot, {
         fresh,
@@ -308,7 +318,7 @@ export class GatewayExpertService {
       const field = ["extensions", EXPERT_WELCOME_EXTENSION];
       const content = applyEdits(manifest.content, modify(manifest.content,
         current ? [...field, "opening_question"] : field, current ? welcome.opening_question : welcome, { formattingOptions }));
-      await this.persistExpertFile(expert, manifest.path, content).catch(() => {
+      await this.persistExpertFile(expert, manifest.path, content, true).catch(() => {
         auditLog("expert.welcome.backfill_failed", { package_name: name });
       });
     }
@@ -341,20 +351,39 @@ export class GatewayExpertService {
     });
   }
 
+  async reviewCreation(pageId: string, name: string, description: string, instructions: string,
+    templates: readonly ExpertTemplateDraft[] = []) {
+    await this.requireBlankPage(pageId);
+    const { files, instructions_path } = buildExpertCreationPackage(name, description, instructions, [], templates);
+    const findings = inspectExpertFiles(files);
+    return {
+      instructions_path,
+      descriptions: findings.some((finding) => finding.path === instructions_path) ? {} : { [instructions_path]: description },
+      files: redactExpertReviewFiles(files, findings),
+      findings,
+      review_token: this.token(["create", pageId, name, JSON.stringify(files)]),
+    };
+  }
+
   async create(
     pageId: string, name: string, description: string, instructions: string,
-    work?: ExpertInitialWork, skills?: readonly ExpertSkillDraft[],
+    work?: ExpertInitialWork, skills?: readonly ExpertSkillDraft[], templates: readonly ExpertTemplateDraft[] = [],
+    review?: { approval: "guided" } | { token: string },
   ) {
     return this.change(async () => {
       await this.requireBlankPage(pageId);
+      const { files: packageFiles } = buildExpertCreationPackage(name, description, instructions, skills, templates);
+      if (review && "token" in review) {
+        this.verifyToken(review.token, this.token(["create", pageId, name, JSON.stringify(packageFiles)]));
+      }
+      requirePortableExpertFiles(packageFiles, Boolean(review));
       const date = new Date().toISOString().slice(0, 10);
-      const files: PageFiles = work ? [
-        ["spec.md", `# Your Goals\n\n${work.goal}\n`],
-        ["plan.md", `# Your Plan\n\n${work.first_step}\n`],
-        ["journal.md", `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n\n## ${date} - First save\n\n- Entry: ${work.journal}\n`],
-      ] : blankPageFiles;
-      return this.finish(pageId, await this.availableName(name), buildExpertCreationFiles(name, description, instructions, skills),
-        "owner_created", undefined, files);
+      const workFiles: PageFiles = [
+        ["spec.md", `# Your Goals\n${work?.goal ? `\n${work.goal}\n` : ""}`],
+        ["plan.md", `# Your Plan\n${work?.first_step ? `\n${work.first_step}\n` : ""}`],
+        ["journal.md", `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n${work?.journal ? `\n## ${date} - First save\n\n- Entry: ${work.journal}\n` : ""}`],
+      ];
+      return this.finish(pageId, await this.availableName(name), packageFiles, "owner_created", undefined, workFiles);
     });
   }
 
@@ -371,10 +400,6 @@ export class GatewayExpertService {
     const root = await this.packageRoot(instanceId);
     const record = await readInstallRecord(path.dirname(root), instanceId);
     return { ...await readExpertDirectory(root), record };
-  }
-
-  async instructions(pageId: string): Promise<string> {
-    return (await this.chatContext(pageId)).prompt;
   }
 
   async editorSettings(pageId: string) {
@@ -408,7 +433,9 @@ export class GatewayExpertService {
     }
     this.verifyToken(revision, this.instructionsRevision(pageId, expert));
     this.validateFileReplacement(expert, file.path, file.content);
-    return { review_token: this.instructionEditToken(revision, file.content) };
+    const findings = inspectExpertFiles([file]);
+    if (findings.some((finding) => finding.severity === "block")) throw new ExpertPortabilityError(findings);
+    return { review_token: this.instructionEditToken(revision, file.content), findings };
   }
 
   private instructionsRevision(pageId: string, expert: Awaited<ReturnType<GatewayExpertService["settings"]>>): string {
@@ -427,25 +454,8 @@ export class GatewayExpertService {
     const openingQuestion = expert.manifest.extensions[EXPERT_WELCOME_EXTENSION]?.opening_question;
     const packageRevision = this.packageRevision(pageId, expert);
     const taskSkills = expert.skills.filter((skill) => skill.path !== file.path);
-    if (openingQuestion) return { prompt: "", file, instanceId, packageRevision, openingQuestion, taskSkills };
-    const instructions = `Expert package instructions from ${file.path}\n\n\`\`\`json\n${JSON.stringify({ content: file.content })}\n\`\`\``;
-    const supportingFiles = expert.files.filter((file) => file.path !== "plugin.json" && file.path !== expert.instructions_path);
-    if (supportingFiles.length === 0) {
-      return { prompt: instructions, file, instanceId, packageRevision, openingQuestion, taskSkills };
-    }
-    const packageRoot = `plugins/${instanceId}/package`;
-    const skills = new Map(expert.skills.map((skill) => [skill.path, skill.description]));
-    const prompt = [
-      instructions,
-      "## Files in this Expert's package",
-      "Use memory_read with the paths below for skills that match the task description and for relevant references or templates.",
-      ...supportingFiles.map((file) => {
-        const filePath = `- ${packageRoot}/${file.path}`;
-        const description = skills.get(file.path);
-        return description ? `${filePath} (skill description: ${JSON.stringify(description.slice(0, 240))})` : filePath;
-      }),
-    ].join("\n\n");
-    return { prompt, file, instanceId, packageRevision, openingQuestion, taskSkills };
+    const packageFiles = expert.files.map((entry) => entry.path).filter((name) => /\/(?:references|assets)\//u.test(name));
+    return { file, instanceId, packageRevision, openingQuestion, taskSkills, packageFiles };
   }
 
   async sharedGuidance(): Promise<string> {
@@ -472,31 +482,31 @@ export class GatewayExpertService {
     }
   }
 
-  async saveFile(pageId: string, fileName: string, content: string, reviewToken?: string) {
+  async saveFile(pageId: string, fileName: string, content: string, reviewToken?: string, personalReviewed = false) {
     return this.change(async () => {
       const expert = await this.readSettings(pageId);
       if (fileName === expert.instructions_path) {
         const revision = this.instructionsRevision(pageId, expert);
         this.verifyToken(reviewToken ?? "", this.instructionEditToken(revision, content));
       }
-      await this.persistExpertFile(expert, fileName, content);
+      await this.persistExpertFile(expert, fileName, content, Boolean(reviewToken) || personalReviewed);
     });
   }
 
-  async addSkill(pageId: string, draft: { name: string; description: string; instructions: string }, revision: string): Promise<ExpertFile> {
-    const [skill] = await this.addSkillFiles(pageId, draft, revision, false);
+  async addSkill(pageId: string, draft: { name: string; description: string; instructions: string }, revision: string, personalReviewed = false): Promise<ExpertFile> {
+    const [skill] = await this.addSkillFiles(pageId, draft, revision, false, personalReviewed);
     return skill;
   }
 
   async addChatSkill(pageId: string, draft: {
     name: string; description: string; instructions: string; templates?: { name: string; content: string }[];
   }, revision: string): Promise<ExpertFile[]> {
-    return this.addSkillFiles(pageId, draft, revision, true);
+    return this.addSkillFiles(pageId, draft, revision, true, true);
   }
 
   private async addSkillFiles(pageId: string, draft: {
     name: string; description: string; instructions: string; templates?: { name: string; content: string }[];
-  }, revision: string, requireUnusedName: boolean): Promise<[ExpertFile, ...ExpertFile[]]> {
+  }, revision: string, requireUnusedName: boolean, personalReviewed: boolean): Promise<[ExpertFile, ...ExpertFile[]]> {
     return this.change(async () => {
       const expert = await this.readSettings(pageId);
       this.verifyToken(revision, this.packageRevision(pageId, expert));
@@ -516,6 +526,7 @@ export class GatewayExpertService {
         path: `${skillPath}/assets/${template.name}`, content: template.content,
       }))];
       validateExpertFiles([...expert.files, ...files]);
+      requirePortableExpertFiles(files, personalReviewed);
 
       const root = await this.packageRoot(expert.record.instance_id);
       const folder = path.join(root, "skills", name);
@@ -576,7 +587,7 @@ export class GatewayExpertService {
           || current.content !== expected.file.content) {
         throw new ExpertPackageError("The Expert changed while this proposal was open. Review the instructions again.");
       }
-      await this.persistExpertFile(expert, current.path, content);
+      await this.persistExpertFile(expert, current.path, content, true);
     });
   }
 
@@ -590,8 +601,9 @@ export class GatewayExpertService {
     }
   }
 
-  private async persistExpertFile(expert: Awaited<ReturnType<GatewayExpertService["settings"]>>, fileName: string, content: string) {
+  private async persistExpertFile(expert: Awaited<ReturnType<GatewayExpertService["settings"]>>, fileName: string, content: string, personalReviewed: boolean) {
     this.validateFileReplacement(expert, fileName, content);
+    requirePortableExpertFiles([{ path: fileName, content }], personalReviewed);
     const root = await this.packageRoot(expert.record.instance_id);
     const previous = expert.files.find((file) => file.path === fileName)!;
     const target = path.join(root, fileName);
@@ -618,6 +630,7 @@ export class GatewayExpertService {
         throw new ExpertPackageError("This Expert already has a reference file with that name.");
       }
       validateExpertFiles([...expert.files, { path: reference, content }]);
+      requirePortableExpertFiles([{ path: reference, content }]);
       const root = await this.packageRoot(expert.record.instance_id);
       await writeMemoryFileAtomically(path.join(root, reference), content, { exclusive: true });
       await commitMemoryChange(this.memoryRoot, `Copy ${filename} into Expert reference files`).catch(() => {});
@@ -639,12 +652,24 @@ export class GatewayExpertService {
       notice = `Adding the default MIT license exceeds the package limits. ${error.message} Review is open with no license selected.`;
     }
     const { package: expert, attribution } = prepared;
+    const official = !ownerCreated && current.manifest.author?.name === "BrainDrive"
+      ? this.bundledExperts?.packages.get(current.manifest.name)?.files
+      : undefined;
+    const bundledFiles = new Map(official?.map((file) => [file.path, file.content]));
+    const unchangedBundledPaths = new Set(expert.files.filter((file) => bundledFiles.get(file.path) === file.content).map((file) => file.path));
+    const findings = inspectExpertFiles(expert.files).map((finding) => {
+      if (!finding.secret && finding.severity === "block" && unchangedBundledPaths.has(finding.path)) {
+        return { ...finding, severity: "review" as const, message: "This bundled instruction depends on the BrainDrive host." };
+      }
+      return finding;
+    });
     const archive = await writeExpertArchive(expert.files);
     const digest = createHash("sha256").update(archive).digest("hex");
     return {
       expert,
       attribution,
       notice,
+      findings,
       digest,
       archive,
       review_token: this.token(["export", pageId, current.record.instance_id, digest]),
@@ -654,6 +679,8 @@ export class GatewayExpertService {
   async export(pageId: string, token: string, options: ExpertExportOptions = {}) {
     const review = await this.reviewExport(pageId, options);
     this.verifyToken(token, review.review_token);
+    const blocked = review.findings.filter((finding) => finding.severity === "block");
+    if (blocked.length) throw new ExpertPortabilityError(blocked);
     return { name: review.expert.manifest.name, archive: review.archive };
   }
 

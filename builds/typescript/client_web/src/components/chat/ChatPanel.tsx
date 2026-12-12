@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
+import { ExpertDraftReviewContent, ExpertFindings, parseExpertDraftReview } from "@/components/experts/ExpertDraftReview";
+import type { ExpertFinding } from "@/api/expert-adapter";
 import { createPortal } from "react-dom";
 
 import { getConversation, type ConversationDetail } from "@/api/gateway-adapter";
@@ -156,7 +158,8 @@ function readInstructionProposal(summary: string) {
         && "current_text" in parsed && typeof parsed.current_text === "string"
         && "replacement_text" in parsed && typeof parsed.replacement_text === "string"
         && "instructions" in parsed && typeof parsed.instructions === "string") {
-      return { path: parsed.path, current: parsed.current_text, replacement: parsed.replacement_text, full: parsed.instructions };
+      return { path: parsed.path, current: parsed.current_text, replacement: parsed.replacement_text, full: parsed.instructions,
+        findings: "findings" in parsed && Array.isArray(parsed.findings) ? parsed.findings as ExpertFinding[] : [] };
     }
   } catch {
     return null;
@@ -471,6 +474,8 @@ export default function ChatPanel({
               {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
               {otherApprovals.map((approval) => {
                 const draft = approval.toolName === "expert_save_draft";
+                const draftDetails = draft ? parseExpertDraftReview(approval.summary) : null;
+                const blocked = draftDetails?.findings.some((finding) => finding.severity === "block");
                 const instructionChange = approval.toolName === "expert_change_instructions";
                 const change = instructionChange ? readInstructionProposal(approval.summary) : null;
                 function decide(decision: "approved" | "denied") {
@@ -493,7 +498,8 @@ export default function ChatPanel({
                       <summary className="cursor-pointer text-sm">See full instructions</summary>
                       <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-sm">{change.full}</pre>
                     </details>
-                  </> : draft ? (
+                    <ExpertFindings findings={change.findings} showPath />
+                  </> : draftDetails ? <ExpertDraftReviewContent review={draftDetails} /> : draft ? (
                     <div className="space-y-3">
                       <p className="text-sm text-bd-text-secondary">Review the instructions and starting plan for this page.</p>
                       <div role="region" aria-label="Expert draft"
@@ -505,7 +511,7 @@ export default function ChatPanel({
                   <div className="flex flex-wrap gap-3">
                     {(!instructionChange || change) ? <button type="button"
                       className="min-h-11 rounded-md bg-bd-amber px-3 py-2 text-bd-bg-primary"
-                      onClick={() => decide("approved")}>{draft ? "Save Expert" : instructionChange ? "Change it" : "Approve"}</button> : null}
+                      disabled={blocked} onClick={() => decide("approved")}>{draft ? "Save Expert" : instructionChange ? "Change it" : "Approve"}</button> : null}
                     <button type="button" className="min-h-11 rounded-md border border-bd-border px-3 py-2"
                       onClick={() => decide("denied")}>{draft ? "Keep talking" : instructionChange ? "Keep as is" : "Decline"}</button>
                   </div>

@@ -4,9 +4,10 @@ import { z } from "zod";
 import type { ToolDefinition } from "../contracts.js";
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import { EXPERT_ARCHIVE_LIMIT, ExpertPackageError } from "../memory/expert-package.js";
+import { ExpertPortabilityError, inspectExpertFiles, redactExpertReviewFiles } from "../memory/expert-portability.js";
 import type { FileRestore } from "../memory/history.js";
 import { ToolExecutionFailure } from "../tool-error.js";
-import { buildExpertCreationFiles, type GatewayExpertService } from "./experts.js";
+import { buildExpertCreationPackage, type GatewayExpertService } from "./experts.js";
 import { ExpertPageFileError, type GatewayProjectService } from "./projects.js";
 import type { createModelSettingsHistory } from "./model-settings-history.js";
 
@@ -16,15 +17,24 @@ const createRequest = z.object({
   description: z.string().trim().min(1).max(1024),
   instructions: z.string().trim().min(1).max(240_000),
 });
+const templates = z.array(z.object({
+  name: z.string().max(120).regex(/^[a-z0-9][a-z0-9._-]*\.md$/iu),
+  content: z.string().trim().min(1).max(24000),
+}).strict()).max(8).optional();
 const workLine = z.string().trim().min(1).max(2000).regex(/^[^\x00-\x1f\x7f]+$/u);
 const skillDraft = createRequest.extend({ instructions: z.string().trim().min(1).max(12000) }).strict();
 const draftRequest = createRequest.extend({
   skills: z.array(skillDraft),
+  templates,
+  first_task: z.object({
+    message: z.string().trim().min(1).max(800),
+    expected: z.string().trim().min(1).max(400),
+  }).strict().optional(),
   work: z.object({
-    goal: workLine,
-    first_step: workLine,
-    journal: workLine,
-  }).strict(),
+    goal: workLine.optional(),
+    first_step: workLine.optional(),
+    journal: workLine.optional(),
+  }).strict().optional(),
 }).strict();
 const token = z.string().regex(/^[a-f0-9]{64}$/u);
 const encodedLimit = 4 * Math.ceil(EXPERT_ARCHIVE_LIMIT / 3);
@@ -43,6 +53,7 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
     description: "Propose a new Expert for owner review. Use when the owner asks for a draft or to save it.",
     readOnly: false,
     requiresApproval: true,
+    approvalPolicy: "always",
     inputSchema: {
       type: "object",
       properties: {
@@ -51,7 +62,7 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
         instructions: {
           type: "string",
           maxLength: 12000,
-          description: "The Expert’s role, shared rules, and its main workflow. Use the main instructions alone for a simple utility.",
+          description: "The Expert’s specific job and workflow, including the owner’s required output format, limits, and handling for missing facts. Use the main instructions alone for a simple utility.",
         },
         skills: {
           type: "array",
@@ -67,39 +78,66 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
             additionalProperties: false,
           },
         },
+        templates: {
+          type: "array", maxItems: 8,
+          description: "Optional blank, reusable Markdown forms included in the package. Leave out owner data.",
+          items: {
+            type: "object",
+            properties: { name: { type: "string", maxLength: 120 }, content: { type: "string", maxLength: 24000 } },
+            required: ["name", "content"], additionalProperties: false,
+          },
+        },
+        first_task: {
+          type: "object",
+          description: "A small example for the draft review. Use fictional inputs and make the expected result checkable against the owner’s requirements. This example is for review only.",
+          properties: {
+            message: { type: "string", maxLength: 800, description: "A message the owner could send the saved Expert." },
+            expected: { type: "string", maxLength: 400, description: "What the reply should include and any exact output constraints." },
+          },
+          required: ["message", "expected"],
+          additionalProperties: false,
+        },
         work: {
           type: "object",
+          description: "Optional private starting work for an ongoing Expert. Omit it for a simple utility.",
+
           properties: {
             goal: { type: "string", maxLength: 2000, description: "The provisional goal in one line. Mark unconfirmed assumptions." },
             first_step: { type: "string", maxLength: 2000, description: "One concrete immediate next step, with any unconfirmed timing clearly marked." },
             journal: { type: "string", maxLength: 2000, description: "A one-line opening Journal note specific to the Expert’s job, including any open assumption." },
           },
-          required: ["goal", "first_step", "journal"],
           additionalProperties: false,
         },
       },
-      required: ["name", "description", "instructions", "skills", "work"],
+      required: ["name", "description", "instructions", "skills"],
       additionalProperties: false,
     },
     approvalSummary: (input) => {
       const parsed = draftRequest.safeParse(input);
-      if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Include the Expert’s instructions, the list of any additional skills (which can be empty), and the goal, first step, and opening Journal note.");
-      const { name, description, instructions, skills, work } = parsed.data;
+      if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Include the Expert’s name, description, instructions, and a list of any extra skills.");
+      const { name, description, instructions, skills, work, templates, first_task } = parsed.data;
       try {
-        buildExpertCreationFiles(name, description, instructions, skills);
+        const { files, instructions_path, skills: fileSkills } =
+          buildExpertCreationPackage(name, description, instructions, skills, templates);
+        const findings = inspectExpertFiles(files);
+        const descriptions = Object.fromEntries(fileSkills
+          .filter((skill) => !findings.some((finding) => finding.path === skill.path))
+          .map((skill) => [skill.path, skill.description]));
+        return JSON.stringify({
+          type: "expert-draft", name, instructions_path, descriptions,
+          files: redactExpertReviewFiles(files, findings), work, findings,
+          ...(first_task && !inspectExpertFiles([{ path: "example", content: `${first_task.message}\n${first_task.expected}` }]).length ? { first_task } : {}),
+        });
       } catch (error) {
         if (error instanceof ExpertPackageError) throw new ToolExecutionFailure("invalid_input", error.message);
         throw error;
       }
-      const skillReviews = skills.map((skill) => `Skill: ${skill.name}\nWhen to use: ${skill.description}\nSteps: ${skill.instructions}`);
-      return [name, description, `Shared instructions: ${instructions}`, ...skillReviews, `Your Goals: ${work.goal}`,
-        `Your Plan: ${work.first_step}`, `Your Journal: ${work.journal}`].join("\n\n");
     },
     execute: async (context, input) => {
       authorize(context.auth, "administration");
       authorize(context.auth, "memory_access");
       const draft = draftRequest.parse(input);
-      const page = await experts.create(pageId, draft.name, draft.description, draft.instructions, draft.work, draft.skills);
+      const page = await experts.create(pageId, draft.name, draft.description, draft.instructions, draft.work, draft.skills, draft.templates, { approval: "guided" });
       return { page_id: page.id, name: page.name, saved: true };
     },
   };
@@ -146,8 +184,12 @@ export function expertInstructionChangeTool(
     approvalSummary: (input) => {
       if (!snapshot) throw new ToolExecutionFailure("invalid_input", "Open the Expert’s page to review a change to its instructions.");
       try {
-        return JSON.stringify(proposal(input, snapshot));
-      } catch {
+        const change = proposal(input, snapshot);
+        const findings = inspectExpertFiles([{ path: change.path, content: change.instructions }]);
+        if (findings.some((finding) => finding.severity === "block")) throw new ExpertPortabilityError(findings);
+        return JSON.stringify({ ...change, ...(findings.length ? { findings } : {}) });
+      } catch (error) {
+        if (error instanceof ExpertPortabilityError) throw error;
         return "The proposal does not match the current Expert instructions.";
       }
     },
@@ -231,6 +273,9 @@ export async function registerExpertRoutes(
     if (error instanceof z.ZodError) {
       return reply.code(400).send({ error: "The Expert request has invalid or missing information." });
     }
+    if (error instanceof ExpertPortabilityError) {
+      return reply.code(400).send({ error: error.message, findings: error.findings });
+    }
     if (error instanceof ExpertPackageError) {
       return reply.code(400).send({ error: error.message });
     }
@@ -246,10 +291,19 @@ export async function registerExpertRoutes(
 
   app.post("/pages", async (_request, reply) => reply.code(201).send(await projects.createBlankExpertPage()));
 
+  const manualDraft = createRequest.extend({ templates });
+  app.post("/pages/:id/create-review", async (request) => {
+    const { id } = pageParams.parse(request.params);
+    const draft = manualDraft.parse(request.body);
+    return experts.reviewCreation(id, draft.name, draft.description, draft.instructions, draft.templates);
+  });
+
   app.post("/pages/:id/create", async (request, reply) => {
     const { id } = pageParams.parse(request.params);
-    const details = createRequest.parse(request.body);
-    return reply.code(201).send(await experts.create(id, details.name, details.description, details.instructions));
+    const details = manualDraft.extend({ review_token: token.optional() }).parse(request.body);
+    if (details.review_token) authorizeApprovalDecision(request.authContext);
+    return reply.code(201).send(await experts.create(id, details.name, details.description, details.instructions,
+      undefined, undefined, details.templates, details.review_token ? { token: details.review_token } : undefined));
   });
 
   app.post("/pages/:id/install-review", archiveOptions, async (request) => {
@@ -276,27 +330,29 @@ export async function registerExpertRoutes(
 
   app.put("/pages/:id/file", fileEditOptions, async (request, reply) => {
     const { id } = pageParams.parse(request.params);
-    const file = fileEdit.extend({ review_token: token.optional() }).parse(request.body);
-    if (file.review_token) {
+    const file = fileEdit.extend({ review_token: token.optional(), personal_reviewed: z.boolean().optional() }).parse(request.body);
+    if (file.review_token || file.personal_reviewed) {
       try {
         authorizeApprovalDecision(request.authContext);
       } catch {
         return reply.code(403).send({ error: "You don't have permission to approve this change." });
       }
     }
-    await experts.saveFile(id, file.path, file.content, file.review_token);
+    await experts.saveFile(id, file.path, file.content, file.review_token, file.personal_reviewed);
     return reply.code(204).send();
   });
 
   app.post("/pages/:id/skills", fileEditOptions, async (request, reply) => {
     const { id } = pageParams.parse(request.params);
-    const { package_revision, ...draft } = createRequest.extend({ package_revision: token }).strict().parse(request.body);
+    const { package_revision, personal_reviewed, ...draft } = createRequest.extend({
+      package_revision: token, personal_reviewed: z.boolean().optional(),
+    }).strict().parse(request.body);
     try {
       authorizeApprovalDecision(request.authContext);
     } catch {
       return reply.code(403).send({ error: "You don't have permission to add a skill." });
     }
-    return reply.code(201).send(await experts.addSkill(id, draft, package_revision));
+    return reply.code(201).send(await experts.addSkill(id, draft, package_revision, personal_reviewed));
   });
 
   app.delete("/pages/:id/skills", async (request, reply) => {
@@ -345,7 +401,8 @@ export async function registerExpertRoutes(
   app.post("/pages/:id/export-review", async (request) => {
     const { id } = pageParams.parse(request.params);
     const review = await experts.reviewExport(id, exportOptions.parse(request.body ?? {}));
-    return { files: review.expert.files, attribution: review.attribution, notice: review.notice, review_token: review.review_token };
+    return { files: redactExpertReviewFiles(review.expert.files, review.findings), attribution: review.attribution,
+      findings: review.findings, notice: review.notice, review_token: review.review_token };
   });
 
   app.post("/pages/:id/export", async (request, reply: FastifyReply) => {

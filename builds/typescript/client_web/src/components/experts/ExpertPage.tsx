@@ -3,10 +3,11 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 
 import {
   addExpertSkill, createExpert, createExpertWorkFile, downloadExpertExport, getExpertSettings, installExpert,
-  readExpertFile, removeExpertSkill, reviewExpertExport, reviewExpertInstall, reviewExpertInstructionEdit, saveExpertFile,
-  type ExpertDraft, type ExpertExportOptions, type ExpertExportReview, type ExpertFile, type ExpertInstallReview,
+  readExpertFile, removeExpertSkill, reviewExpertCreation, ExpertReviewError, reviewExpertExport, reviewExpertInstall, reviewExpertInstructionEdit, saveExpertFile,
+  type ExpertDraft, type ExpertFinding, type ExpertExportOptions, type ExpertExportReview, type ExpertFile, type ExpertInstallReview,
   type ExpertSettings, type InstallSource,
 } from "@/api/expert-adapter";
+import { ExpertDraftReviewContent, ExpertFindings } from "./ExpertDraftReview";
 import { deleteProject } from "@/api/gateway-adapter";
 import { formatFileSavedAt, sidebarFileLabel } from "@/components/layout/sidebar-labels";
 import type { Project, ProjectFile } from "@/types/ui";
@@ -346,12 +347,17 @@ function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
 }) {
   const [draft, setDraft] = useState<ExpertDraft>({ name: "", description: "", instructions: "" });
   const [saving, setSaving] = useState(false);
+  const [template, setTemplate] = useState<{ name: string; content: string } | null>(null);
+  const [review, setReview] = useState<Awaited<ReturnType<typeof reviewExpertCreation>> | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const dirty = Boolean(draft.name || draft.description || draft.instructions);
+  const dirty = Boolean(draft.name || draft.description || draft.instructions || template?.name || template?.content);
   const complete = Boolean(draft.name.trim() && draft.description.trim() && draft.instructions.trim());
   const draftField = `${field} max-sm:text-base`;
 
-  function updateDraft(key: keyof ExpertDraft, value: string) {
+  const request = { ...draft, ...(template ? { templates: [template] } : {}) };
+  const blocked = review?.findings.some((finding) => finding.severity === "block");
+
+  function updateDraft(key: "name" | "description" | "instructions", value: string) {
     const next = { ...draft, [key]: value };
     setDraft(next);
     onDirtyChange(Boolean(next.name || next.description || next.instructions));
@@ -363,7 +369,12 @@ function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
     setSaving(true);
     setError(null);
     try {
-      await createExpert(pageId, draft);
+      if (!review) {
+        setReview(await reviewExpertCreation(pageId, request));
+        return;
+      }
+      if (blocked) return;
+      await createExpert(pageId, request, review.review_token);
       onDirtyChange(false);
       onSaved();
     } catch (failure) {
@@ -378,10 +389,10 @@ function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
       <div className="space-y-2">
         <h1 tabIndex={-1} ref={focusDraftHeading}
           className="font-heading text-2xl font-semibold text-bd-text-heading sm:text-3xl">Enter an Expert draft</h1>
-        <p className="text-sm leading-relaxed text-bd-text-secondary">Give your Expert a job and tell it how you want that work done.</p>
+        <p className="text-sm leading-relaxed text-bd-text-secondary">Describe the job, what you’ll give the Expert, and what its reply should include.</p>
       </div>
       <form onSubmit={(event) => void save(event)} className="space-y-5">
-        <fieldset disabled={saving} className="min-w-0 space-y-4">
+        {review ? <ExpertDraftReviewContent review={{ ...review, name: draft.name }} /> : <fieldset disabled={saving} className="min-w-0 space-y-4">
           <label className="block text-sm font-medium text-bd-text-heading">
             Expert name
             <input required maxLength={120} className={draftField} value={draft.name}
@@ -398,11 +409,32 @@ function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
               placeholder="Summarize the decisions, name who owns each action, and flag missing details."
               onChange={(event) => updateDraft("instructions", event.target.value)} />
           </label>
-        </fieldset>
+          {template ? <div className="space-y-3 rounded-lg border border-bd-border p-3">
+            <label className="block text-sm">Template filename
+              <input required maxLength={120} pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*\.md" className={draftField}
+                value={template.name} placeholder="recap.md" onChange={(event) => {
+                  setTemplate({ ...template, name: event.target.value }); onDirtyChange(true);
+                }} />
+            </label>
+            <label className="block text-sm">Blank template
+              <textarea required rows={5} maxLength={24000} className={draftField}
+                value={template.content} placeholder={"# Recap\n\n## Decisions\n\n## Next steps"} onChange={(event) => {
+                  setTemplate({ ...template, content: event.target.value }); onDirtyChange(true);
+                }} />
+            </label>
+            <button type="button" className={button} onClick={() => {
+              setTemplate(null); onDirtyChange(Boolean(draft.name || draft.description || draft.instructions));
+            }}>Remove template</button>
+          </div> : <button type="button" className={button} onClick={() => setTemplate({ name: "", content: "" })}>Add a blank template</button>}
+        </fieldset>}
         <ErrorNotice error={error} />
         <div className="flex flex-wrap gap-2 border-t border-bd-border pt-4">
-          <button type="submit" disabled={!complete || saving} className={primary}>{saving ? "Saving…" : "Save Expert"}</button>
-          <button type="button" disabled={saving} className={button} onClick={onCancel}>{dirty ? "Discard draft" : "Back to setup"}</button>
+          <button type="submit" disabled={!complete || saving || blocked} className={primary}>
+            {saving ? (review ? "Saving…" : "Checking…") : review ? "Save Expert" : "Review draft"}
+          </button>
+          {review ? <button type="button" disabled={saving} className={button} onClick={() => {
+            setReview(null); setError(null);
+          }}>Keep editing</button> : <button type="button" disabled={saving} className={button} onClick={onCancel}>{dirty ? "Discard draft" : "Back to setup"}</button>}
         </div>
       </form>
     </section>
@@ -649,15 +681,16 @@ function BlankExpertPage({
   );
 }
 
-function ReviewFiles({ files }: { files: ExpertFile[] }) {
+function ReviewFiles({ files, findings = [] }: { files: ExpertFile[]; findings?: ExpertFinding[] }) {
   return (
     <div className="space-y-1">
-      {files.map((file) => (
-        <details key={file.path} className="rounded-md border border-bd-border p-2 text-sm">
+      {files.map((file) => <div key={file.path} className="space-y-1">
+        <details className="rounded-md border border-bd-border p-2 text-sm">
           <summary className="cursor-pointer break-words">{file.path}</summary>
           <pre className="mt-2 whitespace-pre-wrap break-words">{file.content}</pre>
         </details>
-      ))}
+        <ExpertFindings findings={findings.filter((finding) => finding.path === file.path)} showPath />
+      </div>)}
     </div>
   );
 }
@@ -718,9 +751,11 @@ function ExpertPageSettings({ page, title, onBack, onCloseSettingsFile, onDelete
   const [draftContent, setDraftContent] = useState("");
   const [newSkill, setNewSkill] = useState<ExpertDraft | null>(null);
   const [removeSkillConfirm, setRemoveSkillConfirm] = useState(false);
-  const [instructionReview, setInstructionReview] = useState<{ file: ExpertFile; token: string } | null>(null);
+  const [instructionReview, setInstructionReview] = useState<{ file: ExpertFile; token: string; findings?: ExpertFinding[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [findings, setFindings] = useState<ExpertFinding[]>([]);
+  const canConfirmPersonal = findings.length > 0 && findings.every((finding) => finding.severity === "review");
   const displayedPage = useRef<string | null>(null);
 
   useEffect(() => {
@@ -743,11 +778,13 @@ function ExpertPageSettings({ page, title, onBack, onCloseSettingsFile, onDelete
 
   async function perform(action: () => Promise<void>) {
     setError(null);
+    setFindings([]);
     setBusy(true);
     try {
       await action();
     } catch (failure) {
-      setError(errorText(failure));
+      if (failure instanceof ExpertReviewError) setFindings(failure.findings);
+      else setError(errorText(failure));
     } finally {
       setBusy(false);
     }
@@ -778,6 +815,7 @@ function ExpertPageSettings({ page, title, onBack, onCloseSettingsFile, onDelete
   }
 
   function closeEditor() {
+    setFindings([]);
     onDirtyChange(false);
     setActiveFile(null);
     setNewSkill(null);
@@ -788,6 +826,7 @@ function ExpertPageSettings({ page, title, onBack, onCloseSettingsFile, onDelete
 
   if (newSkill) {
     function changeDraft(next: ExpertDraft) {
+      setFindings([]);
       setNewSkill(next);
       onDirtyChange(Boolean(next.name || next.description || next.instructions));
     }
@@ -795,7 +834,7 @@ function ExpertPageSettings({ page, title, onBack, onCloseSettingsFile, onDelete
     return renderSettings(<form className="space-y-4" onSubmit={(event) => {
       event.preventDefault();
       void perform(async () => {
-        const file = await addExpertSkill(page.id, newSkill, expert.package_revision);
+        const file = await addExpertSkill(page.id, newSkill, expert.package_revision, canConfirmPersonal);
         setExpert(await getExpertSettings(page.id));
         setNewSkill(null);
         setActiveFile(file);
@@ -817,9 +856,10 @@ function ExpertPageSettings({ page, title, onBack, onCloseSettingsFile, onDelete
           onChange={(event) => changeDraft({ ...newSkill, instructions: event.target.value })} />
       </label>
       <div className="flex flex-wrap gap-2">
-        <button type="submit" className={primary} disabled={busy}>Save skill</button>
+        <button type="submit" className={primary} disabled={busy}>{canConfirmPersonal ? "Keep details and save skill" : "Save skill"}</button>
         <button type="button" className={button} disabled={busy} onClick={closeEditor}>Cancel edit</button>
       </div>
+      <ExpertFindings findings={findings} showPath />
       <ErrorNotice error={error} />
     </form>);
   }
@@ -831,10 +871,10 @@ function ExpertPageSettings({ page, title, onBack, onCloseSettingsFile, onDelete
     const draft = { path: activeFile.path, content: draftContent };
     const beginInstructionReview = () => void perform(async () => {
       const review = await reviewExpertInstructionEdit(page.id, draft, expert.instructions_revision);
-      setInstructionReview({ file: draft, token: review.review_token });
+      setInstructionReview({ file: draft, token: review.review_token, findings: review.findings });
     });
     const save = () => void perform(async () => {
-      await saveExpertFile(page.id, instructionReview?.file ?? draft, instructionReview?.token);
+      await saveExpertFile(page.id, instructionReview?.file ?? draft, instructionReview?.token, canConfirmPersonal);
       if (draft.path === "plugin.json") onManifestSaved();
       closeEditor();
       setExpert(await getExpertSettings(page.id));
@@ -845,6 +885,7 @@ function ExpertPageSettings({ page, title, onBack, onCloseSettingsFile, onDelete
         <span className="sr-only">Edit {label}</span>
         <textarea rows={12} className={`${field} font-mono`} value={draftContent} disabled={busy || instructionReview !== null || removeSkillConfirm}
           onChange={(event) => {
+            setFindings([]);
             setDraftContent(event.target.value);
             onDirtyChange(activeFile.content !== event.target.value);
           }} />
@@ -872,17 +913,19 @@ function ExpertPageSettings({ page, title, onBack, onCloseSettingsFile, onDelete
         </details>
         <p className="font-semibold">Proposed instructions</p>
         <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-bd-bg-primary p-3 text-xs">{instructionReview.file.content}</pre>
+        <ExpertFindings findings={instructionReview.findings ?? []} showPath />
         <div className="flex flex-wrap gap-2">
           <button type="button" className={primary} disabled={busy} onClick={save}>Change it</button>
           <button type="button" className={button} disabled={busy} onClick={() => { setInstructionReview(null); setError(null); }}>Keep editing</button>
         </div>
       </ExpertReviewCard> : <div className="flex flex-wrap gap-2">
         <button type="button" className={primary} disabled={busy || activeFile.content === draftContent}
-          onClick={isInstructions ? beginInstructionReview : save}>Save changes</button>
+          onClick={isInstructions ? beginInstructionReview : save}>{canConfirmPersonal ? "Keep details and save changes" : "Save changes"}</button>
         <button type="button" className={button} disabled={busy} onClick={closeEditor}>Cancel edit</button>
         {!isInstructions && skill ? <button type="button" className={button} disabled={busy || activeFile.content !== draftContent}
           onClick={() => setRemoveSkillConfirm(true)}>Remove skill</button> : null}
       </div>}
+      <ExpertFindings findings={findings} showPath />
       <ErrorNotice error={error} />
       {error && isInstructions ? <button type="button" className={button} disabled={busy}
         onClick={() => void perform(async () => {
@@ -993,6 +1036,7 @@ export function ShareExpertCard({ page, review: initialReview, onCancel }: { pag
   if (attribution.can_edit_license) {
     options.license = choice === "none" ? null : choice === "other" ? other.trim() : "MIT";
   }
+  const exportBlocked = review.findings?.some((finding) => finding.severity === "block");
   const hasChanges = (options.creator !== undefined && (options.creator || null) !== attribution.creator)
     || (options.license !== undefined && options.license !== attribution.license);
 
@@ -1047,9 +1091,10 @@ export function ShareExpertCard({ page, review: initialReview, onCancel }: { pag
           setOther(nextChoice === "other" ? updated.attribution.license ?? "" : "");
         })}>Review changes</button> : null}
       </div>
-      <ReviewFiles files={review.files} />
+      {exportBlocked ? <p role="status" className="text-bd-amber">Open the flagged files in Expert Settings and change the lines marked below before saving a plugin.</p> : null}
+      <ReviewFiles files={review.files} findings={review.findings} />
       <div className="flex flex-wrap gap-2">
-        <button className={primary} disabled={busy || hasChanges} onClick={() => void perform(async () => {
+        <button className={primary} disabled={busy || hasChanges || exportBlocked} onClick={() => void perform(async () => {
           await downloadExpertExport(page.id, review.review_token, options);
           setSaved(true);
         })}>Save as a plugin</button>

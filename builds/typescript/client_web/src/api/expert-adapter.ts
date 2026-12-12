@@ -4,7 +4,23 @@ import { GatewayError } from "./types";
 
 export type ExpertFile = { path: string; content: string };
 export type InstallSource = "forum" | "elsewhere";
-export type ExpertDraft = { name: string; description: string; instructions: string };
+export type ExpertDraft = { name: string; description: string; instructions: string; templates?: { name: string; content: string }[] };
+export type ExpertFinding = { path: string; line: number; severity: "block" | "review"; message: string };
+export type ExpertDraftReview = {
+  name: string;
+  instructions_path: string;
+  descriptions?: Record<string, string>;
+  first_task?: { message: string; expected: string };
+  files: ExpertFile[];
+  findings: ExpertFinding[];
+  work?: { goal?: string; first_step?: string; journal?: string };
+};
+
+export class ExpertReviewError extends GatewayError {
+  constructor(message: string, status: number, readonly findings: ExpertFinding[]) {
+    super(message, status);
+  }
+}
 export type ExpertInstallReview = {
   manifest: { name: string; description?: string; author?: { name?: string }; license?: string };
   instructions_path: string;
@@ -36,6 +52,7 @@ export type ExpertExportReview = {
   review_token: string;
   attribution: { creator: string | null; license: string | null; can_edit_creator: boolean; can_edit_license: boolean };
   notice?: string;
+  findings?: ExpertFinding[];
 };
 export type ExpertFileVersion = { commit: string; date: string };
 
@@ -50,7 +67,8 @@ async function callExpert(path: string, method: string, body?: object, signal?: 
     ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
   });
   if (!response.ok) {
-    const failure = await response.json().catch(() => null) as { error?: string; code?: string } | null;
+    const failure = await response.json().catch(() => null) as { error?: string; code?: string; findings?: ExpertFinding[] } | null;
+    if (failure?.findings?.length) throw new ExpertReviewError(failure.error ?? "Review this Expert file.", response.status, failure.findings);
     throw new GatewayError(failure?.error || "BrainDrive couldn't complete that Expert action.", response.status, failure?.code);
   }
   return response;
@@ -60,8 +78,12 @@ export async function openBlankExpertPage(): Promise<{ id: string }> {
   return (await callExpert("/experts/pages", "POST")).json();
 }
 
-export async function createExpert(pageId: string, draft: ExpertDraft): Promise<void> {
-  await callExpert(expertPagePath(pageId, "create"), "POST", draft);
+export async function reviewExpertCreation(pageId: string, draft: ExpertDraft): Promise<ExpertDraftReview & { review_token: string }> {
+  return (await callExpert(expertPagePath(pageId, "create-review"), "POST", draft)).json();
+}
+
+export async function createExpert(pageId: string, draft: ExpertDraft, reviewToken: string): Promise<void> {
+  await callExpert(expertPagePath(pageId, "create"), "POST", { ...draft, review_token: reviewToken });
 }
 
 export async function readExpertFile(file: File): Promise<string> {
@@ -88,16 +110,16 @@ export async function getExpertSettings(pageId: string): Promise<ExpertSettings>
   return (await callExpert(expertPagePath(pageId, "settings"), "GET")).json();
 }
 
-export async function reviewExpertInstructionEdit(pageId: string, file: ExpertFile, revision: string): Promise<{ review_token: string }> {
+export async function reviewExpertInstructionEdit(pageId: string, file: ExpertFile, revision: string): Promise<{ review_token: string; findings?: ExpertFinding[] }> {
   return (await callExpert(expertPagePath(pageId, "instruction-review"), "POST", { ...file, instructions_revision: revision })).json();
 }
 
-export async function saveExpertFile(pageId: string, file: ExpertFile, reviewToken?: string): Promise<void> {
-  await callExpert(expertPagePath(pageId, "file"), "PUT", { ...file, review_token: reviewToken });
+export async function saveExpertFile(pageId: string, file: ExpertFile, reviewToken?: string, personalReviewed?: boolean): Promise<void> {
+  await callExpert(expertPagePath(pageId, "file"), "PUT", { ...file, review_token: reviewToken, personal_reviewed: personalReviewed });
 }
 
-export async function addExpertSkill(pageId: string, draft: ExpertDraft, packageRevision: string): Promise<ExpertFile> {
-  return (await callExpert(expertPagePath(pageId, "skills"), "POST", { ...draft, package_revision: packageRevision })).json();
+export async function addExpertSkill(pageId: string, draft: ExpertDraft, packageRevision: string, personalReviewed?: boolean): Promise<ExpertFile> {
+  return (await callExpert(expertPagePath(pageId, "skills"), "POST", { ...draft, package_revision: packageRevision, personal_reviewed: personalReviewed })).json();
 }
 
 export async function removeExpertSkill(pageId: string, name: string, packageRevision: string): Promise<void> {
