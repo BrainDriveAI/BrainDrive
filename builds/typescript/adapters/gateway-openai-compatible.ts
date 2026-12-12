@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { GatewayEngineRequestInput, GatewayAdapter, GatewayMessageNormalizationResult } from "./gateway-base.js";
 import type { StreamEvent } from "../contracts.js";
+import { expertCreationContext } from "../expert-creation-context.js";
 
 const messageRequestSchema = z.object({
   content: z.string().min(1),
@@ -14,6 +15,7 @@ const messageRequestSchema = z.object({
         page_id: z.uuid(),
         name: z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u).optional(),
       }).strict().optional(),
+      expert_creation: expertCreationContext.optional(),
       interface_context: z
         .object({
           location: z.enum(["your-agent", "page"]),

@@ -348,19 +348,22 @@ function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
   const [draft, setDraft] = useState<ExpertDraft>({ name: "", description: "", instructions: "" });
   const [saving, setSaving] = useState(false);
   const [template, setTemplate] = useState<{ name: string; content: string } | null>(null);
+  const [reference, setReference] = useState<{ name: string; content: string } | null>(null);
   const [review, setReview] = useState<Awaited<ReturnType<typeof reviewExpertCreation>> | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const dirty = Boolean(draft.name || draft.description || draft.instructions || template?.name || template?.content);
+  const dirty = Boolean(draft.name || draft.description || draft.instructions || template?.name || template?.content || reference?.name || reference?.content);
   const complete = Boolean(draft.name.trim() && draft.description.trim() && draft.instructions.trim());
   const draftField = `${field} max-sm:text-base`;
 
-  const request = { ...draft, ...(template ? { templates: [template] } : {}) };
+  const request = {
+    ...draft, ...(template ? { templates: [template] } : {}), ...(reference ? { references: [reference] } : {}),
+  };
   const blocked = review?.findings.some((finding) => finding.severity === "block");
 
   function updateDraft(key: "name" | "description" | "instructions", value: string) {
     const next = { ...draft, [key]: value };
     setDraft(next);
-    onDirtyChange(Boolean(next.name || next.description || next.instructions));
+    onDirtyChange(Boolean(next.name || next.description || next.instructions || template?.content || template?.name || reference?.content || reference?.name));
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -423,9 +426,25 @@ function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
                 }} />
             </label>
             <button type="button" className={button} onClick={() => {
-              setTemplate(null); onDirtyChange(Boolean(draft.name || draft.description || draft.instructions));
+              setTemplate(null); onDirtyChange(Boolean(draft.name || draft.description || draft.instructions || reference?.content || reference?.name));
             }}>Remove template</button>
           </div> : <button type="button" className={button} onClick={() => setTemplate({ name: "", content: "" })}>Add a blank template</button>}
+          {reference ? <div className="space-y-3 rounded-lg border border-bd-border p-3">
+            <label className="block text-sm">Reference filename
+              <input required maxLength={120} pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*\.md" className={draftField}
+                value={reference.name} placeholder="review-checklist.md" onChange={(event) => {
+                  setReference({ ...reference, name: event.target.value }); onDirtyChange(true);
+                }} />
+            </label>
+            <label className="block text-sm">Shareable reference
+              <textarea required rows={5} maxLength={24000} className={draftField} value={reference.content}
+                placeholder="A rubric, checklist, or other guidance that applies to anyone who uses this Expert."
+                onChange={(event) => { setReference({ ...reference, content: event.target.value }); onDirtyChange(true); }} />
+            </label>
+            <button type="button" className={button} onClick={() => {
+              setReference(null); onDirtyChange(Boolean(draft.name || draft.description || draft.instructions || template?.content || template?.name));
+            }}>Remove reference</button>
+          </div> : <button type="button" className={button} onClick={() => setReference({ name: "", content: "" })}>Add a reference</button>}
         </fieldset>}
         <ErrorNotice error={error} />
         <div className="flex flex-wrap gap-2 border-t border-bd-border pt-4">
@@ -640,6 +659,9 @@ function BlankExpertPage({
         <>
           <h2 className="font-heading text-lg text-bd-text-heading">Review {result.page_name}</h2>
           <p className="whitespace-pre-wrap break-words">{result.manifest.description?.trim() || "This Expert has no description. Read its instructions below."}</p>
+          {result.starting_files?.length ? <p className="text-sm text-bd-text-secondary">
+            These templates will start your working files under Your Files. {result.starting_files.map(packageFileLabel).join(", ")}.
+          </p> : null}
           <p className="font-semibold text-bd-text-heading">These instructions will guide this page’s Expert.</p>
           <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-bd-bg-primary p-3 text-xs leading-relaxed">
             {result.files.find((file) => file.path === result.instructions_path)?.content}

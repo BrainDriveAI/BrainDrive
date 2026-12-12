@@ -534,10 +534,10 @@ export async function buildServer(rootDir = process.cwd()) {
       : null;
   const authService = createLocalPaaAuthService(() => authState, runtimeConfig.memory_root);
   const chatMemoryGuard = createChatMemoryGuard(runtimeConfig.memory_root);
-  const builderContextTool = createExpertBuilderContextTool(async () => {
+  const listBuilderExperts = async () => {
     const { projects: current } = await projects.listProjects();
     return current.filter((page) => page.expert_instance_id).map((page) => page.name);
-  });
+  };
   let migrationInProgress = false;
   let activeMemoryWork = 0;
   // Use an atomic OS lock as well as the in-process flag so a second worker
@@ -956,7 +956,7 @@ export async function buildServer(rootDir = process.cwd()) {
       : undefined;
     const skillSaveContext = expertContext;
     const chatTools = isStarterTurn
-      ? [builderContextTool, expertDraftTool(experts, activePage.id)]
+      ? [createExpertBuilderContextTool(listBuilderExperts, body.metadata?.expert_creation), expertDraftTool(experts, activePage.id)]
       : [
           ...tools.filter((tool) => !scopedExpertId || !tool.userReplacement),
           ...(contextTool ? [contextTool] : []),

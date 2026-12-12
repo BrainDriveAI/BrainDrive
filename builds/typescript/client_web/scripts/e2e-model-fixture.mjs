@@ -32,6 +32,10 @@ function replyTo(messages, tools) {
       if (names.join(",") !== "expert_builder_context,expert_save_draft") {
         return { role: "assistant", content: "The builder received tools outside its creation scope." };
       }
+      const builder = tools?.find((tool) => tool.function.name === "expert_builder_context");
+      if (!builder?.function.description.includes("Current interface step: describe. Submitted action: continue.")) {
+        return { role: "assistant", content: "The builder did not receive the active creation step." };
+      }
       return toolCall("fixture-builder-context", "expert_builder_context", { preferences: true });
     }
     if (JSON.parse(result.content).status !== "ok") return { role: "assistant", content: "Builder context was unavailable." };
@@ -71,12 +75,17 @@ function replyTo(messages, tools) {
   const revisedName = revisePrompt.exec(prompt)?.[1];
   const expertName = revisedName ?? (prompt === "Please draft my Expert now." ? "Workshop Planner" : null);
   if (expertName) {
-    const saved = messages.slice(lastUser + 1).find((message) => message.tool_call_id === "fixture-expert-draft");
+    const turn = messages.slice(lastUser + 1);
+    const saved = turn.find((message) => message.tool_call_id === "fixture-expert-draft");
+    let draftCallId = "fixture-expert-draft";
     if (saved) {
       const result = JSON.parse(saved.content);
-      return { role: "assistant", content: result.output?.saved ? "Your Expert draft is ready for review." : "We can keep working on the draft." };
+      if (!revisedName || !result.output?.saved || turn.some((message) => message.tool_call_id === "fixture-repeat-expert-draft")) {
+        return { role: "assistant", content: result.output?.saved ? "Your Expert draft is ready for review." : "We can keep working on the draft." };
+      }
+      draftCallId = "fixture-repeat-expert-draft";
     }
-    return toolCall("fixture-expert-draft", "expert_save_draft", {
+    return toolCall(draftCallId, "expert_save_draft", {
       name: expertName,
       description: "Turns workshop notes into a short plan.",
       instructions: "Help the owner follow through after workshops. Flag missing facts.",
@@ -101,7 +110,11 @@ function replyTo(messages, tools) {
         message: "Lee will pick the next workshop date by Friday.",
         expected: "One next action with an owner and a due date.",
       },
-      templates: [{ name: "action-list.md", content: "# Action list\n\n## Next actions" }],
+      templates: [
+        { name: "action-list.md", content: "# Action list\n\n## Next actions" },
+        { name: "plan.md", content: "# Your Plan\n\n## Workshop checkpoint\n" },
+      ],
+      references: [{ name: "review-guide.md", content: "# Review guide\n\nCheck that each decision has a clear next step." }],
       work: {
         goal: "Turn workshop notes into an actionable plan.",
         first_step: "Share notes from one workshop.",

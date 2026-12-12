@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { ChatTurnError } from "@/api/types";
+import { ChatTurnError, type PendingApproval } from "@/api/types";
 import type { Message } from "@/types/ui";
 
 import ChatPanel from "./ChatPanel";
@@ -19,6 +19,7 @@ function makeHookState(overrides: Partial<{
   errorCode: string | null;
   conversationId: string | null;
   toolStatus: string | null;
+  pendingApprovals: PendingApproval[];
   contextWindowWarning: {
     estimated_tokens: number;
     budget_tokens: number;
@@ -35,7 +36,7 @@ function makeHookState(overrides: Partial<{
     errorCode: overrides.errorCode ?? null,
     conversationId: overrides.conversationId ?? null,
     toolStatus: overrides.toolStatus ?? null,
-    pendingApprovals: [],
+    pendingApprovals: overrides.pendingApprovals ?? [],
     activity: [],
     contextWindowWarning: overrides.contextWindowWarning ?? null,
     append: vi.fn(),
@@ -226,6 +227,23 @@ describe("ChatPanel typing indicator behavior", () => {
 
     expect(screen.queryByRole("button", { name: "Start New Conversation" })).not.toBeInTheDocument();
     expect(hookState.startNewConversation).not.toHaveBeenCalled();
+  });
+
+  it("keeps the save confirmation visible and hides only outdated creation approvals", () => {
+    useGatewayChatMock.mockReturnValue(makeHookState({
+      messages: [{ id: "saved", role: "notice", content: "Your Expert is saved.", presentation: "expert-saved" }],
+      pendingApprovals: [
+        { requestId: "old-draft", toolName: "expert_save_draft", summary: "An outdated proposal", createdAt: "" },
+        { requestId: "other-action", toolName: "memory_write", summary: "Write a separate note", createdAt: "" },
+      ],
+    }));
+
+    render(<ChatPanel activeConversationId={null} activeProjectId="expert-page" expertPageSaved
+      onOpenExpertSettings={() => {}} />);
+
+    expect(screen.getAllByRole("heading", { name: "Your Expert is saved." })).toHaveLength(1);
+    expect(screen.queryByRole("heading", { name: "Save this Expert?" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Approve this action?" })).toBeInTheDocument();
   });
 
   it.each([
