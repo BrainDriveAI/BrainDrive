@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { getConversation, type ConversationDetail } from "@/api/gateway-adapter";
@@ -191,8 +191,11 @@ export default function ChatPanel({
   const [connectionStatus, setConnectionStatus] = useState<
     "connected" | "disconnected" | "reconnecting"
   >("connected");
-  const [historyMessages, setHistoryMessages] = useState<Message[]>([]);
   const [history, setHistory] = useState<ConversationDetail | null>(null);
+  const historyMessages = useMemo(
+    () => history && history.id === activeConversationId ? mapConversationMessages(history) : undefined,
+    [history, activeConversationId],
+  );
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [restoredFailure, setRestoredFailure] = useState<ChatTurnFailure | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
@@ -225,7 +228,6 @@ export default function ChatPanel({
   useEffect(() => {
     let cancelled = false;
 
-    setHistoryMessages([]);
     setHistory(null);
     setHistoryError(null);
     setRestoredFailure(null);
@@ -243,7 +245,6 @@ export default function ChatPanel({
           return;
         }
 
-        setHistoryMessages(mapConversationMessages(conversation));
         setHistory(conversation);
         const last = conversation.messages.at(-1);
         const lastFailure = conversation.turn_failures?.at(-1);

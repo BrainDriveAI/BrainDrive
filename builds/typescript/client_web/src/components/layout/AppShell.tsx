@@ -54,7 +54,7 @@ export default function AppShell({
   const [modelSetupNeeded, setModelSetupNeeded] = useState(false);
   const [expertView, setExpertView] = useState<ExpertPageView>("chat");
   const [manuallySavedExperts, setManuallySavedExperts] = useState<ReadonlySet<string>>(() => new Set());
-  const [startingExpert, setStartingExpert] = useState(false);
+  const [startingExpertPageId, setStartingExpertPageId] = useState<string | null>(null);
   const [writingExpertDraft, setWritingExpertDraft] = useState(false);
   const [modelSetupPage, setModelSetupPage] = useState<string | null>(null);
   const [startExpertInstall, setStartExpertInstall] = useState(false);
@@ -104,7 +104,8 @@ export default function AppShell({
   const isExpertPage = selectedProject?.expertInstanceId !== undefined;
   const showShareReview = shareReview && shareReview.pageId === selectedProject?.id;
   const manualExpertSaved = Boolean(selectedProject?.expertInstanceId && manuallySavedExperts.has(selectedProject.id));
-  const blankInterview = startingExpert || Boolean(activeConversationId);
+  const blankInterview = (startingExpertPageId !== null && startingExpertPageId === selectedProjectId)
+    || Boolean(activeConversationId);
   const showModelSetupReply = modelSetupNeeded && modelSetupPage === (selectedProjectId ?? ROOT_AGENT_PROJECT_ID);
 
   // Send heartbeat to gateway every 5 minutes in managed mode so the idle
@@ -145,7 +146,7 @@ export default function AppShell({
     setHasUnsavedDocumentChanges(false);
     setPendingDocumentNavigation(null);
     setExpertView("chat");
-    setStartingExpert(false);
+    setStartingExpertPageId(null);
     setWritingExpertDraft(false);
     setStartExpertInstall(false);
     setShareReview(null);
@@ -446,7 +447,7 @@ export default function AppShell({
       onInstall={() => {
         setStartExpertInstall(true);
         setWritingExpertDraft(false);
-        setStartingExpert(false);
+        setStartingExpertPageId(null);
         navigateExpertView("chat");
       }}
       onCancelInstall={() => setStartExpertInstall(false)}
@@ -460,7 +461,7 @@ export default function AppShell({
         setWritingExpertDraft(false);
         setExpertView("chat");
         setModelSetupPage(null);
-        setStartingExpert(true);
+        setStartingExpertPageId(selectedProject.id);
       }}
       onDeleted={() => {
         deselectProject();
@@ -606,7 +607,7 @@ export default function AppShell({
               expertCreation={selectedProject?.expertInstanceId === null && blankInterview ? {
                 onOpenSettings: modelSetupNeeded ? () => setIsSettingsOpen(true) : undefined,
                 onBack: () => {
-                  setStartingExpert(false);
+                  setStartingExpertPageId(null);
                   setModelSetupPage(null);
                 },
               } : undefined}
@@ -625,7 +626,7 @@ export default function AppShell({
                   return false;
                 }
                 if (selectedProject?.expertInstanceId === null && !blankInterview) {
-                  setStartingExpert(true);
+                  setStartingExpertPageId(selectedProject.id);
                 }
                 navigateExpertView("chat");
               }}

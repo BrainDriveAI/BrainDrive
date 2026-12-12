@@ -28,6 +28,14 @@ function replyTo(messages) {
     }
     return { role: "assistant", content: "What should each plan include?" };
   }
+  if (prompt === "Help me organize inventory photos.") {
+    const earlierDraft = messages.some((message) =>
+      message.role === "user" && message.content === "Help me turn workshop notes into a short plan.");
+    return {
+      role: "assistant",
+      content: earlierDraft ? "The workshop draft carried over." : "How would you like to group the photos?",
+    };
+  }
   if (prompt === "Give me one next step and its owner, and help me write a follow-up email.") {
     return { role: "assistant", content: [
       "I’ll give you a skill for action plans and a skill for follow-up emails.",

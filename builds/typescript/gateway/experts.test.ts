@@ -238,7 +238,26 @@ describe("Phase 1 Expert package workflow", () => {
     expect(archive.files.find((file) => file.path === archive.instructions_path)?.content).toContain(draft.instructions);
   });
 
-  it("rejects a missing or conflicting skill before offering a save review", async () => {
+  it("reviews, saves and exports a utility Expert with only its main skill", async () => {
+    const blank = await projects.createBlankExpertPage();
+    const tool = expertDraftTool(experts, blank.id);
+    const draft = {
+      name: "Desk Reset", description: "Make a short desk cleanup checklist.",
+      instructions: "Ask which work surface to clean, then return three steps.",
+      skills: [],
+      work: { goal: "Clear the desk.", first_step: "Put pens away.", journal: "The desk is cluttered." },
+    };
+    expect(await tool.approvalSummary?.(draft)).toContain(draft.instructions);
+    const auth = { permissions: { administration: true, memory_access: true } } as AuthContext;
+    await expect(tool.execute({ memoryRoot, auth, correlationId: "utility-save" }, draft))
+      .resolves.toMatchObject({ page_id: blank.id, saved: true });
+    const { archive } = await experts.reviewExport(blank.id);
+    const exported = await readExpertArchive(archive);
+    expect(exported.files.map(({ path }) => path)).toEqual(["LICENSE", "plugin.json", "skills/desk-reset/SKILL.md"]);
+    expect(exported.files.find(({ path }) => path === exported.instructions_path)?.content).toContain(draft.instructions);
+  });
+
+  it("rejects missing draft fields and conflicting skill names before offering a save review", async () => {
     const blank = await projects.createBlankExpertPage();
     const tool = expertDraftTool(experts, blank.id);
     const draft = {
@@ -246,7 +265,7 @@ describe("Phase 1 Expert package workflow", () => {
       work: { goal: "Exchange puzzles fairly.", first_step: "List the available puzzles.", journal: "The schedule is undecided." },
     };
     const skill = { name: "Match Puzzles", description: "Use for new swaps.", instructions: "Match requests to the exchange list." };
-    expect(() => tool.approvalSummary?.(draft)).toThrow("at least one named task skill");
+    expect(() => tool.approvalSummary?.(draft)).toThrow("the list of any additional skills");
     expect(() => tool.approvalSummary?.({ ...draft, skills: [{ ...skill, name: "Puzzle Swap" }] })).toThrow("distinct name");
     expect(() => tool.approvalSummary?.({ ...draft, skills: [skill, { ...skill, name: "match-puzzles" }] })).toThrow("distinct name");
     expect(await projects.listProjectFiles(blank.id)).toEqual({ files: [] });

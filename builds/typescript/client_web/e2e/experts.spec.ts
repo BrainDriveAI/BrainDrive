@@ -161,6 +161,57 @@ test("starts the Create interview from the first typed request", async ({ page, 
   await expect(creator.getByText(request, { exact: true })).toBeVisible();
 });
 
+test("keeps unfinished Create an Expert interviews on their own pages", async ({ page, isMobile }) => {
+  const workshop = "Help me turn workshop notes into a short plan.";
+  const previousReply = "What should each plan include?";
+  const newPage = page.getByRole("button", { name: "New page", exact: true });
+  const create = page.getByRole("button", { name: "Create an Expert", exact: true });
+  const creator = page.getByRole("region", { name: "Create an Expert", exact: true });
+  const purpose = creator.getByRole("textbox", { name: "What should this Expert help you do?" });
+
+  async function openNavigation() {
+    if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  }
+  async function openHome() {
+    await openNavigation();
+    await page.getByRole("button", { name: "Home", exact: true }).click();
+    await expect(page.getByLabel("Current place")).toHaveText("Your Agent");
+  }
+
+  await loginAsLocalUser(page);
+  await openNavigation();
+  const drafts = page.getByRole("group", { name: "Drafts" }).getByRole("button", { name: "Draft page", exact: true });
+  const firstDraft = drafts.nth(await drafts.count());
+  await newPage.click();
+  await create.click();
+  await purpose.fill(workshop);
+  await creator.getByRole("button", { name: "Continue with BrainDrive" }).click();
+  await expect(creator.getByText(previousReply, { exact: true })).toBeVisible();
+  await creator.getByRole("textbox", { name: "Your answer" }).fill("Never submitted");
+  await openHome();
+  await openNavigation();
+  await page.getByRole("button", { name: "Fitness", exact: true }).click();
+  await expect(page.getByLabel("Current place")).toHaveText("Fitness");
+  await openHome();
+  await openNavigation();
+  await newPage.click();
+  await create.click();
+  await expect(purpose).toHaveValue("");
+  await expect(creator.getByText(previousReply, { exact: true })).toHaveCount(0);
+  await expect(creator.getByText("Previous answers", { exact: true })).toHaveCount(0);
+  await expect(creator.getByRole("button", { name: "Draft Expert", exact: true })).toHaveCount(0);
+  await purpose.fill("Help me organize inventory photos.");
+  await creator.getByRole("button", { name: "Continue with BrainDrive" }).click();
+  await expect(creator.getByText("How would you like to group the photos?", { exact: true })).toBeVisible();
+
+  await openHome();
+  await openNavigation();
+  await firstDraft.click();
+  await expect(creator.getByText(previousReply, { exact: true })).toBeVisible();
+  await creator.getByText("Previous answers", { exact: true }).click();
+  await expect(creator.getByText(workshop, { exact: true })).toBeVisible();
+});
+
 test("saves a manually entered Expert with the owner's instructions", async ({ page, isMobile }, testInfo) => {
   let modelRequests = 0;
   page.on("request", (request) => {
