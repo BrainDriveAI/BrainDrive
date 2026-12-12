@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AuthContext, PaaAuthContext } from "../contracts.js";
 import { ToolExecutor } from "../engine/tool-executor.js";
@@ -11,6 +11,7 @@ import { EXPERT_WELCOME_EXTENSION, newExpertFiles, readExpertArchive, writeExper
 import { DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
 import { initializeMemoryLayout } from "../memory/init.js";
 import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
+import { PAGE_JOURNAL_ANCHOR } from "../memory/page-journal.js";
 import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool } from "./expert-routes.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
@@ -728,7 +729,8 @@ describe("Phase 1 Expert package workflow", () => {
     expect(snapshot.prompt).toBe("");
     await mkdir(path.join(memoryRoot, "me"), { recursive: true });
     await writeFile(path.join(memoryRoot, "me/profile.md"), "A synthetic preference.\n");
-    const tool = createExpertContextTool(finance.page_id, snapshot);
+    const loadGuidance = vi.fn(() => experts.sharedGuidance());
+    const tool = createExpertContextTool(finance.page_id, snapshot, loadGuidance);
     const extra = createExpertSkillTool(() => experts.settings(finance.page_id));
     const auth = { permissions: { tool_access: true, memory_access: true } } as AuthContext;
     const paaAuthContext = { actor: { id: "fixture-owner", type: "owner", status: "active" } } as PaaAuthContext;
@@ -736,14 +738,24 @@ describe("Phase 1 Expert package workflow", () => {
     const executor = new ToolExecutor([tool, extra], { alwaysSend: [tool.name] });
     expect(executor.listTools(auth).map(({ name }) => name)).toEqual([tool.name, "tool_discover"]);
     expect(executor.getTool(extra.name)).toBeUndefined();
+    expect(loadGuidance).not.toHaveBeenCalled();
+    const revoked = { ...paaAuthContext, actor: { ...paaAuthContext.actor, status: "revoked" as const } };
+    expect(await executor.execute(auth, { ...context, paaAuthContext: revoked }, tool.name, { include: ["profile"] }))
+      .toMatchObject({ status: "denied", output: { code: "not_permitted" } });
+    expect(loadGuidance).not.toHaveBeenCalled();
 
     const workingFiles = await executor.execute(auth, context, tool.name, { include: ["profile"] });
     expect(workingFiles).toMatchObject({ status: "ok", output: {
       primary_instructions: { path: `plugins/${finance.instance_id}/package/skills/finance/SKILL.md`, content: snapshot.file.content },
+      host_guidance: [bundled.skillGuidance, bundled.pageGuidance, bundled.sourceGuidance].join("\n\n"),
+      skills: [{ name: "finance-journal" }, { name: "finance-planning" }],
       files: [{ kind: "profile", path: "me/profile.md", content: "A synthetic preference.\n" }],
     } });
     const laterRead = await executor.execute(auth, context, tool.name, { include: ["profile"] });
     expect(laterRead.output).not.toHaveProperty("primary_instructions");
+    expect(laterRead.output).not.toHaveProperty("host_guidance");
+    expect(laterRead.output).not.toHaveProperty("skills");
+    expect(loadGuidance).toHaveBeenCalledTimes(1);
 
     const result = await executor.execute(auth, context, tool.name, { include: ["instructions", "profile", "page_overlay"] });
     expect(result).toMatchObject({ status: "ok", output: { page_id: finance.page_id, files: [
@@ -754,6 +766,7 @@ describe("Phase 1 Expert package workflow", () => {
     const journalPath = `documents/${finance.page_id}/journal.md`;
     const journalFile = path.join(memoryRoot, journalPath);
     const template = await readFile(journalFile, "utf8");
+    expect(template).toContain(PAGE_JOURNAL_ANCHOR);
     const entries = Array.from({ length: 6 }, (_, index) => `\n## 2026-12-0${6 - index} - Check-in\n\n- Entry: Fixture ${index + 1}.\n`);
     await writeFile(journalFile, template + entries.join(""));
     const withJournal = await executor.execute(auth, context, tool.name, { include: ["recent_journal"] });
@@ -761,12 +774,14 @@ describe("Phase 1 Expert package workflow", () => {
       { kind: "recent_journal", path: journalPath, content: expect.stringContaining("Fixture 5."), older_entries_omitted: true },
     ] } });
     expect(JSON.stringify(withJournal)).not.toContain("Fixture 6.");
+    const { files: exported } = await readExpertArchive((await experts.reviewExport(finance.page_id)).archive);
+    expect(exported.find(({ path }) => path === "skills/finance/assets/journal.md")?.content)
+      .not.toContain(PAGE_JOURNAL_ANCHOR);
+    expect(exported.every(({ content }) => !/\b(?:memory_\w+|calculate_\w+|tool_discover|show_change_notice)\b|starter\/expert-|Fixture [1-6]\./u.test(content)))
+      .toBe(true);
     await writeFile(journalFile, template + "\n## 2026-12-06 - Malformed entry\n");
     expect(await executor.execute(auth, context, tool.name, { include: ["recent_journal"] }))
       .toMatchObject({ status: "ok", output: { files: [{ kind: "recent_journal", path: journalPath, journal_status: "needs_repair" }] } });
-    const revoked = { ...paaAuthContext, actor: { ...paaAuthContext.actor, status: "revoked" as const } };
-    expect(await executor.execute(auth, { ...context, paaAuthContext: revoked }, tool.name, { include: ["profile"] }))
-      .toMatchObject({ status: "denied", output: { code: "not_permitted" } });
     expect(await executor.execute(auth, context, "tool_discover", { query: "expert_skill" }))
       .toMatchObject({ status: "ok", output: { matches: [{ name: extra.name, authorization: "available" }] } });
     expect(await executor.execute(auth, context, "tool_discover", { name: extra.name }))
@@ -813,7 +828,15 @@ describe("Phase 1 Expert package workflow", () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const pageGuidance = path.join(memoryRoot, EXPERT_PAGE_GUIDANCE_PATH);
-    const previousProfilePolicy = bundled.pageGuidance.replace(
+    const previousBundled = bundled.pageGuidance
+      .replace(/^When the owner starts an interview, goals, or planning conversation,[^\n]+/mu,
+        "When the owner starts an interview, goals, or planning conversation, call `memory_read_profile` with no arguments before the first reply. In BrainDrive this is the Profile read referred to in the Expert's instructions. If the host does not offer the tool, read the exact path `me/profile.md` through its Memory file tool. Use relevant facts from the file in that reply and ask only about information that is missing or needs confirmation. Do not ask a broad question the saved Profile already answers. If the read fails, tell the owner when the missing context affects your reply.")
+      .replace(/^When `memory_read_expert_context`[\s\S]*?(?=^## Give advice)/mu, "")
+      .replace(/^Use unique, non-overlapping verbatim[^\n]+\n\n/mu, "")
+      .replace(/^Supply the entry body[^\n]+\n\nIf the owner asks to both update a Plan[^\n]+\n\n/mu, "")
+      .replace(/^Before summarizing a Journal[\s\S]*$/mu,
+        "Before summarizing a journal, read it with `memory_read_page_journal`. If it reports that the journal needs attention, use `memory_repair_page_journal`. Tell the owner what happened and read the repaired journal again before summarizing. If the original remains unreadable, skip that page's summary and tell the owner where to find the recovery file.\n");
+    const previousProfilePolicy = previousBundled.replace(
       /^When the active Expert's instructions require an explicit owner request[^\n]+\n\n/mu,
       "",
     );
@@ -859,7 +882,7 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.provisionBundled(bundled, false);
     expect(await readFile(pageGuidance, "utf8")).toBe(customized);
 
-    for (const stock of [earlier, previous, priorProfileGuidance, previousRouting, previousStock, previousProfileRead, previousFirstPlan, previousProfilePolicy]) {
+    for (const stock of [earlier, previous, priorProfileGuidance, previousRouting, previousStock, previousProfileRead, previousFirstPlan, previousProfilePolicy, previousBundled]) {
       await writeFile(pageGuidance, stock);
       await commitMemoryChange(memoryRoot, "Record previous Page guidance");
       await experts.provisionBundled(bundled, false);

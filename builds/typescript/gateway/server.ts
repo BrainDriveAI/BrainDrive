@@ -958,7 +958,7 @@ export async function buildServer(rootDir = process.cwd()) {
       }
     }
     const contextTool = scopedExpertId && expertContext?.openingQuestion
-      ? createExpertContextTool(scopedExpertId, expertContext)
+      ? createExpertContextTool(scopedExpertId, expertContext, () => experts.sharedGuidance())
       : undefined;
     const skillSaveContext = expertContext;
     const chatTools = isStarterTurn
