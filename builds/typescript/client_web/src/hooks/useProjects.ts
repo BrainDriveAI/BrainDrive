@@ -3,7 +3,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   clearProjectConversation as apiClearProjectConversation,
   getProjectFiles,
-  listProjects
+  listProjects,
+  renameProject
 } from "@/api/gateway-adapter";
 import {
   ROOT_AGENT_PROJECT_ID,
@@ -34,6 +35,7 @@ export function useProjects(): {
   deselectProject: () => void;
   refreshProjects: () => void;
   refreshSelectedProjectFiles: () => Promise<ProjectFile[]>;
+  renamePage: (id: string, name: string) => Promise<void>;
   clearProjectConversation: (id: string) => Promise<void>;
 } {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -187,6 +189,13 @@ export function useProjects(): {
     selectProject(ROOT_AGENT_PROJECT_ID);
   }
 
+  async function renamePage(id: string, name: string) {
+    const nextName = name.trim();
+    await renameProject(id, nextName);
+    setProjects((current) => current.map((project) => project.id === id ? { ...project, name: nextName } : project));
+    refreshProjects();
+  }
+
   async function clearProjectConversation(id: string) {
     const effectiveProjectId = canonicalizeRootAgentProjectId(id);
     await apiClearProjectConversation(effectiveProjectId);
@@ -212,6 +221,7 @@ export function useProjects(): {
     deselectProject,
     refreshProjects,
     refreshSelectedProjectFiles,
+    renamePage,
     clearProjectConversation
   };
 }

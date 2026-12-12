@@ -375,9 +375,10 @@ test("opens and edits an older plain-text Expert review", async ({ page, isMobil
   await expect(page.getByRole("textbox", { name: "Edit Instructions" })).toHaveValue(/Record what changed and ask for one missing detail\./u);
 });
 
-test("deletes Expert pages and existing drafts from their own Settings", async ({ page, isMobile }, testInfo) => {
+test("renames an Expert from the sidebar and deletes pages from their own Settings", async ({ page, isMobile }, testInfo) => {
   const browser = testInfo.project.name.split("-").map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");
   const name = `Removal Fixture ${browser} ${testInfo.retry + 1}`;
+  const renamed = `Renamed ${name}`;
   const home = page.getByLabel("Current place").getByText("Your Agent", { exact: true });
   await loginAsLocalUser(page);
   async function navigate(label: string) {
@@ -414,6 +415,13 @@ test("deletes Expert pages and existing drafts from their own Settings", async (
   await form.getByRole("button", { name: "Review draft" }).click();
   await form.getByRole("button", { name: "Save Expert", exact: true }).click();
   await expect(page.getByLabel("Current place")).toHaveText(name);
+  const firstMessage = "List the next action from this fixture: review the status notes.";
+  const turn = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/message"
+    && response.request().method() === "POST");
+  await visibleComposer(page).fill(firstMessage);
+  await visibleComposer(page).press("Enter");
+  await (await turn).finished();
+  await expect(page.getByText(firstMessage, { exact: true })).toBeVisible();
   await navigate("Home");
 
   const draftId = await newPage();
@@ -422,15 +430,72 @@ test("deletes Expert pages and existing drafts from their own Settings", async (
   const draftPages = page.getByRole("group", { name: "Drafts" }).getByRole("button", { name: "Draft page", exact: true });
   const draftCount = await draftPages.count();
   expect(draftCount).toBeGreaterThan(0);
-  await page.getByRole("button", { name, exact: true }).click();
+  const options = page.getByRole("button", { name: `Options for ${name}`, exact: true });
+  const savedRow = page.getByRole("button", { name, exact: true }).locator("..");
+  const homeRow = page.getByRole("button", { name: "Your Agent", exact: true }).locator("..");
+  const [savedBounds, homeBounds, menuBounds] = await Promise.all([
+    savedRow.boundingBox(),
+    homeRow.boundingBox(),
+    options.boundingBox(),
+  ]);
+  expect(savedBounds?.height).toBeCloseTo(homeBounds!.height, 0);
+  expect(menuBounds?.height).toBeCloseTo(savedBounds!.height, 0);
+  await expect(page.getByRole("button", { name: "Options for Your Agent" })).toHaveCount(0);
+  if (isMobile) {
+    await expect(options).toHaveCSS("opacity", "1");
+    await options.tap();
+    await page.getByRole("menuitem", { name: "Rename page" }).tap();
+  } else {
+    const awayFromSidebar = page.viewportSize()!.width - 8;
+    await page.mouse.move(awayFromSidebar, 8);
+    await expect(options).toHaveCSS("opacity", "0");
+    await savedRow.hover();
+    await expect(options).toHaveCSS("opacity", "1");
+    await page.mouse.move(awayFromSidebar, 8);
+    await expect(options).toHaveCSS("opacity", "0");
+    await savedRow.getByRole("button", { name, exact: true }).focus();
+    await page.keyboard.press("Tab");
+    await expect(options).toBeFocused();
+    await expect(options).toHaveCSS("opacity", "1");
+    await options.press("Enter");
+    await expect(page.getByRole("menuitem", { name: "Rename page" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(options).toBeFocused();
+    await options.press("Enter");
+    await page.keyboard.press("Enter");
+  }
+  const rename = page.getByRole("dialog", { name: "Rename page" });
+  const pageName = rename.getByRole("textbox", { name: "Page name" });
+  await expect(pageName).toHaveValue(name);
+  if (!isMobile) await expect(pageName).toBeFocused();
+  await pageName.fill(" fInAnCe ");
+  await rename.getByRole("button", { name: "Rename", exact: true }).click();
+  await expect(rename.getByRole("alert")).toHaveText("A page already uses that name. Choose a different name.");
+  await pageName.fill(`  ${renamed}  `);
+  await rename.getByRole("button", { name: "Rename", exact: true }).click();
+  await expect(rename).toHaveCount(0);
+  await expect(home).toBeVisible();
+  const renamedOptions = page.getByRole("button", { name: `Options for ${renamed}`, exact: true });
+  if (!isMobile) await expect(renamedOptions).toBeFocused();
+  await expect(page.getByRole("button", { name: renamed, exact: true })).toBeVisible();
+  if (!isMobile) await renamedOptions.hover();
+  await renamedOptions.click();
+  if (!isMobile) await page.mouse.move(page.viewportSize()!.width - 8, 8);
+  await expect(renamedOptions).toHaveCSS("opacity", "1");
+  await expect(page.getByRole("menuitem", { name: /Delete|Remove/u })).toHaveCount(0);
+  await page.getByRole("menuitem", { name: "Page Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Page Settings" })).toBeVisible();
+  await expect(page.getByLabel("Current place")).toHaveText(renamed);
+  await navigate("Your Expert");
+  await expect(page.getByText(firstMessage, { exact: true })).toBeVisible();
   await navigate("Settings");
   await page.getByRole("button", { name: "Delete page", exact: true }).click();
-  const draftsAfterExpert = await confirmDelete(expertId, `Delete ${name}?`);
+  const draftsAfterExpert = await confirmDelete(expertId, `Delete ${renamed}?`);
   expect(draftsAfterExpert).toHaveLength(draftCount);
   expect(draftsAfterExpert.at(-1)).toBe(draftId);
 
   if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
-  await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: renamed, exact: true })).toHaveCount(0);
   await expect(draftPages).toHaveCount(draftCount);
   await page.getByRole("group", { name: "Drafts" }).getByRole("button", { name: "Draft page settings" }).last().click();
   const deleteDraft = page.getByRole("button", { name: "Delete draft page", exact: true });
@@ -444,7 +509,7 @@ test("deletes Expert pages and existing drafts from their own Settings", async (
   await expect(home).toBeVisible();
   if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
   await expect(draftPages).toHaveCount(draftCount - 1);
-  await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: renamed, exact: true })).toHaveCount(0);
 });
 
 test("creates, revises, uses, and shares an Expert with task skills", async ({ page, isMobile }, testInfo) => {

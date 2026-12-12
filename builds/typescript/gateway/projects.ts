@@ -78,6 +78,14 @@ export class ProtectedProjectError extends Error {
   }
 }
 
+export class ProjectNameConflictError extends Error {
+  readonly code = "project_name_conflict";
+
+  constructor() {
+    super("A page already uses that name. Choose a different name.");
+  }
+}
+
 export class GatewayProjectService {
   private readonly rootDir: string;
   private readonly memoryRoot: string;
@@ -159,6 +167,13 @@ export class GatewayProjectService {
       const index = projects.findIndex((project) => project.id === projectId && isActivePage(project));
       if (index === -1) {
         throw new Error("Project not found");
+      }
+      if (projects[index]?.name === projectName) return;
+      const normalizedName = projectName.toLowerCase();
+      if (projects.some((project) =>
+        project.id !== projectId && isActivePage(project) && project.name.toLowerCase() === normalizedName
+      )) {
+        throw new ProjectNameConflictError();
       }
 
       projects[index] = {

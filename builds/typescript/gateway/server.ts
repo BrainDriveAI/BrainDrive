@@ -95,7 +95,7 @@ import {
   decideExplicitProviderActivation,
   normalizeProviderActivationRevision,
 } from "./provider-activation.js";
-import { ExpertPageFileError, GatewayProjectService, isProjectMetadata, projectFileRevision, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
+import { ExpertPageFileError, GatewayProjectService, isProjectMetadata, projectFileRevision, ProjectNameConflictError, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
 import { EXPERT_STARTER_PATH, writeMemoryFileAtomically } from "../memory/expert-setup.js";
 import { createModelSettingsHistory } from "./model-settings-history.js";
@@ -3922,6 +3922,10 @@ export async function buildServer(rootDir = process.cwd()) {
       await projects.renameProject(params.id, parsed.data.name);
       reply.send({ ok: true });
     } catch (error) {
+      if (error instanceof ProjectNameConflictError) {
+        reply.code(409).send({ error: error.message, code: error.code });
+        return;
+      }
       if (error instanceof ProtectedProjectError) {
         reply.code(403).send({ error: "Project is protected" });
         return;

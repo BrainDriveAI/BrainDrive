@@ -83,7 +83,8 @@ export default function AppShell({
     selectProject,
     deselectProject,
     refreshProjects,
-    refreshSelectedProjectFiles
+    refreshSelectedProjectFiles,
+    renamePage,
   } = useProjects();
 
   const messageMetadata = {
@@ -478,7 +479,8 @@ export default function AppShell({
     />
   ) : undefined;
   const pageNavigation = {
-    onOpenDraftSettings: (id: string) => handleSelectPage(id, "settings"),
+    onOpenPageSettings: (id: string) => handleSelectPage(id, "settings"),
+    onRenamePage: renamePage,
     expertView,
     onNewPage: () => {
       if (hasUnsavedDocumentChanges) {
