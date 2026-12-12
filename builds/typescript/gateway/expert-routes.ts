@@ -19,7 +19,7 @@ const createRequest = z.object({
 const workLine = z.string().trim().min(1).max(2000).regex(/^[^\x00-\x1f\x7f]+$/u);
 const skillDraft = createRequest.extend({ instructions: z.string().trim().min(1).max(12000) }).strict();
 const draftRequest = createRequest.extend({
-  skills: z.array(skillDraft).min(1),
+  skills: z.array(skillDraft),
   work: z.object({
     goal: workLine,
     first_step: workLine,
@@ -40,7 +40,7 @@ const exportOptions = z.object({ creator: exportText.optional(), license: export
 export function expertDraftTool(experts: GatewayExpertService, pageId: string): ToolDefinition {
   return {
     name: "expert_save_draft",
-    description: "Propose a new Expert and its task skills for owner review. Use when the owner asks for a draft or to save it.",
+    description: "Propose a new Expert for owner review. Use when the owner asks for a draft or to save it.",
     readOnly: false,
     requiresApproval: true,
     inputSchema: {
@@ -51,12 +51,11 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
         instructions: {
           type: "string",
           maxLength: 12000,
-          description: "Brief Expert role and rules that apply across its tasks. Put task-specific procedures in skills.",
+          description: "The Expert’s role, shared rules, and its main workflow. Use the main instructions alone for a simple utility.",
         },
         skills: {
           type: "array",
-          minItems: 1,
-          description: "One skill per distinct workflow the owner wants. Give each skill a distinct name that differs from the Expert’s name.",
+          description: "Additional skills for distinct reusable workflows. Use an empty list when the main instructions cover the whole job. Give each extra skill a name that differs from the Expert’s name.",
           items: {
             type: "object",
             properties: {
@@ -84,7 +83,7 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
     },
     approvalSummary: (input) => {
       const parsed = draftRequest.safeParse(input);
-      if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Include the Expert’s instructions, at least one named task skill with a description and steps, and the goal, first step, and opening Journal note.");
+      if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Include the Expert’s instructions, the list of any additional skills (which can be empty), and the goal, first step, and opening Journal note.");
       const { name, description, instructions, skills, work } = parsed.data;
       try {
         buildExpertCreationFiles(name, description, instructions, skills);

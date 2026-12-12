@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from "react";
+﻿import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { Message } from "@/types/ui";
 
@@ -163,8 +163,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     };
   }, []);
 
-  // When conversation changes: save current state to background, restore new state
-  useEffect(() => {
+  // Save the outgoing conversation and restore the incoming one before paint.
+  useLayoutEffect(() => {
     const prevKey = cacheKeyRef.current;
 
     // Once the project list discovers this draft's saved ID, keep its live turn

@@ -21,7 +21,7 @@ import {
 } from "../memory/expert-setup.js";
 import { resolveStarterPackDir } from "../memory/init.js";
 import { resolveMemoryPath } from "../memory/paths.js";
-import { PAGE_JOURNAL_ANCHOR, readPageJournal } from "../memory/page-journal.js";
+import { PAGE_JOURNAL_ANCHOR, readPageJournal, restoreJournalAnchor } from "../memory/page-journal.js";
 import { refreshYourPages } from "../memory/your-pages.js";
 import { GatewayProjectService, type GatewayProject } from "./projects.js";
 
@@ -36,6 +36,8 @@ const previousPageGuidanceDigests = [
   "9fcd2fecd32ef2aca030f478dc67360cf6d9f44c3c3eac916fab2e3214f35039",
   "de7acb6a73e1955370268512b2a439228be23cca564cd17be7a239a6f30b72f3",
   "e549e8cf914b8e05c6d01b016ab59b6713ccf09e20c21680df068aca5b28cd63",
+  "553c1e1e2280cc6eb0512e1d5fb6672c85f0ddb08cb5c92c152e3200e307b328",
+  "fd7ad9bd1c2d3b6d830220c271f44dca21b7856d098ec6450eb2ebc392c3a8ce",
 ];
 const previousSkillGuidanceDigests = [
   "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31",
@@ -83,7 +85,7 @@ export async function loadBundledExperts(rootDir: string): Promise<BundledExpert
       const templatePath = `skills/${name}/assets/${fileName}`;
       const template = archive.files.find((file) => file.path === templatePath);
       if (!template?.content.trim()) throw new Error(`The bundled Expert ${name} needs ${templatePath}.`);
-      return [fileName, template.content];
+      return [fileName, fileName === "journal.md" ? restoreJournalAnchor(template.content) : template.content];
     });
     packages.set(name, { files: archive.files, pageFiles, welcome: archive.manifest.extensions[EXPERT_WELCOME_EXTENSION] });
   }
@@ -252,6 +254,7 @@ export class GatewayExpertService {
         "8622675abdb4508ce8f78d50de70a63e6b917a34cbed0222028381663d8bf2ed",
         "e133601754a699286f276acad8d29915afe3052dff15e2d4b3cf2c7aeced0aa4",
         "ea22ccb79eb30c69994cd6b7e6b53a608c227fc4f9bb1eebb2b2a1c354a5017e",
+        "1d7485580d6895ef9b298a85d43eb55b69919820db3cfe6972b1528c97e0196f",
       ]);
       const setup = await provisionDefaultExperts(this.memoryRoot, {
         fresh,
@@ -423,11 +426,12 @@ export class GatewayExpertService {
     const instanceId = expert.record.instance_id;
     const openingQuestion = expert.manifest.extensions[EXPERT_WELCOME_EXTENSION]?.opening_question;
     const packageRevision = this.packageRevision(pageId, expert);
-    if (openingQuestion) return { prompt: "", file, instanceId, packageRevision, openingQuestion };
+    const taskSkills = expert.skills.filter((skill) => skill.path !== file.path);
+    if (openingQuestion) return { prompt: "", file, instanceId, packageRevision, openingQuestion, taskSkills };
     const instructions = `Expert package instructions from ${file.path}\n\n\`\`\`json\n${JSON.stringify({ content: file.content })}\n\`\`\``;
     const supportingFiles = expert.files.filter((file) => file.path !== "plugin.json" && file.path !== expert.instructions_path);
     if (supportingFiles.length === 0) {
-      return { prompt: instructions, file, instanceId, packageRevision, openingQuestion };
+      return { prompt: instructions, file, instanceId, packageRevision, openingQuestion, taskSkills };
     }
     const packageRoot = `plugins/${instanceId}/package`;
     const skills = new Map(expert.skills.map((skill) => [skill.path, skill.description]));
@@ -441,7 +445,7 @@ export class GatewayExpertService {
         return description ? `${filePath} (skill description: ${JSON.stringify(description.slice(0, 240))})` : filePath;
       }),
     ].join("\n\n");
-    return { prompt, file, instanceId, packageRevision, openingQuestion };
+    return { prompt, file, instanceId, packageRevision, openingQuestion, taskSkills };
   }
 
   async sharedGuidance(): Promise<string> {

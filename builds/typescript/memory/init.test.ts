@@ -33,7 +33,7 @@ async function readLatestRootAgentMigrationReport(memoryRoot: string): Promise<s
 }
 
 describe("memory init project scaffolding", () => {
-  it("refreshes the previous bundled Journal guidance without overwriting an owner-edited root Agent", async () => {
+  it("seeds current Expert and Journal guidance and preserves an owner-edited root Agent", async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), "braindrive-root-agent-journal-"));
     const rootDir = path.resolve(".");
     const memoryRoot = path.join(tempRoot, "memory");
@@ -42,16 +42,11 @@ describe("memory init project scaffolding", () => {
     try {
       await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
       const bundled = await readFile(rootAgent, "utf8");
-      const journalGuidance = "If the current page's instructions call for one Journal acknowledgment per conversation, the first acknowledgment covers later unsolicited details added to that same entry. Honor an explicit request to log or edit with a brief confirmation. For the first interview,";
-      expect(bundled).toContain(journalGuidance);
-      const previousDefault = bundled.replace(journalGuidance, "Closing a first interview is the one exception:");
+      expect(bundled).toContain("The package's main `SKILL.md` defines the Expert's domain and workflow.");
+      expect(bundled).not.toMatch(/run-(interview|planning|journal)\.md|-user\.md/u);
+      expect(bundled).toContain("the first acknowledgment covers later unsolicited details added to that same entry");
 
-      await writeFile(rootAgent, previousDefault);
-      const updated = await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
-      expect(updated.updated).toContain("AGENT.md");
-      await expect(readFile(rootAgent, "utf8")).resolves.toBe(bundled);
-
-      const customized = `${previousDefault}\nI prefer shorter answers.\n`;
+      const customized = `${bundled}\nI prefer shorter answers.\n`;
       await writeFile(rootAgent, customized);
       const preserved = await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
       expect(preserved.updated).not.toContain("AGENT.md");

@@ -95,7 +95,8 @@ export function createExpertContextTool(pageId: string, expert: {
   file: ExpertFile;
   instanceId: string;
   openingQuestion?: string;
-}): ToolDefinition {
+  taskSkills: ExpertPackage["skills"];
+}, loadGuidance: () => Promise<string>): ToolDefinition {
   const page = `documents/${pageId}`;
   const packageRoot = `plugins/${expert.instanceId}/package`;
   const paths = {
@@ -108,10 +109,11 @@ export function createExpertContextTool(pageId: string, expert: {
     recent_journal: `${page}/journal.md`,
   };
   const primaryInstructions = { path: paths.instructions, content: expert.file.content };
-  let deliveredPrimaryInstructions = false;
+  let deliveredInstructions = false;
+  let pendingGuidance: Promise<string> | undefined;
   return {
     name: "memory_read_expert_context",
-    description: "Load the installed Expert's primary instructions on the first context read of your turn. Request only the current files needed to answer. To start or resume an interview, select root, page_overlay, profile, goals, and plan as needed. For follow-up with Journal history, select recent_journal for the five newest complete entries. Reuse current results and follow the installed instructions.",
+    description: "Load the Expert's instructions, skill inventory, and BrainDrive host guidance on the first context read of your turn. Request only the current files needed to answer. To start or resume an interview, select root, page_overlay, profile, goals, and plan as needed. For follow-up with Journal history, select recent_journal for the five newest complete entries. Reuse current results and follow the host guidance for tools and owner files.",
     readOnly: true,
     requiresApproval: false,
     inputSchema: {
@@ -144,11 +146,19 @@ export function createExpertContextTool(pageId: string, expert: {
           return { kind, path: relative, status: "missing" };
         }
       }));
-      const includePrimaryInstructions = !deliveredPrimaryInstructions && !parsed.data.include.includes("instructions");
-      deliveredPrimaryInstructions = true;
+      const hostGuidance = deliveredInstructions ? undefined : await (pendingGuidance ??= loadGuidance().catch((error: unknown) => {
+        pendingGuidance = undefined;
+        throw error;
+      }));
+      const firstRead = !deliveredInstructions;
+      deliveredInstructions = true;
       return {
         page_id: pageId, package_root: packageRoot, opening_question: expert.openingQuestion, files,
-        ...(includePrimaryInstructions ? { primary_instructions: primaryInstructions } : {}),
+        ...(firstRead ? {
+          host_guidance: hostGuidance,
+          skills: expert.taskSkills.map(({ name, description, path: relative }) => ({ name, description, path: `${packageRoot}/${relative}` })),
+          ...(!parsed.data.include.includes("instructions") ? { primary_instructions: primaryInstructions } : {}),
+        } : {}),
       };
     },
   };
