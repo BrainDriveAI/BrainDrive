@@ -34,6 +34,7 @@ type SidebarProps = {
   onClose?: () => void;
   expertView?: ExpertPageView;
   onNewPage?: () => void;
+  onOpenDraftSettings?: (pageId: string) => void;
   onExpertView?: (view: ExpertPageView) => void;
 };
 
@@ -51,6 +52,7 @@ export default function Sidebar({
   onClose,
   expertView,
   onNewPage,
+  onOpenDraftSettings,
   onExpertView
 }: SidebarProps) {
   const [user, setUser] = useState<UserProfile>(DEFAULT_USER);
@@ -163,6 +165,11 @@ export default function Sidebar({
             {project.expertInstanceId === null ? "Draft page" : rootProjectDisplayLabel(project.id, project.name)}
           </span>
         </button>
+        {project.expertInstanceId === null && onOpenDraftSettings ? <button type="button" aria-label="Draft page settings" title="Draft settings"
+          onClick={() => { onOpenDraftSettings(project.id); onClose?.(); }}
+          className="grid min-h-9 min-w-9 shrink-0 place-items-center rounded-lg text-bd-text-secondary hover:bg-bd-bg-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-bd-amber">
+          <MoreHorizontal size={17} aria-hidden="true" />
+        </button> : null}
       </div>
     );
   }

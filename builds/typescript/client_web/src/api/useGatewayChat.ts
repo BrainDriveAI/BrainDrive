@@ -93,7 +93,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
   contextWindowWarning: ContextWindowWarning | null;
   append: (content: string, options?: AppendOptions) => void;
   resolveApproval: (requestId: string, decision: ApprovalDecision) => Promise<void>;
-  stop: () => void;
+  stop: (expectedProjectId?: string) => void;
   startNewConversation: () => void;
 } {
   const externalConversationId = options.conversationId ?? null;
@@ -271,7 +271,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     setConversationId(nextConversationId);
   }
 
-  function stop() {
+  function stop(expectedProjectId?: string) {
+    if (expectedProjectId !== undefined && projectIdRef.current !== expectedProjectId) return;
     requestTokenRef.current += 1;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
@@ -658,7 +659,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               }
               const skill = expertSkillNotice(toolName, event.status, output);
               if (skill) appendNotice(`saved-${event.id}`, skill, "Saved Expert skill");
-              if (event.status === "error" && (toolName === "expert_change_instructions" || toolName === "expert_save_draft")) {
+              if (event.status === "error" && (toolName === "expert_change_instructions"
+                  || (toolName === "expert_save_draft" && !confirmedExpertSave))) {
                 appendNotice(`failed-${event.id}`, toolName === "expert_change_instructions"
                   ? "BrainDrive couldn’t save the change to this Expert’s instructions."
                   : "BrainDrive couldn’t save this Expert.", "Expert review outcome");

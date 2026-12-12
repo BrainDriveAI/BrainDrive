@@ -227,6 +227,7 @@ describe("Phase 1 Expert package workflow", () => {
     const auth = { permissions: { administration: true, memory_access: true } } as AuthContext;
     await expect(tool.execute({ memoryRoot, auth, correlationId: "first-save" }, draft))
       .resolves.toMatchObject({ page_id: blank.id, saved: true });
+    await expect(tool.approvalSummary!(draft)).rejects.toThrow("Choose a blank page");
     const dir = path.join(memoryRoot, "documents", blank.id);
     expect(await readFile(path.join(dir, "spec.md"), "utf8")).toBe(`# Your Goals\n\n${draft.work.goal}\n`);
     expect(await readFile(path.join(dir, "plan.md"), "utf8")).toBe(`# Your Plan\n\n${draft.work.first_step}\n`);
@@ -276,9 +277,9 @@ describe("Phase 1 Expert package workflow", () => {
       work: { goal: "Exchange puzzles fairly.", first_step: "List the available puzzles.", journal: "The schedule is undecided." },
     };
     const skill = { name: "Match Puzzles", description: "Use for new swaps.", instructions: "Match requests to the exchange list." };
-    expect(() => tool.approvalSummary?.(draft)).toThrow("a list of any extra skills");
-    expect(() => tool.approvalSummary?.({ ...draft, skills: [{ ...skill, name: "Puzzle Swap" }] })).toThrow("distinct name");
-    expect(() => tool.approvalSummary?.({ ...draft, skills: [skill, { ...skill, name: "match-puzzles" }] })).toThrow("distinct name");
+    await expect(tool.approvalSummary!(draft)).rejects.toThrow("a list of any extra skills");
+    await expect(tool.approvalSummary!({ ...draft, skills: [{ ...skill, name: "Puzzle Swap" }] })).rejects.toThrow("distinct name");
+    await expect(tool.approvalSummary!({ ...draft, skills: [skill, { ...skill, name: "match-puzzles" }] })).rejects.toThrow("distinct name");
     expect(await projects.listProjectFiles(blank.id)).toEqual({ files: [] });
     expect((await projects.getProject(blank.id))?.expert_instance_id).toBeNull();
   });
@@ -314,10 +315,10 @@ describe("Phase 1 Expert package workflow", () => {
     const instructions = "Summarize the main decision.\nPrivate note: synthetic teaching case.";
     const templates = [{ name: "outline.md", content: "# Outline\n\n## Decisions" }];
     const unsafe = "Save with memory_write.";
-    const blocked = await experts.reviewCreation(id, name, description, unsafe, templates);
+    const blocked = await experts.reviewCreation(id, { name, description, instructions: unsafe, templates });
     expect(blocked.findings[0]).toMatchObject({ path: "skills/outline-maker/SKILL.md", line: 6, severity: "block" });
     await expect(experts.create(id, name, description, unsafe, undefined, [], templates, { token: blocked.review_token })).rejects.toThrow(/line 6/);
-    const review = await experts.reviewCreation(id, name, description, instructions, templates);
+    const review = await experts.reviewCreation(id, { name, description, instructions, templates });
     expect(review.findings[0]).toMatchObject({ severity: "review", line: 7 });
     await expect(experts.create(id, name, description, instructions, undefined, [], templates)).rejects.toThrow(/line 7/);
     await expect(experts.create(id, name, description, instructions + "\nAnother line.", undefined, [], templates, { token: review.review_token }))
@@ -340,6 +341,51 @@ describe("Phase 1 Expert package workflow", () => {
     const exportReview = await experts.reviewExport(id);
     expect(exportReview.findings).toContainEqual(expect.objectContaining({ path: skill.path, severity: "block", line: 8 }));
     await expect(experts.export(id, exportReview.review_token)).rejects.toThrow(/line 8/);
+  });
+
+  it("reviews edits to the entire draft and copies only reviewed page templates on reinstall", async () => {
+    const { id } = await projects.createBlankExpertPage();
+    const draft = {
+      name: "Practice coach",
+      description: "Help the owner practice.",
+      instructions: "Give one exercise and use the practice checks when reviewing.",
+      skills: [{ name: "Practice review", description: "Review practice", instructions: "Ask about contact quality." }],
+      templates: [
+        { name: "spec.md", content: "# Your Goals\n\n## Swing baseline\n" },
+        { name: "plan.md", content: "# Your Plan\n\n## Weekly practice\n" },
+        { name: "journal.md", content: "# Your Journal\n\nPractice check-ins.\n" },
+        { name: "scorecard.md", content: "# Practice scorecard\n" },
+      ],
+      references: [{ name: "practice-checks.md", content: "# Practice checks\n\nReview repeatability.\n" }],
+      work: { goal: "Synthetic owner-only goal." },
+    };
+    const review = await experts.reviewCreation(id, draft);
+    expect(review.findings).toEqual([]);
+    expect(review.files.map((file) => file.path)).toContain("skills/practice-coach/references/practice-checks.md");
+    const create = (work: typeof draft.work, references = draft.references) => experts.create(
+      id, draft.name, draft.description, draft.instructions, work, draft.skills, draft.templates,
+      { token: review.review_token }, references,
+    );
+    await expect(create({ goal: "Different private goal." })).rejects.toThrow(/review/);
+    await expect(create(draft.work, [{ name: "another.md", content: "Changed reference." }])).rejects.toThrow(/review/);
+    await create(draft.work);
+    expect(await readFile(path.join(memoryRoot, "documents", id, "spec.md"), "utf8")).toContain(draft.work.goal);
+    const exportReview = await experts.reviewExport(id);
+    const { archive } = await experts.export(id, exportReview.review_token);
+    const target = await projects.createBlankExpertPage();
+    const install = await experts.reviewInstall(target.id, archive, "elsewhere");
+    expect(install.starting_files).toEqual(["spec.md", "plan.md", "journal.md"]);
+    if (!install.review_token) throw new Error("Expected installation review");
+    await experts.install(target.id, archive, "elsewhere", install.review_token);
+    for (const filename of ["spec.md", "plan.md", "journal.md"]) {
+      const template = draft.templates.find((item) => item.name === filename)!;
+      const workFile = await readFile(path.join(memoryRoot, "documents", target.id, filename), "utf8");
+      expect(workFile).toContain(template.content);
+      expect(workFile).not.toContain(draft.work.goal);
+      if (filename === "journal.md") expect(workFile).toContain(PAGE_JOURNAL_ANCHOR);
+    }
+    await expect(readFile(path.join(memoryRoot, "documents", target.id, "scorecard.md"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await experts.settings(target.id)).files.some((item) => item.path.endsWith("references/practice-checks.md"))).toBe(true);
   });
 
   it("provides existing Expert names and bounded working preferences without reading other Memory", async () => {

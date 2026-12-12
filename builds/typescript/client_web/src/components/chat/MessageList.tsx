@@ -13,6 +13,7 @@ type MessageListProps = {
   isTyping?: boolean;
   typingStatus?: string;
   activePageName?: string | null;
+  showJumpButton?: boolean;
   conversationScroll?: {
     id: string;
     positions: Map<string, ConversationScrollPosition>;
@@ -82,6 +83,7 @@ export default function MessageList({
   isTyping = false,
   typingStatus,
   activePageName,
+  showJumpButton = true,
   conversationScroll,
   onOpenExpertSettings,
   children
@@ -232,7 +234,7 @@ export default function MessageList({
         <div ref={bottomRef} />
       </div>
 
-      {showJumpToBottom && (
+      {showJumpButton && showJumpToBottom && (
         <button
           type="button"
           aria-label="Jump to bottom"

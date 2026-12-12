@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
 import { ExpertDraftReviewContent, ExpertFindings, parseExpertDraftReview } from "@/components/experts/ExpertDraftReview";
-import type { ExpertFinding } from "@/api/expert-adapter";
+import type { ExpertCreationContext, ExpertFinding } from "@/api/expert-adapter";
 import { createPortal } from "react-dom";
 
 import { getConversation, type ConversationDetail } from "@/api/gateway-adapter";
@@ -55,6 +55,7 @@ type ChatPanelProps = {
   emptyContent?: ReactNode;
   expertCreation?: ExpertCreationOptions;
   hostContent?: ReactNode;
+  expertPageSaved?: boolean;
   manualExpertSaved?: boolean;
   onOpenExpertSettings?: () => void;
   onComposerCommand?: (message: string, includesTransferredText: boolean) => boolean;
@@ -183,6 +184,7 @@ export default function ChatPanel({
   emptyContent,
   expertCreation,
   hostContent,
+  expertPageSaved,
   manualExpertSaved,
   onOpenExpertSettings,
   onComposerCommand,
@@ -340,9 +342,12 @@ export default function ChatPanel({
         : "The model connection was interrupted. Check BrainDrive settings or continue from your conversation."
       : visibleChatError;
   const shouldShowConversation = contentOverride === undefined;
-  const creation = shouldShowConversation ? expertCreation : undefined;
+  const expertAlreadySaved = expertPageSaved || manualExpertSaved
+    || messages.some((message) => message.role === "notice" && message.presentation === "expert-saved");
+  const creation = shouldShowConversation && !expertAlreadySaved ? expertCreation : undefined;
   const draftReview = creation ? pendingApprovals.find((approval) => approval.toolName === "expert_save_draft") : undefined;
-  const otherApprovals = pendingApprovals.filter((approval) => approval !== draftReview);
+  const otherApprovals = pendingApprovals.filter((approval) =>
+    approval.toolName !== "expert_save_draft" || (!creation && !expertAlreadySaved));
   const restoringCreation = Boolean(activeConversationId && !lastUserMessage && !historyError && history?.id !== activeConversationId);
   const showBottomComposer = showComposer && !creation;
   const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading && !hostContent && !manualExpertSaved && !creation;
@@ -376,12 +381,14 @@ export default function ChatPanel({
     }
   }
 
-  function sendMessage(message: string, includesTransferredText = false): boolean {
+  function sendMessage(message: string, includesTransferredText = false, creationContext?: ExpertCreationContext): boolean {
     if (onSendMessage?.() === false) return false;
     const action = canSaveExpertSkill && activeProjectId
       ? expertSkillAction(message, activeProjectId, includesTransferredText)
       : undefined;
-    append(message, { metadata: action ? { ...messageMetadata, expert_skill_action: action } : messageMetadata });
+    const metadata = creationContext ? { ...messageMetadata, expert_creation: creationContext }
+      : action ? { ...messageMetadata, expert_skill_action: action } : messageMetadata;
+    append(message, { metadata });
     return true;
   }
 
@@ -389,7 +396,7 @@ export default function ChatPanel({
     onCommand: isLoading ? undefined : onComposerCommand,
     onSend: sendMessage,
     isStreaming: isWaitingForReply,
-    onStop: stop
+    onStop: () => stop()
   };
 
   const mobileComposer = typeof document === "undefined"
@@ -458,6 +465,7 @@ export default function ChatPanel({
               isTyping={!creation && showTypingFeedback}
               typingStatus={typingStatus}
               activePageName={activeProjectName}
+              showJumpButton={!creation}
               conversationScroll={!creation && activeConversationId ? {
                 id: activeConversationId,
                 positions: scrollPositions.current,
@@ -468,8 +476,12 @@ export default function ChatPanel({
             >
               {creation ? (
                 <ExpertCreationForm key={activeProjectId} {...creation}
+                  onEditedDraftSaved={creation.onEditedDraftSaved && (() => {
+                    if (creation.pageId) stop(creation.pageId);
+                    creation.onEditedDraftSaved?.();
+                  })}
                   messages={messages} restoring={restoringCreation} working={isLoading}
-                  review={draftReview} onSend={sendMessage} onDecide={resolveApproval} />
+                  review={draftReview} onSend={(message, context) => sendMessage(message, false, context)} onDecide={resolveApproval} />
               ) : null}
               {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
               {otherApprovals.map((approval) => {

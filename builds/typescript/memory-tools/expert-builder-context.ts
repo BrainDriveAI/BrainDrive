@@ -2,6 +2,7 @@ import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 
 import { authorize } from "../auth/authorize.js";
+import { expertCreationContext } from "../expert-creation-context.js";
 import type { ToolDefinition } from "../contracts.js";
 import { inspectExpertFiles } from "../memory/expert-portability.js";
 import { ToolExecutionFailure } from "../tool-error.js";
@@ -34,10 +35,14 @@ async function profilePreferences(memoryRoot: string): Promise<string[]> {
   return preferences;
 }
 
-export function createExpertBuilderContextTool(listExpertNames: () => Promise<string[]>): ToolDefinition {
+export function createExpertBuilderContextTool(listExpertNames: () => Promise<string[]>, clientContext?: unknown): ToolDefinition {
+  const creation = expertCreationContext.safeParse(clientContext).data;
   return {
     name: "expert_builder_context",
-    description: "Check existing Expert page names for overlap. Include working preferences from Your Profile only when they would affect the new Expert. Ask the owner to choose and provide any other source.",
+    description: [
+      "Check existing Expert page names for overlap. Include working preferences from Your Profile only when they would affect the new Expert.",
+      creation ? `Current interface step: ${creation.stage}. Submitted action: ${creation.action}. Available actions: ${creation.available_actions.join(", ")}.` : "",
+    ].filter(Boolean).join(" "),
     readOnly: true,
     requiresApproval: false,
     inputSchema: { type: "object", properties: { preferences: { type: "boolean" } }, additionalProperties: false },
@@ -51,7 +56,7 @@ export function createExpertBuilderContextTool(listExpertNames: () => Promise<st
         listExpertNames(),
         input.preferences === true ? profilePreferences(context.memoryRoot) : [],
       ]);
-      return { expert_names, preferences };
+      return { expert_names, preferences, ...(creation ? { creation } : {}) };
     },
   };
 }

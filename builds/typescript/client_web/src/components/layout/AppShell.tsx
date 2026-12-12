@@ -31,7 +31,7 @@ type PendingDocumentNavigation =
   | { kind: "file"; file: ProjectFile }
   | { kind: "expert-view"; view: ExpertPageView }
   | { kind: "new-page" }
-  | { kind: "select-page"; pageId: string }
+  | { kind: "select-page"; pageId: string; view?: ExpertPageView }
   | null;
 
 function needsModelSetup(status: GatewayOnboardingStatus): boolean {
@@ -67,6 +67,7 @@ export default function AppShell({
   const [activeDocumentState, setActiveDocumentState] = useState<InterfaceDocumentState>("viewing");
   const [hasUnsavedDocumentChanges, setHasUnsavedDocumentChanges] = useState(false);
   const [pendingDocumentNavigation, setPendingDocumentNavigation] = useState<PendingDocumentNavigation>(null);
+  const nextPageSettings = useRef<string | null>(null);
   const [mobileHeaderHeight, setMobileHeaderHeight] = useState(0);
   const stableAppHeightRef = useRef(0);
   const mobileHeaderRef = useRef<HTMLDivElement | null>(null);
@@ -88,6 +89,9 @@ export default function AppShell({
   const messageMetadata = {
     client: "web",
     ...(selectedProjectId !== null ? { project: selectedProjectId } : {}),
+    ...(selectedProject?.expertInstanceId === null ? {
+      expert_creation: { stage: "describe", action: "continue", available_actions: ["continue", "add_source"] },
+    } : {}),
     interface_context: buildInterfaceContext({
       projectId: selectedProjectId,
       projectName: selectedProject?.name,
@@ -145,7 +149,8 @@ export default function AppShell({
     setActiveDocumentState("viewing");
     setHasUnsavedDocumentChanges(false);
     setPendingDocumentNavigation(null);
-    setExpertView("chat");
+    setExpertView(nextPageSettings.current === selectedProjectId && selectedProjectId ? "settings" : "chat");
+    nextPageSettings.current = null;
     setStartingExpertPageId(null);
     setWritingExpertDraft(false);
     setStartExpertInstall(false);
@@ -277,14 +282,16 @@ export default function AppShell({
     close();
   }
 
-  function handleSelectPage(pageId: string) {
+  function handleSelectPage(pageId: string, view?: ExpertPageView) {
     if (pageId === selectedProjectId) {
+      if (view) navigateExpertView(view);
       return;
     }
     if (hasUnsavedDocumentChanges) {
-      setPendingDocumentNavigation({ kind: "select-page", pageId });
+      setPendingDocumentNavigation({ kind: "select-page", pageId, view });
       return;
     }
+    nextPageSettings.current = view === "settings" ? pageId : null;
     selectProject(pageId);
   }
 
@@ -306,6 +313,7 @@ export default function AppShell({
       void handleNewPage();
     }
     if (pending?.kind === "select-page") {
+      nextPageSettings.current = pending.view === "settings" ? pending.pageId : null;
       selectProject(pending.pageId);
     }
   }
@@ -470,6 +478,7 @@ export default function AppShell({
     />
   ) : undefined;
   const pageNavigation = {
+    onOpenDraftSettings: (id: string) => handleSelectPage(id, "settings"),
     expertView,
     onNewPage: () => {
       if (hasUnsavedDocumentChanges) {
@@ -605,12 +614,20 @@ export default function AppShell({
               showComposer={(!selectedProjectId || Boolean(selectedProject)) && (!isExpertPage || !hasUnsavedDocumentChanges)
                 && !(writingExpertDraft && selectedProject?.expertInstanceId === null && expertView === "chat")}
               expertCreation={selectedProject?.expertInstanceId === null && blankInterview ? {
+                pageId: selectedProject.id,
+                onDraftDirtyChange: setHasUnsavedDocumentChanges,
+                onEditedDraftSaved: () => {
+                  setManuallySavedExperts((pages) => new Set([...pages, selectedProject.id]));
+                  refreshProjects();
+                  void refreshSelectedProjectFiles().catch(() => {});
+                },
                 onOpenSettings: modelSetupNeeded ? () => setIsSettingsOpen(true) : undefined,
                 onBack: () => {
                   setStartingExpertPageId(null);
                   setModelSetupPage(null);
                 },
               } : undefined}
+              expertPageSaved={Boolean(selectedProject?.expertInstanceId)}
               manualExpertSaved={manualExpertSaved}
               onOpenExpertSettings={selectedProject?.expertInstanceId ? openExpertSettings : undefined}
               hostContent={showShareReview ? (

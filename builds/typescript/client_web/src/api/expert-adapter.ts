@@ -4,16 +4,32 @@ import { GatewayError } from "./types";
 
 export type ExpertFile = { path: string; content: string };
 export type InstallSource = "forum" | "elsewhere";
-export type ExpertDraft = { name: string; description: string; instructions: string; templates?: { name: string; content: string }[] };
+type ExpertSkillDraft = { name: string; description: string; instructions: string };
+type ExpertDocumentDraft = { name: string; content: string };
+type ExpertStartingWork = { goal?: string; first_step?: string; journal?: string };
+type ExpertFirstTask = { message: string; expected: string };
+export type ExpertDraft = ExpertSkillDraft & {
+  skills?: ExpertSkillDraft[];
+  templates?: ExpertDocumentDraft[];
+  references?: ExpertDocumentDraft[];
+  work?: ExpertStartingWork;
+  first_task?: ExpertFirstTask;
+};
+export type ExpertCreationContext = {
+  stage: "describe" | "shape" | "review";
+  action: "continue" | "draft" | "revise";
+  available_actions: ("continue" | "draft" | "add_source" | "revise")[];
+};
 export type ExpertFinding = { path: string; line: number; severity: "block" | "review"; message: string };
 export type ExpertDraftReview = {
   name: string;
   instructions_path: string;
   descriptions?: Record<string, string>;
-  first_task?: { message: string; expected: string };
+  first_task?: ExpertFirstTask;
+  editable?: ExpertDraft;
   files: ExpertFile[];
   findings: ExpertFinding[];
-  work?: { goal?: string; first_step?: string; journal?: string };
+  work?: ExpertStartingWork;
 };
 
 export class ExpertReviewError extends GatewayError {
@@ -29,6 +45,7 @@ export type ExpertInstallReview = {
   sha256: string;
   page_name: string;
   source: InstallSource;
+  starting_files?: ("spec.md" | "plan.md" | "journal.md")[];
 } & ({ install_blocked: true; review_token: null } | { install_blocked: false; review_token: string });
 export type ExpertSettings = {
   journal_status?: "ok" | "needs_repair" | "missing" | "unreadable";

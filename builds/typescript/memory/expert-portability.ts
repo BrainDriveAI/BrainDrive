@@ -16,6 +16,11 @@ const credential: FindingRule = {
 
 const rules: ReadonlyArray<FindingRule> = [
   {
+    pattern: /\[Possible credential hidden\]/u,
+    severity: "block",
+    message: "Replace the hidden credential with a blank reusable field.",
+  },
+  {
     pattern: /\b(?:memory_[a-z][a-z_]+|calculate_(?:remaining|total)_amount|tool_discover|expert_(?:save_draft|change_instructions))\b/iu,
     severity: "block",
     message: "Describe what the Expert should save, retrieve, or calculate and let the host choose the tool.",

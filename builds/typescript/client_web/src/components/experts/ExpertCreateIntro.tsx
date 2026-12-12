@@ -1,14 +1,19 @@
-import { ArrowLeft, ArrowRight, Check, Sparkles } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, LoaderCircle, Sparkles } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
 
-import type { PendingApproval } from "@/api/types";
+import type { ExpertCreationContext } from "@/api/expert-adapter";
+import { GatewayError, type PendingApproval } from "@/api/types";
 import MarkdownContent from "@/components/markdown/MarkdownContent";
 import type { Message } from "@/types/ui";
-import { ExpertDraftReviewContent, parseExpertDraftReview } from "./ExpertDraftReview";
+import ExpertDraftEditor from "./ExpertDraftEditor";
+import { editableExpertDraft, ExpertDraftReviewContent, parseExpertDraftReview, parseLegacyExpertDraft } from "./ExpertDraftReview";
 
 export type ExpertCreationOptions = {
   onBack: () => void;
   onOpenSettings?: () => void;
+  pageId?: string;
+  onEditedDraftSaved?: () => void;
+  onDraftDirtyChange?: (dirty: boolean) => void;
 };
 
 type ExpertCreationFormProps = ExpertCreationOptions & {
@@ -16,7 +21,7 @@ type ExpertCreationFormProps = ExpertCreationOptions & {
   restoring: boolean;
   working: boolean;
   review?: PendingApproval;
-  onSend: (message: string) => boolean;
+  onSend: (message: string, context: ExpertCreationContext) => boolean;
   onDecide: (requestId: string, decision: "approved" | "denied") => Promise<void>;
 };
 
@@ -32,15 +37,22 @@ function focusHeading(heading: HTMLHeadingElement | null) {
 }
 
 export default function ExpertCreationForm({
-  messages, restoring, working, review, onSend, onDecide, onBack, onOpenSettings,
+  messages, restoring, working, review, onSend, onDecide, onBack, onOpenSettings, pageId, onEditedDraftSaved, onDraftDirtyChange,
 }: ExpertCreationFormProps) {
   const inputId = useId();
   const [answer, setAnswer] = useState("");
+  const [editingReview, setEditingReview] = useState<PendingApproval>();
   const [source, setSource] = useState<{ name: string; text: string } | null>(null);
   const [sourceError, setSourceError] = useState("");
   const [readingSource, setReadingSource] = useState(false);
-  const draft = review ? parseExpertDraftReview(review.summary) : null;
+  const activeReview = review ?? editingReview;
+  const structuredDraft = activeReview ? parseExpertDraftReview(activeReview.summary) : null;
+  const legacyDraft = activeReview && !structuredDraft ? parseLegacyExpertDraft(activeReview.summary) : null;
+  const draft = structuredDraft ?? (legacyDraft ? {
+    name: legacyDraft.name, instructions_path: "", files: [], findings: [], editable: legacyDraft,
+  } : null);
   const blocked = draft?.findings.some((finding) => finding.severity === "block");
+  const editProposal = draft && pageId && onEditedDraftSaved && onDraftDirtyChange ? editableExpertDraft(draft) : null;
   const [revising, setRevising] = useState(false);
   const [decision, setDecision] = useState<"approved" | "denied" | null>(null);
   const [decisionError, setDecisionError] = useState(false);
@@ -48,18 +60,23 @@ export default function ExpertCreationForm({
   const recentMessages = [...messages].reverse();
   const lastAnswer = recentMessages.find((message) => message.role === "user");
   const lastReply = recentMessages.find((message) => message.role === "assistant");
-  const showReply = Boolean(lastReply && !revising && !review && !working);
+  const showReply = Boolean(lastReply && !revising && !activeReview && !working);
   const previousMessages = messages.filter((message) => message.role !== "notice" && (!showReply || message.id !== lastReply?.id));
   const latestTurnStart = lastAnswer ? messages.lastIndexOf(lastAnswer) : -1;
   const saveFailed = messages.slice(latestTurnStart + 1).some((message) =>
     message.role === "notice" && message.content === "BrainDrive couldn’t save this Expert.");
-  const phase = review ? 2 : lastAnswer ? 1 : 0;
+  const phase = activeReview || revising ? 2 : lastAnswer ? 1 : 0;
   const started = Boolean(lastAnswer);
   const busy = working || restoring || readingSource || decision !== null;
 
-  function send(message: string, label: string) {
+  function send(message: string, label: string, action: ExpertCreationContext["action"] = "continue") {
     const input = source ? `${message}\n\nSource I chose for this draft: ${source.name}\n\n${source.text}` : message;
-    if (busy || !onSend(input)) return;
+    const context: ExpertCreationContext = {
+      stage: revising ? "review" : started ? "shape" : "describe",
+      action,
+      available_actions: revising ? ["revise", "add_source"] : started ? ["continue", "draft", "add_source"] : ["continue", "add_source"],
+    };
+    if (busy || !onSend(input, context)) return;
     setWorkingLabel(label);
     setAnswer("");
     setSource(null);
@@ -72,7 +89,7 @@ export default function ExpertCreationForm({
     const text = answer.trim();
     if (!text) return;
     if (revising) {
-      send(`Please revise my Expert draft with this feedback and show me the updated draft.\n\n${text}`, "Preparing your revised draft…");
+      send(`Please revise my Expert draft with this feedback and show me the updated draft.\n\n${text}`, "Preparing your revised draft…", "revise");
     } else {
       send(text, "BrainDrive is preparing the next step…");
     }
@@ -80,17 +97,39 @@ export default function ExpertCreationForm({
 
   function requestDraft() {
     const text = answer.trim();
-    send(text ? `${draftRequest} Please include this detail.\n\n${text}` : draftRequest, "Preparing your Expert draft…");
+    send(text ? `${draftRequest} Please include this detail.\n\n${text}` : draftRequest, "Preparing your Expert draft…", "draft");
+  }
+
+  async function approveProposal() {
+    if (!review) throw new Error("BrainDrive couldn’t find this draft approval.");
+    await onDecide(review.requestId, "approved");
+    setWorkingLabel("Saving your Expert…");
+  }
+
+  async function withdrawProposal() {
+    if (!review) return;
+    try {
+      await onDecide(review.requestId, "denied");
+    } catch (error) {
+      // The owner can still review and save their own text after the AI's approval expires.
+      if (!(error instanceof GatewayError && [404, 409].includes(error.status))) throw error;
+    }
+  }
+
+  async function requestChanges() {
+    await withdrawProposal();
+    setWorkingLabel("Opening the draft for changes…");
+    setEditingReview(undefined);
+    setRevising(true);
   }
 
   async function decide(action: "approved" | "denied") {
-    if (!review || decision || (action === "approved" && blocked)) return;
+    if (decision || (action === "approved" && blocked)) return;
     setDecision(action);
     setDecisionError(false);
     try {
-      await onDecide(review.requestId, action);
-      setWorkingLabel(action === "approved" ? "Saving your Expert…" : "Opening the draft for changes…");
-      if (action === "denied") setRevising(true);
+      if (action === "approved") await approveProposal();
+      else await requestChanges();
     } catch {
       setDecisionError(true);
     } finally {
@@ -131,26 +170,40 @@ export default function ExpertCreationForm({
           </li>
         ))}
       </ol>
-      {review ? (
-        <section key={review.requestId} aria-label="Review Expert draft" className="space-y-4">
-          <div className="space-y-1">
+      {activeReview ? (
+        <section key={activeReview.requestId} aria-label="Review Expert draft" className="space-y-4">
+          <header className="space-y-1">
             <h2 ref={focusHeading} tabIndex={-1} className="font-heading text-lg font-semibold text-bd-text-heading">Review your draft</h2>
-            <p className="text-sm leading-relaxed text-bd-text-secondary">Check what travels with your Expert and what stays on this page.</p>
-          </div>
-          {draft ? <ExpertDraftReviewContent review={draft} /> : <div role="region" aria-label="Expert draft"
-            className="whitespace-pre-wrap break-words rounded-xl border border-bd-border bg-bd-bg-primary p-4 text-sm leading-relaxed text-bd-text-primary">
-            {review.summary}
-          </div>}
-          <div className={actions}>
-            <button type="button" className={primary} disabled={decision !== null || blocked} onClick={() => void decide("approved")}>
-              {decision === "approved" ? "Saving…" : "Save Expert"}
-            </button>
-            <button type="button" className={secondary} disabled={decision !== null} onClick={() => void decide("denied")}>Request changes</button>
-          </div>
-          {decisionError ? <p role="alert" className="text-sm text-red-400">BrainDrive couldn’t record your choice. Try again.</p> : null}
+            <p className="text-sm leading-relaxed text-bd-text-secondary">{editProposal
+              ? "Edit the instructions below, or select Request changes to have BrainDrive revise the draft."
+              : "If you’d like an editable draft, choose Request changes and ask BrainDrive for a new draft."}</p>
+          </header>
+          {editProposal && draft && pageId && onEditedDraftSaved && onDraftDirtyChange ? <ExpertDraftEditor
+            pageId={pageId} initial={editProposal} proposal={draft} requiresCheck={Boolean(legacyDraft)}
+            onApproveProposal={approveProposal} onWithdrawProposal={async () => {
+              setEditingReview(activeReview);
+              await withdrawProposal();
+            }} onRequestChanges={requestChanges}
+            onSaved={onEditedDraftSaved} onDirtyChange={(dirty) => {
+              setEditingReview(dirty ? activeReview : undefined);
+              onDraftDirtyChange(dirty);
+            }} /> : <>
+            {draft ? <ExpertDraftReviewContent review={draft} /> : <div role="region" aria-label="Expert draft"
+              className="whitespace-pre-wrap break-words rounded-xl border border-bd-border bg-bd-bg-primary p-4 text-sm leading-relaxed text-bd-text-primary">
+              {activeReview.summary}
+            </div>}
+            <div className="flex flex-wrap items-center gap-2 border-t border-bd-border pt-3">
+              <button type="button" className={primary} disabled={decision !== null || blocked} onClick={() => void decide("approved")}>
+                {decision === "approved" ? "Saving…" : "Save Expert"}
+              </button>
+              <button type="button" className={secondary} disabled={decision !== null} onClick={() => void decide("denied")}>Request changes</button>
+            </div>
+            {decisionError ? <p role="alert" className="text-sm text-red-400">BrainDrive couldn’t record your choice. Try again.</p> : null}
+          </>}
         </section>
       ) : restoring || (working && !revising) ? (
-        <p role="status" className="rounded-xl border border-bd-border bg-bd-bg-primary p-4 text-sm text-bd-text-secondary">
+        <p role="status" className="flex items-center gap-2 rounded-xl border border-bd-border bg-bd-bg-primary p-4 text-sm text-bd-text-secondary">
+          <LoaderCircle size={16} className="shrink-0 motion-safe:animate-spin" aria-hidden="true" />
           {restoring ? "Loading your answers…" : workingLabel}
         </p>
       ) : (
