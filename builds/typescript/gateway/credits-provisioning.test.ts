@@ -13,7 +13,7 @@ const basePreferences: Preferences = {
 };
 
 describe("ensureBrainDriveModelsCheckoutKey", () => {
-  it("preserves checkout_pending semantics for an existing vault key", async () => {
+  it("validates an existing key without starting checkout", async () => {
     const savedPreferences: Preferences[] = [];
     const result = await ensureBrainDriveModelsCheckoutKey({
       creditsApiBase: "https://credits.example",
@@ -31,10 +31,8 @@ describe("ensureBrainDriveModelsCheckoutKey", () => {
 
     expect(result.provisioned).toBe(false);
     expect(result.installPublicId).toBe("install-existing");
-    expect(savedPreferences.at(-1)?.braindrive_models_key).toMatchObject({
-      status: "checkout_pending",
-      checkout_pending: true,
-    });
+    expect(savedPreferences.at(-1)?.braindrive_models_key).toMatchObject({ install_public_id: "install-existing" });
+    expect(savedPreferences.at(-1)?.braindrive_models_key?.checkout_pending).toBeUndefined();
   });
 
   it("records retry metadata without exposing raw keys when vault storage fails", async () => {

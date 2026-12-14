@@ -2059,6 +2059,105 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     });
   });
 
+  it.each([
+    [200, { checkout_url: "https://checkout.stripe.com@untrusted.example.test/pay" }, 502, "checkout_invalid_link"],
+    [403, { detail: { code: "account_suspended", message: "upstream-private-detail" } }, 403, "account_suspended"],
+    [429, { detail: "upstream-private-detail" }, 429, "checkout_rate_limited"],
+  ])("leaves checkout inactive when the hosted session fails with %s", async (upstreamStatus, body, status, code) => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL) => {
+      if (String(url).endsWith("/credits/key/provision")) {
+        return Response.json({
+          api_key: "sk-checkout-test",
+          key_id: "token-checkout",
+          key_hash: "hash-checkout",
+          status: "active",
+        });
+      }
+      return Response.json(body, { status: upstreamStatus });
+    }));
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/credits/checkout",
+      headers: localOwnerAdminHeaders(),
+      payload: { amount: 5, email: "owner@example.com" },
+    });
+
+    expect(response.statusCode).toBe(status);
+    expect(parseJson(response.body)).toMatchObject({ code });
+    expect(response.body).not.toContain("upstream-private-detail");
+    expect(response.body).not.toContain("untrusted.example.test");
+    expect(mockPreferences.braindrive_models_key?.checkout_pending).toBe(false);
+    await expect(readVaultSecret("provider/ai-gateway/api_key")).resolves.toBe("sk-checkout-test");
+  });
+
+  it("discards a checkout link if the bound key changed while it was created", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    const secretRef = "provider/ai-gateway/api_key";
+    await writeVaultSecret(secretRef, "sk-original-checkout-key");
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL) => {
+      if (String(url).endsWith("/credits/status")) return Response.json({});
+      await writeVaultSecret(secretRef, "sk-replacement-checkout-key");
+      return Response.json({ checkout_url: "https://checkout.stripe.com/c/pay_old_key" });
+    }));
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/credits/checkout",
+      headers: localOwnerAdminHeaders(),
+      payload: { amount: 5, email: "owner@example.com" },
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(parseJson(response.body)).toMatchObject({ code: "checkout_key_changed" });
+    expect(response.body).not.toContain("pay_old_key");
+    expect(mockPreferences.braindrive_models_key?.checkout_pending).toBeFalsy();
+    await expect(readVaultSecret(secretRef)).resolves.toBe("sk-replacement-checkout-key");
+  });
+
+  it("returns a checkout-specific timeout when the hosted request stalls", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    const checkoutDeadline = new AbortController();
+    const deadline = vi.spyOn(AbortSignal, "timeout").mockReturnValue(checkoutDeadline.signal);
+    const hostedStarted = createDeferred<void>();
+    vi.stubGlobal("fetch", vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      expect(init?.signal).toBe(checkoutDeadline.signal);
+      return new Promise<Response>((_, reject) => {
+        checkoutDeadline.signal.addEventListener("abort", () => reject(checkoutDeadline.signal.reason), { once: true });
+        hostedStarted.resolve(undefined);
+      });
+    }));
+
+    try {
+      const response = context.app.inject({
+        method: "POST",
+        url: "/credits/checkout",
+        headers: localOwnerAdminHeaders(),
+        payload: { amount: 5, email: "owner@example.com" },
+      }).then((result) => result);
+      await hostedStarted.promise;
+      checkoutDeadline.abort();
+
+      const result = await response;
+      expect(deadline).toHaveBeenCalledWith(25_000);
+      expect(result.statusCode).toBe(504);
+      expect(parseJson(result.body)).toMatchObject({ code: "checkout_timeout" });
+      expect(mockPreferences.braindrive_models_key?.checkout_pending).toBeFalsy();
+    } finally {
+      deadline.mockRestore();
+    }
+  });
+
   it("returns honest live Models diagnostics without exposing credentials", async () => {
     context = await createTestServer({
       authMode: "local-owner",
