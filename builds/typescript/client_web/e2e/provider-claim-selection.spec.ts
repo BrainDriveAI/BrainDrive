@@ -402,6 +402,63 @@ test("post-claim layout shift cannot activate OpenRouter without a second delibe
   });
 });
 
+test("delayed checkout opens on a direct gesture and can reuse the same Stripe session", async ({ page, context }) => {
+  const checkoutUrl = "https://checkout.stripe.com/c/pay_e2e";
+  let checkoutRequests = 0;
+  let paid = false;
+  const releaseCheckout = createDeferred<void>();
+  await installDeterministicGateway(page, "no-matching-grant");
+  await context.route("https://checkout.stripe.com/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<h1>Test checkout</h1>" })
+  );
+  await page.route("**/api/credits/checkout", async (route) => {
+    checkoutRequests += 1;
+    expect(route.request().postDataJSON()).toEqual({ amount: 5, email: "checkout@example.test" });
+    await releaseCheckout.promise;
+    await fulfillJson(route, { checkout_url: checkoutUrl, purchase_status: "activating" });
+  });
+  await page.route("**/api/credits/status", (route) => fulfillJson(route, {
+    remaining_usd: paid ? 5 : 0,
+    total_purchased_usd: paid ? 5 : 0,
+    total_spent_usd: 0,
+    key_valid: true,
+    purchase_status: paid ? "ready" : "activating",
+  }));
+
+  await page.goto("/");
+  await page.locator("#bd-models-billing-email:visible").fill("checkout@example.test");
+  await page.getByRole("button", { name: /Continue to checkout/i }).filter({ visible: true }).click();
+  try {
+    await expect.poll(() => checkoutRequests).toBe(1);
+    await expect(page.getByText("Preparing checkout...", { exact: true }).filter({ visible: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open Stripe checkout" })).toHaveCount(0);
+    // Chromium's transient user activation expires after five seconds.
+    await new Promise((resolve) => setTimeout(resolve, 6_500));
+    expect(context.pages()).toHaveLength(1);
+  } finally {
+    releaseCheckout.resolve(undefined);
+  }
+
+  const link = page.getByRole("link", { name: "Open Stripe checkout", exact: true }).filter({ visible: true });
+  await expect(link).toHaveAttribute("href", checkoutUrl);
+  expect(context.pages()).toHaveLength(1);
+  const stripePage = context.waitForEvent("page");
+  await link.click();
+  await expect((await stripePage).getByRole("heading", { name: "Test checkout" })).toBeVisible();
+  await expect(page.getByText(/Waiting for checkout to finish/i).filter({ visible: true })).toBeVisible();
+
+  const reopen = page.getByRole("link", { name: "Reopen Stripe checkout", exact: true }).filter({ visible: true });
+  await expect(reopen).toHaveAttribute("href", checkoutUrl);
+  const reopenedStripePage = context.waitForEvent("page");
+  await reopen.click();
+  await expect((await reopenedStripePage).getByRole("heading", { name: "Test checkout" })).toBeVisible();
+  expect(checkoutRequests).toBe(1);
+
+  paid = true;
+  await expect(page.getByText("$5.00", { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(reopen).toHaveCount(0);
+});
+
 test("email grant preserves an existing credential and reports the funded ready state", async ({
   page,
 }) => {

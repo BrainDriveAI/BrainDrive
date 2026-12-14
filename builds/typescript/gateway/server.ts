@@ -126,6 +126,7 @@ const fileContentWriteSchema = z.object({
 const RETIRED_DOCUMENT_PROCESSING_MESSAGE =
   "Document processing has been retired in this build while BrainDrive redesigns file handling. No file was saved or processed.";
 const CREDITS_STATUS_TIMEOUT_MS = 10_000;
+const CREDITS_CHECKOUT_TIMEOUT_MS = 25_000;
 const BRAINDRIVE_MODELS_DEFAULT_ALIAS = "braindrive-models-default";
 const GATEWAY_PROCESS_STARTED_AT = new Date().toISOString();
 
@@ -2598,16 +2599,22 @@ export async function buildServer(rootDir = process.cwd()) {
       reply.code(400).send({ error: "Invalid request: a deliverable checkout email is required" });
       return;
     }
+    const deadline = AbortSignal.timeout(CREDITS_CHECKOUT_TIMEOUT_MS);
+    let stage: "prepare_key" | "create_session" = "prepare_key";
+    const startedAt = performance.now();
     try {
       const checkoutKey = await ensureBrainDriveModelsCheckoutKey({
         creditsApiBase,
+        signal: deadline,
         preferences: await loadLivePreferences(),
         loadVaultSecret: loadGatewayVaultSecret,
         saveVaultSecret: saveGatewayVaultSecret,
         savePreferences: saveBrainDriveModelsProvisioningPreferences,
       });
+      stage = "create_session";
       const resp = await fetch(`${creditsApiBase}/credits/checkout`, {
         method: "POST",
+        signal: deadline,
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${checkoutKey.apiKey}`,
@@ -2615,17 +2622,47 @@ export async function buildServer(rootDir = process.cwd()) {
         body: JSON.stringify({ amount: parsed.data.amount, email: parsed.data.email }),
       });
       if (!resp.ok) {
-        reply.code(resp.status).send({ error: "Checkout service unavailable" });
+        const failure = await readHostedCheckoutFailure(resp);
+        deadline.throwIfAborted();
+        auditLog("credits.checkout", { stage, status: resp.status, code: failure.code, elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(failure.status).send({ error: failure.message, code: failure.code });
         return;
       }
       const data = (await resp.json()) as Record<string, unknown>;
       const checkoutUrl = typeof data.checkout_url === "string" ? data.checkout_url : "";
-      if (!checkoutUrl) {
-        reply.code(502).send({ error: "Checkout service unavailable" });
+      if (!isHostedCheckoutUrl(checkoutUrl)) {
+        auditLog("credits.checkout", { stage, status: 502, code: "checkout_invalid_link", elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(502).send({ error: "Checkout returned an unexpected payment link", code: "checkout_invalid_link" });
         return;
       }
+      const keyStillCurrent = await withProviderIntentMutation(async () => {
+        const latestPreferences = await loadLivePreferences();
+        const secretRef = resolveBrainDriveModelsSecretRef(latestPreferences);
+        const currentKey = await loadGatewayVaultSecret(secretRef);
+        if (currentKey?.trim() !== checkoutKey.apiKey) return false;
+        await saveLivePreferences({
+          ...latestPreferences,
+          braindrive_models_key: {
+            ...latestPreferences.braindrive_models_key,
+            checkout_pending: true,
+            last_attempt_at: new Date().toISOString(),
+          },
+        }).catch(() => auditLog("credits.checkout_metadata_unavailable", { stage }));
+        return true;
+      });
+      if (!keyStillCurrent) {
+        auditLog("credits.checkout", { stage, status: 409, code: "checkout_key_changed", elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(409).send({ error: "The BrainDrive Models key changed during checkout preparation", code: "checkout_key_changed" });
+        return;
+      }
+      auditLog("credits.checkout", { stage, status: 200, elapsed_ms: Math.round(performance.now() - startedAt) });
       return { checkout_url: checkoutUrl, purchase_status: "activating" };
     } catch (error) {
+      if (deadline.aborted) {
+        auditLog("credits.checkout", { stage, status: 504, code: "checkout_timeout", elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(504).send({ error: "Checkout preparation timed out", code: "checkout_timeout" });
+        return;
+      }
       if (error instanceof BrainDriveModelsProvisioningError) {
         auditLog("credits.checkout_key_unavailable", {
           code: error.code,
@@ -2644,7 +2681,8 @@ export async function buildServer(rootDir = process.cwd()) {
         });
         return;
       }
-      reply.code(502).send({ error: "Checkout service unreachable" });
+      auditLog("credits.checkout", { stage, status: 502, code: "checkout_unavailable", elapsed_ms: Math.round(performance.now() - startedAt) });
+      reply.code(502).send({ error: "Checkout service unreachable", code: "checkout_unavailable" });
     }
   });
 
@@ -5205,6 +5243,35 @@ function hasPriorBrainDriveModelsLocalState(preferences: Preferences): boolean {
         metadata.status === "zero_balance" ||
         metadata.status === "repair_required")
   );
+}
+
+function isHostedCheckoutUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password
+      && (url.hostname === "stripe.com" || url.hostname.endsWith(".stripe.com"));
+  } catch {
+    return false;
+  }
+}
+
+async function readHostedCheckoutFailure(response: Response): Promise<{ status: number; code: string; message: string }> {
+  if (response.status === 401) {
+    return { status: 409, code: "braindrive_models_key_repair_required", message: "BrainDrive Models key needs repair" };
+  }
+  if (response.status === 429) {
+    return { status: 429, code: "checkout_rate_limited", message: "Too many checkout attempts. Try again later." };
+  }
+  if (response.status === 403) {
+    // Only the documented suspension reason can cross this boundary, never the upstream payload.
+    const payload: unknown = await response.json().catch(() => null);
+    const detail = typeof payload === "object" && payload !== null && "detail" in payload ? payload.detail : null;
+    const code = typeof detail === "object" && detail !== null && "code" in detail ? detail.code : null;
+    if (code === "payment_revoked" || code === "account_suspended") {
+      return { status: 403, code, message: "BrainDrive Models checkout is suspended. Contact support." };
+    }
+  }
+  return { status: response.status, code: "checkout_unavailable", message: "Checkout service unavailable" };
 }
 
 async function fetchCreditsStatus(url: string, init: RequestInit): Promise<Response> {
