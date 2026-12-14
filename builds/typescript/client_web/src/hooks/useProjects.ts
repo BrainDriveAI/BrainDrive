@@ -2,11 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   clearProjectConversation as apiClearProjectConversation,
-  createProject as apiCreateProject,
-  deleteProject as apiDeleteProject,
-  renameProject as apiRenameProject,
   getProjectFiles,
-  listProjects
+  listProjects,
+  renameProject
 } from "@/api/gateway-adapter";
 import {
   ROOT_AGENT_PROJECT_ID,
@@ -37,9 +35,7 @@ export function useProjects(): {
   deselectProject: () => void;
   refreshProjects: () => void;
   refreshSelectedProjectFiles: () => Promise<ProjectFile[]>;
-  addProject: (name: string) => Promise<void>;
-  removeProject: (id: string) => Promise<void>;
-  renameProject: (id: string, name: string) => Promise<void>;
+  renamePage: (id: string, name: string) => Promise<void>;
   clearProjectConversation: (id: string) => Promise<void>;
 } {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -193,24 +189,10 @@ export function useProjects(): {
     selectProject(ROOT_AGENT_PROJECT_ID);
   }
 
-  async function addProject(name: string) {
-    const created = await apiCreateProject(name);
-    refreshProjects();
-    selectProject(created.id);
-  }
-
-  async function removeProject(id: string) {
-    await apiDeleteProject(id);
-
-    if (selectedProjectId === id) {
-      deselectProject();
-    }
-
-    refreshProjects();
-  }
-
-  async function renameProjectFn(id: string, name: string) {
-    await apiRenameProject(id, name);
+  async function renamePage(id: string, name: string) {
+    const nextName = name.trim();
+    await renameProject(id, nextName);
+    setProjects((current) => current.map((project) => project.id === id ? { ...project, name: nextName } : project));
     refreshProjects();
   }
 
@@ -239,9 +221,7 @@ export function useProjects(): {
     deselectProject,
     refreshProjects,
     refreshSelectedProjectFiles,
-    addProject,
-    removeProject,
-    renameProject: renameProjectFn,
+    renamePage,
     clearProjectConversation
   };
 }

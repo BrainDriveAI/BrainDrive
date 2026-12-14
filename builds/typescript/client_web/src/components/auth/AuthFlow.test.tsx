@@ -125,7 +125,7 @@ describe("AuthFlow", () => {
     expect(screen.getByRole("button", { name: "Create account" })).toBeInTheDocument();
   });
 
-  it("requires and forwards the production bootstrap token", async () => {
+  it("requires Terms acceptance and the production bootstrap token, and submits only credentials", async () => {
     const user = userEvent.setup();
     fetchBootstrapStatusMock.mockResolvedValue({
       account_initialized: false,
@@ -139,10 +139,27 @@ describe("AuthFlow", () => {
     );
 
     await user.type(await screen.findByLabelText("Username"), "owner");
-    await user.type(screen.getByLabelText("Bootstrap token"), "test-bootstrap-token");
     await user.type(screen.getByLabelText("Password"), "password123");
     await user.type(screen.getByLabelText("Confirm password"), "password123");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
+    const terms = screen.getByRole("checkbox", { name: /I agree to the BrainDrive Terms/i });
+    const createAccount = screen.getByRole("button", { name: "Create account" });
+    expect(screen.getByRole("link", { name: "BrainDrive Terms" })).toHaveAttribute(
+      "href", "https://www.braindrive.ai/terms-of-service"
+    );
+    expect(terms).not.toBeChecked();
+    await user.click(terms);
+    expect(createAccount).toBeDisabled();
+
+    const bootstrapToken = screen.getByLabelText("Bootstrap token");
+    await user.click(terms);
+    await user.type(bootstrapToken, "test-bootstrap-token");
+    expect(createAccount).toBeDisabled();
+    await user.keyboard("{Enter}");
+    expect(signupMock).not.toHaveBeenCalled();
+
+    await user.click(terms);
+    expect(createAccount).toBeEnabled();
+    await user.click(createAccount);
 
     expect(signupMock).toHaveBeenCalledWith({
       identifier: "owner",

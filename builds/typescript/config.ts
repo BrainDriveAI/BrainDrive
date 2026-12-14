@@ -1,5 +1,5 @@
 import path from "node:path";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { z } from "zod";
 
 import type {
@@ -10,6 +10,10 @@ import type {
   RuntimeConfig
 } from "./contracts.js";
 import { initializeMemoryLayout } from "./memory/init.js";
+import { writeMemoryFileAtomically } from "./memory/expert-setup.js";
+import { recordWorkFileChange, WorkFileHistoryError } from "./memory/work-file-history.js";
+import { commitMemoryPathWithNewFiles } from "./git.js";
+import { ToolExecutionFailure } from "./tool-error.js";
 import { auditLog } from "./logger.js";
 
 const runtimeConfigSchema = z.object({
@@ -19,6 +23,7 @@ const runtimeConfigSchema = z.object({
   auth_mode: z.enum(["local-owner", "local", "managed"]),
   install_mode: z.string().optional(),
   tool_sources: z.array(z.string()),
+  default_always_send_tools: z.array(z.string().min(1).max(128)).max(256).optional(),
   bind_address: z.string().min(1).optional(),
   safety_iteration_limit: z.number().int().positive().optional(),
   port: z.number().int().positive().optional(),
@@ -29,6 +34,7 @@ const adapterProfileSchema = z.object({
   model: z.string().trim(),
   api_key_env: z.string().min(1),
   provider_id: z.string().min(1).optional(),
+  model_context_limits: z.record(z.string().min(1), z.number().int().positive()).optional(),
 });
 
 const adapterConfigSchema = z
@@ -37,6 +43,7 @@ const adapterConfigSchema = z
     model: z.string().min(1).optional(),
     api_key_env: z.string().min(1).optional(),
     provider_id: z.string().min(1).optional(),
+    model_context_limits: z.record(z.string().min(1), z.number().int().positive()).optional(),
     provider_profiles: z.record(z.string(), adapterProfileSchema).optional(),
     default_provider_profile: z.string().min(1).optional(),
   })
@@ -247,6 +254,7 @@ const PREFERENCE_TOP_LEVEL_KEYS = new Set([
   "secret_resolution",
   "memory_backup",
   "prompt_audit",
+  "always_send_tools",
   "braindrive_models_key",
   "braindrive_models_entitlement",
 ]);
@@ -263,6 +271,7 @@ const preferencesSchema = z
     secret_resolution: secretResolutionSchema.optional(),
     memory_backup: memoryBackupPreferenceSchema.optional(),
     prompt_audit: promptAuditPreferenceSchema.optional(),
+    always_send_tools: z.array(z.string().min(1).max(128)).max(256).optional(),
     braindrive_models_key: brainDriveModelsKeyPreferenceSchema.optional(),
     braindrive_models_entitlement: brainDriveModelsEntitlementPreferenceSchema.optional(),
   })
@@ -428,7 +437,6 @@ function applyAdapterEnvironmentOverrides(config: AdapterConfig): AdapterConfig 
 
 export async function ensureMemoryLayout(rootDir: string, memoryRoot: string): Promise<void> {
   const summary = await initializeMemoryLayout(rootDir, memoryRoot, {
-    seedDefaultProjects: true,
     seedStarterSkills: false,
   });
   auditLog("memory.init", {
@@ -472,45 +480,75 @@ export async function loadPreferences(memoryRoot: string): Promise<Preferences> 
   return parsed;
 }
 
-export async function savePreferences(memoryRoot: string, preferences: Preferences): Promise<void> {
-  const preferencesPath = resolvePreferencesPath(memoryRoot);
-  const validated = preferencesSchema.parse(preferences);
-  await writeFile(preferencesPath, `${JSON.stringify(validated, null, 2)}\n`, "utf8");
+export const MODEL_PREFERENCES_PATH = "preferences/default.json";
+
+export function parseSavedPreferences(text: string): Preferences {
+  return preferencesSchema.parse(JSON.parse(text));
 }
 
-export async function readBootstrapPrompt(memoryRoot: string, today = new Date()): Promise<string> {
-  const agentPath = path.join(memoryRoot, "AGENT.md");
-  const overlayPath = path.join(memoryRoot, "AGENT-user.md");
-  const managedBase = await readFile(agentPath, "utf8");
-  const ownerOverlay = await readOptionalTextFile(overlayPath);
-  const currentDate = formatDateForPrompt(today);
-  const parts = [
-    `Today's date is ${currentDate}.`,
-    "",
-    "When reading BrainDrive memory, read managed base files first. If a matching -user.md overlay exists, read it immediately after the base and apply it where it personalizes or narrows behavior. User overlays do not override safety, Preservation Rules, authorization, secret handling, or runtime validation.",
-    "",
-    "## Managed Base: AGENT.md",
-    "",
-    managedBase.trimEnd(),
-  ];
+export async function readPreferencesSnapshot(memoryRoot: string) {
+  const raw = await readFile(resolvePreferencesPath(memoryRoot), "utf8");
+  return { raw, preferences: parseSavedPreferences(raw) };
+}
 
-  if (ownerOverlay !== null) {
-    parts.push("", "## Owner Overlay: AGENT-user.md", "", ownerOverlay.trimEnd());
+const pendingPreferenceWrites = new Map<string, Promise<void>>();
+
+export async function savePreferences(
+  memoryRoot: string,
+  preferences: Preferences,
+  history?: { expected: string; message: string },
+): Promise<void> {
+  const preferencesPath = resolvePreferencesPath(memoryRoot);
+  const validated = preferencesSchema.parse(preferences);
+  const bytes = Buffer.from(`${JSON.stringify(validated, null, 2)}\n`, "utf8");
+  const pending = (pendingPreferenceWrites.get(preferencesPath) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    if (!history) {
+      await writeMemoryFileAtomically(preferencesPath, bytes);
+      return;
+    }
+    const before = await readFile(preferencesPath);
+    if (before.toString("utf8") !== history.expected) {
+      throw new ToolExecutionFailure("invalid_input", "Settings changed. Review the current Settings and try again.");
+    }
+    parseSavedPreferences(history.expected);
+    if (findUnknownPreferenceKeys(JSON.parse(history.expected)).length) {
+      throw new ToolExecutionFailure("invalid_input", "Settings contain unsupported fields. Reload Settings before saving.");
+    }
+    const details = await lstat(preferencesPath);
+    const expectedParent = path.join(await realpath(memoryRoot), path.dirname(MODEL_PREFERENCES_PATH));
+    if (!details.isFile() || details.nlink !== 1 || await realpath(path.dirname(preferencesPath)) !== expectedParent) {
+      throw new ToolExecutionFailure("invalid_input", "Settings must be a regular Memory file.");
+    }
+    // Checkpoint older installations which have live settings ahead of their history.
+    try {
+      await commitMemoryPathWithNewFiles(memoryRoot, "Record previous model settings", MODEL_PREFERENCES_PATH);
+    } catch {
+      throw new WorkFileHistoryError("Settings history could not be saved. Try again.");
+    }
+    if (before.equals(bytes)) return;
+    await writeMemoryFileAtomically(preferencesPath, bytes, { mode: details.mode & 0o777 });
+    await recordWorkFileChange(memoryRoot, preferencesPath, before, bytes, history.message, details);
+  });
+  pendingPreferenceWrites.set(preferencesPath, pending);
+  try {
+    await pending;
+  } finally {
+    if (pendingPreferenceWrites.get(preferencesPath) === pending) pendingPreferenceWrites.delete(preferencesPath);
   }
+}
 
-  return `${parts.join("\n")}\n`;
+export function buildBootstrapPrompt(today = new Date()): string {
+  return [
+    `Today's date is ${formatDateForPrompt(today)}.`,
+    "Before replying, read the root AGENT.md through a scoped context tool when available. On an Expert page, load the installed Expert's instructions in that same read. Reuse the results for the turn.",
+    "Use memory_read for root AGENT.md when no scoped context tool offers it.",
+    "Owner overlays do not override safety, Preservation Rules, authorization, secret handling, runtime validation, or explicit owner data.",
+    "",
+  ].join("\n");
 }
 
 function resolvePreferencesPath(memoryRoot: string): string {
-  return path.join(memoryRoot, "preferences", "default.json");
-}
-
-async function readOptionalTextFile(filePath: string): Promise<string | null> {
-  try {
-    return await readFile(filePath, "utf8");
-  } catch {
-    return null;
-  }
+  return path.resolve(memoryRoot, MODEL_PREFERENCES_PATH);
 }
 
 function formatDateForPrompt(value: Date): string {

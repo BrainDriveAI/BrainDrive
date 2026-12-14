@@ -12,6 +12,8 @@ import type {
   ConversationDetail,
   ConversationMessage,
   ConversationRecord,
+  ConversationReview,
+  ConversationTurnFailure,
 } from "../contracts.js";
 import type {
   ConversationListResult,
@@ -25,6 +27,9 @@ type ConversationFrontmatter = {
   updated_at: string;
   message_count: number;
   active_skill_ids: string[];
+  page_id?: string;
+  reviews?: ConversationReview[];
+  turn_failures?: ConversationTurnFailure[];
 };
 
 type ConversationDocument = {
@@ -50,7 +55,7 @@ export class MarkdownConversationStore implements ConversationRepository {
     this.ensureIndex();
   }
 
-  createConversation(id: string, initialMessage: ConversationMessage): string {
+  createConversation(id: string, initialMessage: ConversationMessage, pageId?: string): string {
     const now = initialMessage.timestamp;
     const record: ConversationRecord = {
       id,
@@ -66,7 +71,7 @@ export class MarkdownConversationStore implements ConversationRepository {
     }
 
     const document = renderConversationDocument({
-      frontmatter: toFrontmatter(record, []),
+      frontmatter: toFrontmatter(record, [], pageId),
       messages: [initialMessage],
     });
 
@@ -75,7 +80,7 @@ export class MarkdownConversationStore implements ConversationRepository {
     return id;
   }
 
-  appendMessage(conversationId: string, message: ConversationMessage): void {
+  appendMessage(conversationId: string, message: ConversationMessage, pageId?: string): void {
     const filePath = this.conversationPath(conversationId);
     if (!existsSync(filePath)) {
       throw new Error("Conversation not found");
@@ -93,7 +98,11 @@ export class MarkdownConversationStore implements ConversationRepository {
     };
 
     const updatedDocument = renderConversationDocument({
-      frontmatter: toFrontmatter(updatedRecord, parsed.frontmatter.active_skill_ids),
+      frontmatter: {
+        ...parsed.frontmatter,
+        ...updatedRecord,
+        page_id: parsed.frontmatter.page_id ?? pageId,
+      },
       messages: [...parsed.messages, message],
     });
 
@@ -132,7 +141,27 @@ export class MarkdownConversationStore implements ConversationRepository {
       created_at: parsed.frontmatter.created_at,
       updated_at: parsed.frontmatter.updated_at,
       messages: parsed.messages,
+      ...(parsed.frontmatter.reviews ? { reviews: parsed.frontmatter.reviews } : {}),
+      ...(parsed.frontmatter.turn_failures ? { turn_failures: parsed.frontmatter.turn_failures } : {}),
     };
+  }
+
+  saveConversationFailure(conversationId: string, failure: ConversationTurnFailure): void {
+    const filePath = this.conversationPath(conversationId);
+    const document = parseConversationDocument(readFileSync(filePath, "utf8"));
+    const failures = (document.frontmatter.turn_failures ?? []).filter((entry) => entry.id !== failure.id);
+    document.frontmatter.turn_failures = [...failures, failure];
+    writeFileAtomic(filePath, renderConversationDocument(document));
+  }
+
+  saveConversationReview(conversationId: string, review: ConversationReview): void {
+    const filePath = this.conversationPath(conversationId);
+    const document = parseConversationDocument(readFileSync(filePath, "utf8"));
+    const reviews = document.frontmatter.reviews ?? [];
+    if (reviews.some((entry) => entry.request_id === review.request_id)) return;
+
+    document.frontmatter.reviews = [...reviews, review];
+    writeFileAtomic(filePath, renderConversationDocument(document));
   }
 
   getConversationSkills(conversationId: string): string[] | null {
@@ -144,6 +173,22 @@ export class MarkdownConversationStore implements ConversationRepository {
     const raw = readFileSync(filePath, "utf8");
     const parsed = parseConversationDocument(raw);
     return [...parsed.frontmatter.active_skill_ids];
+  }
+
+  getConversationPage(conversationId: string): string | null | undefined {
+    const filePath = this.conversationPath(conversationId);
+    if (!existsSync(filePath)) return null;
+    return parseConversationDocument(readFileSync(filePath, "utf8")).frontmatter.page_id;
+  }
+
+  rememberConversationPage(conversationId: string, pageId: string): void {
+    const filePath = this.conversationPath(conversationId);
+    if (!existsSync(filePath)) return;
+    const document = parseConversationDocument(readFileSync(filePath, "utf8"));
+    if (document.frontmatter.page_id === undefined) {
+      document.frontmatter.page_id = pageId;
+      writeFileAtomic(filePath, renderConversationDocument(document));
+    }
   }
 
   setConversationSkills(conversationId: string, skillIds: string[]): boolean {
@@ -165,7 +210,7 @@ export class MarkdownConversationStore implements ConversationRepository {
     };
 
     const updatedDocument = renderConversationDocument({
-      frontmatter: toFrontmatter(updatedRecord, deduped),
+      frontmatter: { ...parsed.frontmatter, ...updatedRecord, active_skill_ids: deduped },
       messages: parsed.messages,
     });
     writeFileAtomic(filePath, updatedDocument);
@@ -281,6 +326,9 @@ function renderFrontmatter(frontmatter: ConversationFrontmatter): string {
     `updated_at: ${JSON.stringify(frontmatter.updated_at)}`,
     `message_count: ${frontmatter.message_count}`,
     `active_skill_ids: ${JSON.stringify(frontmatter.active_skill_ids)}`,
+    ...(frontmatter.page_id === undefined ? [] : [`page_id: ${JSON.stringify(frontmatter.page_id)}`]),
+    ...(frontmatter.reviews?.length ? [`reviews: ${JSON.stringify(frontmatter.reviews)}`] : []),
+    ...(frontmatter.turn_failures?.length ? [`turn_failures: ${JSON.stringify(frontmatter.turn_failures)}`] : []),
     "---",
   ].join("\n");
 }
@@ -341,6 +389,11 @@ function parseFrontmatter(rawFrontmatter: string): ConversationFrontmatter {
   const updated_at = parseStringFrontmatterValue(values.get("updated_at"), "updated_at");
   const message_count = parseNumberFrontmatterValue(values.get("message_count"), "message_count");
   const active_skill_ids = parseArrayOfStringsFrontmatterValue(values.get("active_skill_ids"));
+  const rawReviews = parseFrontmatterLiteral(values.get("reviews") ?? "[]");
+  const reviews = Array.isArray(rawReviews) ? rawReviews.filter(isConversationReview) : [];
+  const rawFailures = parseFrontmatterLiteral(values.get("turn_failures") ?? "[]");
+  const turnFailures = Array.isArray(rawFailures) ? rawFailures.filter(isConversationTurnFailure) : [];
+  const page_id = values.has("page_id") ? parseStringFrontmatterValue(values.get("page_id"), "page_id") : undefined;
 
   return {
     id,
@@ -349,7 +402,29 @@ function parseFrontmatter(rawFrontmatter: string): ConversationFrontmatter {
     updated_at,
     message_count,
     active_skill_ids,
+    page_id,
+    ...(reviews.length ? { reviews } : {}),
+    ...(turnFailures.length ? { turn_failures: turnFailures } : {}),
   };
+}
+
+function isConversationTurnFailure(value: unknown): value is ConversationTurnFailure {
+  return typeof value === "object" && value !== null
+    && "id" in value && typeof value.id === "string"
+    && "user_message_id" in value && typeof value.user_message_id === "string"
+    && "code" in value && ["provider_error", "tool_error", "context_overflow", "context_limit_unknown"].includes(String(value.code))
+    && "message" in value && typeof value.message === "string"
+    && "retryable" in value && typeof value.retryable === "boolean"
+    && (!("reason" in value) || value.reason === "insufficient_credits");
+}
+
+function isConversationReview(value: unknown): value is ConversationReview {
+  return typeof value === "object" && value !== null
+    && "request_id" in value && typeof value.request_id === "string"
+    && "tool_name" in value && typeof value.tool_name === "string"
+    && "tool_call_id" in value && typeof value.tool_call_id === "string"
+    && "decision" in value && ["approved", "denied", "cancelled", "expired"].includes(String(value.decision))
+    && "decided_at" in value && typeof value.decided_at === "string";
 }
 
 function parseMessageBlocks(markdownBody: string): ConversationMessage[] {
@@ -533,7 +608,7 @@ function deriveTitle(content: string): string | null {
   return trimmed.length <= 80 ? trimmed : `${trimmed.slice(0, 77)}...`;
 }
 
-function toFrontmatter(record: ConversationRecord, activeSkillIds: string[]): ConversationFrontmatter {
+function toFrontmatter(record: ConversationRecord, activeSkillIds: string[], pageId?: string): ConversationFrontmatter {
   return {
     id: record.id,
     title: record.title,
@@ -541,6 +616,7 @@ function toFrontmatter(record: ConversationRecord, activeSkillIds: string[]): Co
     updated_at: record.updated_at,
     message_count: record.message_count,
     active_skill_ids: dedupeStringArray(activeSkillIds),
+    page_id: pageId,
   };
 }
 

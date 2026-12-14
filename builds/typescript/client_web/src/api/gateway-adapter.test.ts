@@ -4,6 +4,7 @@ vi.mock("./auth-adapter", () => ({
 
 import {
   claimEmailCredit,
+  createCreditsCheckout,
   getEmailCreditCapability,
   getOnboardingStatus,
   getProviderModels,
@@ -17,6 +18,26 @@ import {
   updateProviderCredential,
   type ChatEvent,
 } from "./gateway-adapter";
+
+it("bounds checkout preparation even when the request stalls", async () => {
+  const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+    () => new Promise<Response>(() => {})
+  );
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const result = expect(createCreditsCheckout({ amount: 5, email: "owner@example.test" }))
+      .rejects.toMatchObject({ status: 504, code: "checkout_timeout" });
+
+    await vi.advanceTimersByTimeAsync(35_000);
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[1].signal?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("gateway-adapter email credit calls", () => {
   beforeEach(() => {
@@ -289,6 +310,20 @@ describe("gateway-adapter SSE parsing", () => {
       managed: true,
       message: "This session is getting long.",
     });
+  });
+
+  it("shows a context notice during a tool continuation and keeps streaming", async () => {
+    const onContextWarning = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async () => sseResponse([
+      "event: tool-result", 'data: {"id":"read-1","status":"ok","output":{}}', "",
+      "event: context_notice", 'data: {"action":"omitted","omitted_turn_count":1,"message":"Earlier turns were left out."}', "",
+      "event: text-delta", 'data: {"delta":"Here is the result."}', "",
+      "event: done", 'data: {"finish_reason":"stop"}', "",
+    ].join("\n"))));
+
+    const events = await collectEvents(sendMessage(null, "Continue", { onContextWarning }));
+    expect(onContextWarning).toHaveBeenCalledExactlyOnceWith({ managed: true, message: "Earlier turns were left out." });
+    expect(events.map((event) => event.type)).toEqual(["tool-result", "text-delta", "done"]);
   });
 });
 

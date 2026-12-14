@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { ChatTurnError, type PendingApproval } from "@/api/types";
 import type { Message } from "@/types/ui";
 
 import ChatPanel from "./ChatPanel";
@@ -16,7 +17,9 @@ function makeHookState(overrides: Partial<{
   isLoading: boolean;
   error: Error | null;
   errorCode: string | null;
+  conversationId: string | null;
   toolStatus: string | null;
+  pendingApprovals: PendingApproval[];
   contextWindowWarning: {
     estimated_tokens: number;
     budget_tokens: number;
@@ -31,9 +34,9 @@ function makeHookState(overrides: Partial<{
     isLoading: overrides.isLoading ?? false,
     error: overrides.error ?? null,
     errorCode: overrides.errorCode ?? null,
-    conversationId: null,
+    conversationId: overrides.conversationId ?? null,
     toolStatus: overrides.toolStatus ?? null,
-    pendingApprovals: [],
+    pendingApprovals: overrides.pendingApprovals ?? [],
     activity: [],
     contextWindowWarning: overrides.contextWindowWarning ?? null,
     append: vi.fn(),
@@ -46,6 +49,69 @@ function makeHookState(overrides: Partial<{
 describe("ChatPanel typing indicator behavior", () => {
   beforeEach(() => {
     useGatewayChatMock.mockReset();
+  });
+
+  it("does not append a composer message when the host requires model setup", async () => {
+    const user = userEvent.setup();
+    const chat = makeHookState();
+    const onSendMessage = vi.fn(() => false);
+    useGatewayChatMock.mockReturnValue(chat);
+    render(<ChatPanel activeConversationId={null} onSendMessage={onSendMessage} />);
+
+    const composer = screen.getAllByPlaceholderText("Message your BrainDrive...")[0];
+    await user.type(composer, "Help me plan a neighborhood cleanup.{enter}");
+
+    expect(onSendMessage).toHaveBeenCalledOnce();
+    expect(chat.append).not.toHaveBeenCalled();
+    expect(composer).toHaveValue("");
+  });
+
+  it("authorizes one named skill from a typed request and passes pasted or quoted requests as ordinary chat", async () => {
+    const user = userEvent.setup();
+    const chat = makeHookState();
+    const pageId = "c299d93d-10d0-4001-9d53-04331d45551d";
+    const metadata = { project: pageId };
+    const request = "Please remember how I sort my notes. Save a new skill called note-sort in this Expert: sort by date.";
+    useGatewayChatMock.mockReturnValue(chat);
+    render(<ChatPanel activeConversationId={null} activeProjectId={pageId} messageMetadata={metadata} canSaveExpertSkill />);
+    const composer = screen.getAllByPlaceholderText("Message your BrainDrive...")[0];
+
+    await user.type(composer, request + "{enter}");
+    expect(chat.append).toHaveBeenNthCalledWith(1, request, {
+      metadata: { ...metadata, expert_skill_action: { page_id: pageId, name: "note-sort" } },
+    });
+
+    await user.click(composer);
+    await user.paste(request);
+    await user.keyboard("{enter}");
+    expect(chat.append).toHaveBeenNthCalledWith(2, request, { metadata });
+
+    const quoted = `Summarize this example: "${request}"`;
+    await user.type(composer, quoted + "{enter}");
+    expect(chat.append).toHaveBeenNthCalledWith(3, quoted, { metadata });
+
+    await user.type(composer, "Save that as a skill.{enter}");
+    expect(chat.append).toHaveBeenNthCalledWith(4, "Save that as a skill.", {
+      metadata: { ...metadata, expert_skill_action: { page_id: pageId } },
+    });
+  });
+
+  it("uses the host's model check when starting an Expert chat", async () => {
+    const user = userEvent.setup();
+    const chat = makeHookState();
+    const onSendMessage = vi.fn<() => boolean>().mockReturnValueOnce(false).mockReturnValue(true);
+    const metadata = { project: "expert-page" };
+    useGatewayChatMock.mockReturnValue(chat);
+    render(<ChatPanel activeConversationId={null} activeProjectId={metadata.project} isEmpty
+      messageMetadata={metadata} onSendMessage={onSendMessage} />);
+
+    expect(chat.append).not.toHaveBeenCalled();
+    const start = screen.getByRole("button", { name: "Let's get started" });
+    await user.click(start);
+    expect(onSendMessage).toHaveBeenCalledOnce();
+    expect(chat.append).not.toHaveBeenCalled();
+    await user.click(start);
+    expect(chat.append).toHaveBeenCalledExactlyOnceWith("Let's get started", { metadata });
   });
 
   it("shows typing indicator before first assistant delta", () => {
@@ -77,7 +143,7 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(screen.getByText("Thinking...")).toBeInTheDocument();
   });
 
-  it("shows context warning banner when near limit", () => {
+  it("suppresses the older advisory banner for nearing the context limit", () => {
     useGatewayChatMock.mockReturnValue(
       makeHookState({
         contextWindowWarning: {
@@ -93,7 +159,21 @@ describe("ChatPanel typing indicator behavior", () => {
 
     render(<ChatPanel activeConversationId={null} isEmpty={false} />);
 
-    expect(screen.getByText("This session is getting long.")).toBeInTheDocument();
+    expect(screen.queryByText("This session is getting long.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start New Conversation" })).not.toBeInTheDocument();
+  });
+
+  it("shows the required context disclosure without a budget warning or restart action", () => {
+    const message = "Earlier messages were summarized. Your full conversation is still available.";
+    useGatewayChatMock.mockReturnValue(makeHookState({
+      contextWindowWarning: {
+        estimated_tokens: 80_000, budget_tokens: 100_000, ratio: 0.8,
+        threshold: 0.8, managed: true, message,
+      },
+    }));
+    render(<ChatPanel activeConversationId={null} isEmpty={false} />);
+    expect(screen.getByText(message)).toHaveAttribute("role", "status");
+    expect(screen.queryByText(/current prompt budget/u)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Start New Conversation" })).not.toBeInTheDocument();
   });
 
@@ -118,8 +198,12 @@ describe("ChatPanel typing indicator behavior", () => {
     const onOpenSettings = vi.fn();
     const hookState = makeHookState({
       messages: [{ id: "u-1", role: "user", content: "Please build my finance plan." }],
-      error: new Error("Provider did not respond in time.\nWhat to check:\n1. Retry the request."),
+      error: new ChatTurnError({
+        id: "failure-1", user_message_id: "original-1", retryable: true, code: "provider_error",
+        message: "Provider did not respond in time.\nWhat to check:\n1. Retry the request.",
+      }),
       errorCode: "provider_error",
+      conversationId: "conversation-1",
     });
     useGatewayChatMock.mockReturnValue(hookState);
 
@@ -133,10 +217,8 @@ describe("ChatPanel typing indicator behavior", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
 
     expect(hookState.append).toHaveBeenCalledWith("Please build my finance plan.", {
-      metadata: {
-        retry_of_message_id: "u-1",
-        retry_reason: "provider_error",
-      },
+      metadata: undefined,
+      retryFailureId: "failure-1",
       echoUserMessage: false,
     });
   });
@@ -161,6 +243,39 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(hookState.startNewConversation).not.toHaveBeenCalled();
   });
 
+  it("keeps the save confirmation visible and hides only outdated creation approvals", () => {
+    useGatewayChatMock.mockReturnValue(makeHookState({
+      messages: [{ id: "saved", role: "notice", content: "Your Expert is saved.", presentation: "expert-saved" }],
+      pendingApprovals: [
+        { requestId: "old-draft", toolName: "expert_save_draft", summary: "An outdated proposal", createdAt: "" },
+        { requestId: "other-action", toolName: "memory_write", summary: "Write a separate note", createdAt: "" },
+      ],
+    }));
+
+    render(<ChatPanel activeConversationId={null} activeProjectId="expert-page" expertPageSaved
+      onOpenExpertSettings={() => {}} />);
+
+    expect(screen.getAllByRole("heading", { name: "Your Expert is saved." })).toHaveLength(1);
+    expect(screen.queryByRole("heading", { name: "Save this Expert?" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Approve this action?" })).toBeInTheDocument();
+  });
+
+  it.each([
+    { name: "Renamed Workshop", heading: "Make a paper craft", welcome: { title: "Make a paper craft", description: "Start with the paper you have." } },
+    { name: "Finance", heading: "What would you like to work on?", welcome: undefined },
+  ])("starts the $name chat with its package welcome or the standard greeting", ({ name, heading, welcome }) => {
+    const hookState = makeHookState();
+    useGatewayChatMock.mockReturnValue(hookState);
+
+    render(<ChatPanel activeConversationId={null} activeProjectId="expert-page" activeProjectName={name} expertWelcome={welcome} isEmpty />);
+
+    expect(screen.getByRole("heading", { name: heading })).toBeInTheDocument();
+    if (welcome) expect(screen.getByText(welcome.description)).toBeInTheDocument();
+    expect(screen.getAllByPlaceholderText("Message your BrainDrive...").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "Let's get started" }));
+    expect(hookState.append).toHaveBeenCalledWith("Let's get started", { metadata: undefined });
+  });
+
   it("does not expose retired document upload controls", () => {
     const hookState = makeHookState();
     useGatewayChatMock.mockReturnValue(hookState);
@@ -176,6 +291,34 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(container.querySelector('input[type="file"]')).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Attach file" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Drop file here/)).not.toBeInTheDocument();
+  });
+
+  it("shows an authored opening question without sending a chat message", () => {
+    const hookState = makeHookState();
+    useGatewayChatMock.mockReturnValue(hookState);
+    const metadata = { project: "expert-page" };
+    render(<ChatPanel activeConversationId={null} activeProjectId="expert-page" isEmpty
+      messageMetadata={metadata} expertWelcome={{
+        title: "Welcome to Finance",
+        description: "Start with a goal.",
+        opening_question: "What would you most like your money to make possible?",
+      }} />);
+
+    expect(screen.getByText("What would you most like your money to make possible?")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Let's get started" })).not.toBeInTheDocument();
+    expect(hookState.append).not.toHaveBeenCalled();
+    const composer = screen.getAllByPlaceholderText("Message your BrainDrive...")[0];
+    fireEvent.change(composer, { target: { value: "I want to build an emergency fund." } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(hookState.append).toHaveBeenCalledExactlyOnceWith("I want to build an emergency fund.", { metadata });
+  });
+
+  it("shows only the Your Agent title in the current place header", () => {
+    useGatewayChatMock.mockReturnValue(makeHookState());
+
+    render(<ChatPanel activeConversationId={null} activeProjectId="your-agent" isEmpty />);
+
+    expect(screen.getByLabelText("Current place")).toHaveTextContent(/^Your Agent$/);
   });
 
   it("shows the current page and sends the same interface context with a message", async () => {
@@ -202,7 +345,7 @@ describe("ChatPanel typing indicator behavior", () => {
     );
 
     expect(screen.getByLabelText("Current place")).toHaveTextContent(
-      "Your FinanceYour ongoing work in this page"
+      "Your Finance"
     );
 
     await user.type(screen.getAllByPlaceholderText("Message your BrainDrive...")[0]!, "Keep me oriented.");

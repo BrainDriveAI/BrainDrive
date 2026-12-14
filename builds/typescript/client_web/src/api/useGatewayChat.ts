@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from "react";
+﻿import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { Message } from "@/types/ui";
 
@@ -11,7 +11,8 @@ import {
   updateConversationSkills,
   updateProjectSkills,
 } from "./gateway-adapter";
-import type { ActivityEvent, ApprovalDecision, ContextWindowWarning, PendingApproval } from "./types";
+import { ChatTurnError, type ActivityEvent, type ApprovalDecision, type ContextWindowWarning, type PendingApproval } from "./types";
+import { expertSkillNotice, pageWorkNotice } from "./page-work-notice";
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_ACTIVITY: ActivityEvent[] = [];
@@ -51,7 +52,7 @@ type ConversationState = {
 const backgroundStates = new Map<string, ConversationState>();
 
 // Active background streams â€” update their cached state as events arrive
-const backgroundStreams = new Map<string, { requestToken: number }>();
+const backgroundStreams = new Map<string, { cacheKey: string }>();
 
 export function resetGatewayChatRuntime(): void {
   for (const state of backgroundStates.values()) {
@@ -71,10 +72,12 @@ type UseGatewayChatOptions = {
   projectId?: string | null;
   initialMessages?: Message[];
   draftKey?: string | null;
+  onExpertDraftSaved?: (pageId: string) => void;
 };
 
 type AppendOptions = {
   metadata?: Record<string, unknown>;
+  retryFailureId?: string;
   echoUserMessage?: boolean;
 };
 
@@ -90,16 +93,18 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
   contextWindowWarning: ContextWindowWarning | null;
   append: (content: string, options?: AppendOptions) => void;
   resolveApproval: (requestId: string, decision: ApprovalDecision) => Promise<void>;
-  stop: () => void;
+  stop: (expectedProjectId?: string) => void;
   startNewConversation: () => void;
 } {
   const externalConversationId = options.conversationId ?? null;
   const externalProjectId = options.projectId ?? null;
   const externalMessages = options.initialMessages ?? EMPTY_MESSAGES;
   const draftKey = options.draftKey ?? null;
+  const onExpertDraftSaved = options.onExpertDraftSaved;
 
   // Use a project-scoped key for draft chats so separate projects do not share the same draft.
-  const cacheKey = externalConversationId ?? (draftKey ? `__draft__:${draftKey}` : "__draft__");
+  const draftCacheKey = draftKey ? `__draft__:${draftKey}` : "__draft__";
+  const cacheKey = externalConversationId ?? draftCacheKey;
 
   // Check if there's a background state for this conversation
   const cached = backgroundStates.get(cacheKey);
@@ -158,9 +163,22 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     };
   }, []);
 
-  // When conversation changes: save current state to background, restore new state
-  useEffect(() => {
+  // Save the outgoing conversation and restore the incoming one before paint.
+  useLayoutEffect(() => {
     const prevKey = cacheKeyRef.current;
+
+    // Once the project list discovers this draft's saved ID, keep its live turn
+    // and any approval on screen. Only a different conversation needs a reset.
+    if (prevKey === draftCacheKey && externalConversationId && externalConversationId === conversationIdRef.current) {
+      const stream = backgroundStreams.get(prevKey);
+      if (stream) {
+        backgroundStreams.delete(prevKey);
+        stream.cacheKey = cacheKey;
+        backgroundStreams.set(cacheKey, stream);
+      }
+      cacheKeyRef.current = cacheKey;
+      return;
+    }
 
     // Save current state to background cache (stream keeps running)
     if (prevKey !== cacheKey) {
@@ -253,11 +271,14 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     setConversationId(nextConversationId);
   }
 
-  function stop() {
+  function stop(expectedProjectId?: string) {
+    if (expectedProjectId !== undefined && projectIdRef.current !== expectedProjectId) return;
     requestTokenRef.current += 1;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsLoading(false);
+    setPendingApprovals([]);
+    setToolStatus(null);
   }
 
   function startNewConversation() {
@@ -290,25 +311,16 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     await submitApprovalDecision(requestId, decision);
     setPendingApprovals((current) => current.filter((approval) => approval.requestId !== requestId));
     setToolStatus(decision === "approved" && approvalToolName ? approvalToolName : null);
-    setActivity((current) =>
-      appendActivity(current, {
-        id: nextActivityId(),
-        type: "approval-result",
-        message: `Approval ${decision}`,
-        createdAt: new Date().toISOString(),
-        status: decision,
-      })
-    );
   }
 
   function append(content: string, options?: AppendOptions) {
-    const trimmed = content.trim();
+    const trimmed = options?.retryFailureId ? content : content.trim();
     if (trimmed === "") {
       return;
     }
 
     const echoUserMessage = options?.echoUserMessage ?? true;
-    const slashCommand = parseSlashSkillCommand(trimmed);
+    const slashCommand = options?.retryFailureId ? null : parseSlashSkillCommand(trimmed);
     if (slashCommand) {
       const userMessage: Message = {
         id: nextMessageId(),
@@ -352,7 +364,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
 
     requestTokenRef.current += 1;
     const requestToken = requestTokenRef.current;
-    const activeCacheKey = cacheKeyRef.current;
+    const stream = { cacheKey: cacheKeyRef.current };
+    const requestProjectId = projectIdRef.current;
 
     abortControllerRef.current?.abort();
 
@@ -364,7 +377,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       role: "user",
       content: trimmed
     };
-    const assistantMessageId = nextMessageId();
+    let replyMessageId = nextMessageId();
 
     setError(null);
     setErrorCode(null);
@@ -375,16 +388,16 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     }
 
     // Track this as a background stream so state updates route correctly
-    backgroundStreams.set(activeCacheKey, { requestToken });
+    backgroundStreams.set(stream.cacheKey, stream);
 
     void (async () => {
       // Helper: update state either directly (if active) or in background cache
       function isActive() {
-        return cacheKeyRef.current === activeCacheKey;
+        return cacheKeyRef.current === stream.cacheKey;
       }
 
       function updateBackground(updater: (state: ConversationState) => Partial<ConversationState>) {
-        const bg = backgroundStates.get(activeCacheKey);
+        const bg = backgroundStates.get(stream.cacheKey);
         if (bg) {
           Object.assign(bg, updater(bg));
         }
@@ -444,10 +457,28 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       }
 
       const pendingToolCalls = new Map<string, string>();
+      const approvalTools = new Map<string, string>();
+
+      function appendMessage(message: Message) {
+        if (isActive()) setMessages((current) => [...current, message]);
+        else updateBackground((background) => ({ messages: [...background.messages, message] }));
+      }
+
+      function appendNotice(
+        id: string,
+        content: string,
+        label?: string,
+        presentation?: "expert-saved" | "review",
+      ) {
+        appendMessage({ id, role: "notice", content, label, ...(presentation ? { presentation } : {}) });
+      }
+
       let assistantResponseStarted = false;
       let confirmedSavedWork = false;
+      let confirmedExpertSave = false;
 
       function appendFailureRecoveryMessage() {
+        const assistantMessageId = replyMessageId;
         const recoveryMessage: Message = {
           id: assistantMessageId,
           role: "assistant",
@@ -484,6 +515,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
         for await (const event of sendMessage(conversationIdRef.current, trimmed, {
           signal: controller.signal,
           metadata: options?.metadata,
+          ...(options?.retryFailureId ? { retryFailureId: options.retryFailureId } : {}),
           onContextWarning: (warning) => {
             if (isActive()) {
               setContextWindowWarning(warning);
@@ -500,8 +532,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           }
 
           // Check if this stream's conversation was backgrounded
-          const bgStream = backgroundStreams.get(activeCacheKey);
-          if (bgStream && bgStream.requestToken !== requestToken) {
+          if (backgroundStreams.get(stream.cacheKey) !== stream) {
             return; // superseded by a newer request
           }
 
@@ -514,10 +545,13 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           }
 
           switch (event.type) {
-            case "text-delta":
+            case "text-delta": {
+              const assistantMessageId = replyMessageId;
               if (event.delta.trim().length > 0) {
                 assistantResponseStarted = true;
               }
+              // The save receipt is the visible conclusion of the creation turn.
+              if (confirmedExpertSave) break;
               if (isActive()) {
                 setToolStatus(null);
                 setMessages((current) => {
@@ -562,6 +596,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                 });
               }
               break;
+            }
             case "done":
               if (isActive()) {
                 setToolStatus(null);
@@ -577,26 +612,26 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                   conversationId: event.conversation_id ?? null,
                 }));
               }
-              backgroundStreams.delete(activeCacheKey);
               return;
-            case "error":
-              if (!assistantResponseStarted) {
+            case "error": {
+              const turnError = event.failure ? new ChatTurnError(event.failure) : new Error(event.message);
+              if (!assistantResponseStarted && !event.failure) {
                 appendFailureRecoveryMessage();
               }
               if (isActive()) {
                 setToolStatus(null);
-                setError(new Error(event.message));
+                setError(turnError);
                 setErrorCode(event.code);
               } else {
                 updateBackground(() => ({
                   toolStatus: null,
                   isLoading: false,
-                  error: new Error(event.message),
+                  error: turnError,
                   errorCode: event.code,
                 }));
               }
-              backgroundStreams.delete(activeCacheKey);
               return;
+            }
             case "tool-call":
               pendingToolCalls.set(event.id, event.name);
               if (isActive()) {
@@ -609,63 +644,93 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                 message: `Requested ${humanizeToolName(event.name)}`,
               });
               break;
-            case "tool-result":
-              if (event.status === "ok" && ["memory_write", "memory_edit"].includes(pendingToolCalls.get(event.id) ?? "")) {
+            case "tool-result": {
+              const toolName = pendingToolCalls.get(event.id);
+              const { output } = event;
+              const note = pageWorkNotice(toolName, event.status, output);
+              if (note) {
+                const id = `saved-${userMessage.id}-${event.id}`;
+                appendMessage({
+                  id, role: "notice", content: note.content,
+                  ...(note.save ? { pageWork: { ...note.save, turnId: userMessage.id } } : {}),
+                });
+                // A later text segment belongs after this receipt, as it does in saved history.
+                replyMessageId = `assistant-after-${id}`;
+              }
+              const skill = expertSkillNotice(toolName, event.status, output);
+              if (skill) appendNotice(`saved-${event.id}`, skill, "Saved Expert skill");
+              if (event.status === "error" && (toolName === "expert_change_instructions"
+                  || (toolName === "expert_save_draft" && !confirmedExpertSave))) {
+                appendNotice(`failed-${event.id}`, toolName === "expert_change_instructions"
+                  ? "BrainDrive couldn’t save the change to this Expert’s instructions."
+                  : "BrainDrive couldn’t save this Expert.", "Expert review outcome");
+              }
+              const confirmedPage = event.status === "ok" && requestProjectId !== null
+                && typeof output === "object" && output !== null
+                && "page_id" in output && output.page_id === requestProjectId;
+              const savedExpert = confirmedPage && toolName === "expert_save_draft"
+                && "saved" in output && output.saved === true;
+              if (savedExpert && !confirmedExpertSave) {
+                confirmedExpertSave = true;
+                appendNotice(`expert-saved-${event.id}`, "Your Expert is saved.", undefined, "expert-saved");
+                onExpertDraftSaved?.(requestProjectId);
+              }
+              const changedInstructions = confirmedPage && toolName === "expert_change_instructions"
+                && "updated" in output && typeof output.updated === "string";
+              if (changedInstructions) {
+                appendNotice(`expert-updated-${event.id}`, `Updated: ${output.updated}`, "Change this Expert’s instructions", "review");
+              }
+              if (savedExpert || changedInstructions || note || skill || (event.status === "ok" &&
+                  (toolName === "memory_write" || toolName === "memory_edit" || toolName === "memory_restore"))) {
                 confirmedSavedWork = true;
                 confirmedOwnerWorkRef.current = true;
               }
               recordActivity({
                 type: "tool-result",
-                message: `${humanizeToolName(pendingToolCalls.get(event.id) ?? event.id)}: ${event.status}`,
+                message: `${humanizeToolName(toolName ?? event.id)}: ${event.status}`,
                 status: event.status,
               });
               break;
-            case "approval-request":
+            }
+            case "approval-request": {
+              approvalTools.set(event.request_id, event.tool_name);
               addPendingApproval({
                 requestId: event.request_id,
                 toolName: event.tool_name,
                 summary: event.summary,
-                createdAt: new Date().toISOString(),
+                createdAt: event.created_at ?? new Date().toISOString(),
               });
               recordActivity({
                 type: "approval-request",
-                message: `Auto-approving ${humanizeToolName(event.tool_name)}`,
+                message: `Review ${humanizeToolName(event.tool_name)}`,
               });
               if (isActive()) {
                 setToolStatus(event.tool_name);
               } else {
                 updateBackground(() => ({ toolStatus: event.tool_name }));
               }
-              try {
-                await submitApprovalDecision(event.request_id, "approved");
-              } catch (approvalError) {
-                controller.abort();
-                if (isActive()) {
-                  setToolStatus(null);
-                  setError(toError(approvalError));
-                  setErrorCode(null);
-                } else {
-                  updateBackground(() => ({
-                    toolStatus: null,
-                    isLoading: false,
-                    error: toError(approvalError),
-                    errorCode: null,
-                  }));
-                }
-                backgroundStreams.delete(activeCacheKey);
-                return;
-              }
               break;
-            case "approval-result":
+            }
+            case "approval-result": {
               removePendingApproval(event.request_id);
+              const toolName = approvalTools.get(event.request_id);
+              approvalTools.delete(event.request_id);
               recordActivity({
                 type: "approval-result",
                 message: `Approval ${event.decision}`,
                 status: event.decision,
               });
-              // Don't set toolStatus here â€” resolveApproval already set it to the
-              // tool name (so it shows "Writing to your library..." not "Approval approved")
+              if (event.decision !== "approved") {
+                if (toolName === "expert_change_instructions" || toolName === "expert_save_draft") {
+                  const subject = toolName === "expert_change_instructions" ? "The instructions change" : "The Expert draft";
+                  const outcome = event.decision === "denied" ? "was declined" : event.decision === "expired" ? "review expired" : "review was cancelled";
+                  appendNotice(`approval-${event.request_id}`, `${subject} ${outcome}.`, "Expert review outcome");
+                }
+                if (isActive()) setToolStatus(null);
+                else updateBackground(() => ({ toolStatus: null }));
+              }
               break;
+            }
           }
         }
       } catch (caughtError) {
@@ -678,20 +743,21 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
             error: toError(caughtError),
             errorCode: null,
           }));
-          backgroundStreams.delete(activeCacheKey);
           return;
         }
         if (requestToken !== requestTokenRef.current) {
           return;
         }
 
-        if (!assistantResponseStarted) {
+        if (!assistantResponseStarted && (confirmedSavedWork || confirmedOwnerWorkRef.current)) {
           appendFailureRecoveryMessage();
         }
         setError(toError(caughtError));
         setErrorCode(null);
       } finally {
-        backgroundStreams.delete(activeCacheKey);
+        if (backgroundStreams.get(stream.cacheKey) === stream) {
+          backgroundStreams.delete(stream.cacheKey);
+        }
         if (isActive() && requestToken === requestTokenRef.current) {
           if (abortControllerRef.current === controller) {
             abortControllerRef.current = null;

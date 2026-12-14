@@ -5,6 +5,7 @@ export type RuntimeConfig = {
   auth_mode: AuthMode;
   install_mode: InstallMode;
   tool_sources: string[];
+  default_always_send_tools?: string[];
   bind_address: string;
   safety_iteration_limit?: number;
   port?: number;
@@ -19,6 +20,7 @@ export type AdapterConfig = {
   model: string;
   api_key_env: string;
   provider_id?: string;
+  model_context_limits?: Record<string, number>;
   provider_profiles?: Record<string, AdapterProfileConfig>;
   default_provider_profile?: string;
 };
@@ -28,6 +30,7 @@ export type AdapterProfileConfig = {
   model: string;
   api_key_env: string;
   provider_id?: string;
+  model_context_limits?: Record<string, number>;
 };
 
 export type PermissionSet = {
@@ -107,6 +110,7 @@ export type AuthService = {
 export type ClientMessageRequest = {
   content: string;
   metadata?: Record<string, unknown>;
+  retry_failure_id?: string;
 };
 
 export type MessageRole = "system" | "user" | "assistant" | "tool";
@@ -132,6 +136,17 @@ export type ConversationDetail = {
   created_at: string;
   updated_at: string;
   messages: ConversationMessage[];
+  reviews?: ConversationReview[];
+  turn_failures?: ConversationTurnFailure[];
+};
+
+export type ConversationTurnFailure = {
+  id: string;
+  user_message_id: string;
+  code: StreamErrorCode;
+  message: string;
+  reason?: "insufficient_credits";
+  retryable: boolean;
 };
 
 export type GatewayToolCall = {
@@ -147,8 +162,16 @@ export type GatewayMessage = {
   tool_calls?: GatewayToolCall[];
 };
 
+export type GatewayContextSummary = {
+  source: "gateway";
+  method: "deterministic";
+  omitted_turn_count: number;
+  text: string;
+};
+
 export type GatewayEngineRequest = {
   messages: GatewayMessage[];
+  context_summary?: GatewayContextSummary;
   auth_context?: PaaAuthContext;
   metadata: {
     correlation_id: string;
@@ -158,22 +181,50 @@ export type GatewayEngineRequest = {
   };
 };
 
+export type StreamErrorCode = "provider_error" | "tool_error" | "context_overflow" | "context_limit_unknown";
+
 export type StreamEvent =
+  | { type: "context_notice"; action: "omitted" | "summarized"; omitted_turn_count: number; message: string }
   | { type: "text-delta"; delta: string }
   | { type: "tool-call"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool-result"; id: string; status: "ok" | "denied" | "error"; output: unknown }
-  | { type: "approval-request"; request_id: string; tool_name: string; summary: string }
-  | { type: "approval-result"; request_id: string; decision: "approved" | "denied" }
+  | ({ type: "approval-request" } & ApprovalRequest)
+  | ({ type: "approval-result" } & ApprovalOutcome)
   | { type: "done"; conversation_id: string; message_id: string; finish_reason: string }
-  | { type: "error"; code: "provider_error" | "tool_error" | "context_overflow"; message: string };
+  | { type: "error"; code: StreamErrorCode; message: string; reason?: "insufficient_credits";
+      conversation_id?: string; failure?: ConversationTurnFailure };
 
-export type PendingApproval = {
-  requestId: string;
-  toolCallId: string;
-  conversationId: string;
-  toolName: string;
+export type ApprovalRequest = {
+  request_id: string;
+  tool_call_id: string;
+  actor_id: string;
+  tool_name: string;
   summary: string;
-  createdAt: string;
+  status: "pending";
+  created_at: string;
+  expires_at: string;
+  correlation_id: string;
+};
+
+export type ApprovalSubmission = "approved" | "denied" | "cancelled";
+
+export type ApprovalOutcome = {
+  request_id: string;
+  actor_id: string;
+  decision: ApprovalSubmission | "expired";
+  decided_at: string;
+  decided_by?: string;
+  reason?: string;
+  correlation_id: string;
+};
+
+// Host presentation data, outside the message list given to the Agent Loop.
+export type ConversationReview = {
+  request_id: string;
+  tool_name: string;
+  tool_call_id: string;
+  decision: ApprovalOutcome["decision"];
+  decided_at: string;
 };
 
 export type ApprovalMode = "ask-on-write" | "auto-approve";
@@ -183,7 +234,10 @@ export type ToolDefinition = {
   description: string;
   requiresApproval: boolean;
   readOnly: boolean;
+  approvalPolicy?: "always";
+  userReplacement?: boolean;
   inputSchema: Record<string, unknown>;
+  approvalSummary?: (input: Record<string, unknown>) => string | Promise<string>;
   execute: (context: ToolContext, input: Record<string, unknown>) => Promise<unknown>;
 };
 
@@ -230,6 +284,7 @@ export type Preferences = {
   secret_resolution?: SecretResolutionPreference;
   memory_backup?: MemoryBackupPreference;
   prompt_audit?: PromptAuditPreference;
+  always_send_tools?: string[];
   braindrive_models_key?: BrainDriveModelsKeyPreference;
   braindrive_models_entitlement?: BrainDriveModelsEntitlementPreference;
 };

@@ -27,7 +27,7 @@ import {
 
 import MarkdownContent from "@/components/markdown/MarkdownContent";
 import TailscaleAccessSection from "@/components/settings/TailscaleAccessSection";
-import { openTrustedBillingUrl } from "@/utils/billing-url";
+import { isTrustedBillingUrl, openTrustedBillingUrl } from "@/utils/billing-url";
 import { openExternalUrl } from "@/utils/external-url";
 import { renderSVG } from "uqr";
 
@@ -50,7 +50,6 @@ import {
   getRootAgent,
   getOwnerProfile,
   getCreditsStatus,
-  getModelsDiagnostics,
   refreshEmailCreditStatus,
   getProviderModels,
   getSettings as getGatewaySettings,
@@ -60,7 +59,6 @@ import {
   pullProviderModel,
   updateMemoryBackupSettings as updateGatewayMemoryBackupSettings,
   updateOwnerProfile,
-  updateRootAgentOverlay,
   updateProviderCredential as updateGatewayProviderCredential,
   updateSettings as updateGatewaySettings,
   getAccount,
@@ -76,7 +74,6 @@ import { resetGatewayChatRuntime } from "@/api/useGatewayChat";
 import type {
   GatewayBrainDriveModelsKeyState,
   GatewayCredentialUpdateRequest,
-  GatewayCreditsPurchaseStatus,
   GatewayCreditsStatus,
   GatewayEmailCreditResult,
   GatewayMemoryBackupFrequency,
@@ -84,7 +81,6 @@ import type {
   GatewayMemoryBackupRestoreResult,
   GatewayMemoryBackupRunRequest,
   GatewayMemoryBackupRunResult,
-  GatewayModelsDiagnostics,
   GatewayMemoryBackupSettingsUpdateRequest,
   GatewayModelCatalog,
   GatewayModelCatalogEntry,
@@ -436,6 +432,9 @@ export default function SettingsModal({
     commitSettings(updated.settings);
     resetGatewayChatRuntime();
     if (updated.logout_required) {
+      if (updated.result.warnings.length) {
+        window.alert(`Restored from backup.\n\n${updated.result.warnings.join("\n")}`);
+      }
       await logout();
       window.location.reload();
     }
@@ -475,6 +474,9 @@ export default function SettingsModal({
         resetGatewayChatRuntime();
         setCatalogRefreshKey((current) => current + 1);
         if (result.logout_required) {
+          if (result.warnings.length) {
+            window.alert(`Import complete.\n\n${result.warnings.join("\n")}`);
+          }
           await logout();
           window.location.reload();
         }
@@ -678,6 +680,26 @@ function isSyntheticLocalEmail(email: string): boolean {
 
 function isDeliverableEmail(email: string): boolean {
   return email.length <= 320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && !isSyntheticLocalEmail(email);
+}
+
+function checkoutPurchaseErrorMessage(code: string): string {
+  switch (code) {
+    case "checkout_timeout":
+      return "Preparing checkout took too long. Check your connection and try again.";
+    case "checkout_rate_limited":
+      return "There were too many checkout attempts. Wait a few minutes and try again.";
+    case "checkout_invalid_link":
+      return "Received an unexpected checkout link. Please try again.";
+    case "checkout_key_changed":
+      return "Your BrainDrive Models key changed while checkout was being prepared. Please try again.";
+    case "payment_revoked":
+    case "account_suspended":
+      return "BrainDrive Models checkout is suspended. Contact support.";
+    case "braindrive_models_key_repair_required":
+      return "BrainDrive Models needs the key from your purchase email or a migration from the original computer before checkout can continue.";
+    default:
+      return "Unable to prepare checkout. Please try again.";
+  }
 }
 
 function emailCreditErrorMessage(code: string): string {
@@ -1590,8 +1612,8 @@ function MemoryBackupSection({
     setRestoreError(null);
     setRestoreMessage(null);
     void onRestoreMemoryBackup()
-      .then(() => {
-        setRestoreMessage("Restored from backup successfully.");
+      .then((result) => {
+        setRestoreMessage(["Restored from backup successfully.", ...result.warnings].join("\n"));
       })
       .catch((error) => {
         setRestoreError(error instanceof Error ? error.message : String(error));
@@ -1919,6 +1941,8 @@ function timestampToMs(value: string | undefined): number | null {
   return Number.isFinite(timestamp) ? timestamp : null;
 }
 
+type ModelsCheckoutSession = { url: string; opened: boolean };
+
 type BrainDriveModelsCreditsController = {
   balance: GatewayCreditsStatus | null;
   keyInvalid: boolean;
@@ -1930,8 +1954,12 @@ type BrainDriveModelsCreditsController = {
   isReady: boolean;
   refreshCreditsStatus: () => Promise<GatewayCreditsStatus | null>;
   applyClaimBalance: (balance: GatewayCreditsStatus) => void;
-  noteCheckoutStarted: (purchaseStatus: GatewayCreditsPurchaseStatus | undefined) => void;
-  markRepairRequired: () => void;
+  checkout: ModelsCheckoutSession | null;
+  isPreparingCheckout: boolean;
+  purchaseError: string | null;
+  prepareCheckout: (amount: number, email: string) => Promise<void>;
+  noteCheckoutOpened: () => void;
+  setPurchaseError: (error: string | null) => void;
   resetAfterRepairKey: () => void;
   retryActivation: () => Promise<void>;
   startOverActivation: () => void;
@@ -1949,6 +1977,11 @@ function useBrainDriveModelsCreditsController({
   const [purchaseState, setPurchaseState] = useState<BrainDriveModelsPurchaseState>("idle");
   const [isRetryingActivation, setIsRetryingActivation] = useState(false);
   const [activationDismissed, setActivationDismissed] = useState(false);
+  const [checkout, setCheckout] = useState<ModelsCheckoutSession | null>(null);
+  const [isPreparingCheckout, setIsPreparingCheckout] = useState(false);
+  const [purchaseError, setPurchaseError] = useState<string | null>(null);
+  const checkoutInFlight = useRef(false);
+  const statusGeneration = useRef(0);
   const activationStartedAtMs = useRef<number | null>(null);
   const initialRefreshKey = useRef<string | null>(null);
 
@@ -1966,7 +1999,7 @@ function useBrainDriveModelsCreditsController({
   }, [keyState?.last_attempt_at]);
   const isUnavailable =
     purchaseState === "unavailable" ||
-    (!hasPendingActivationContext && balance?.purchase_status === "unavailable");
+    (!activationDismissed && !hasPendingActivationContext && balance?.purchase_status === "unavailable");
   const isActivating =
     !isUnavailable &&
     hasPendingActivationContext;
@@ -1979,8 +2012,10 @@ function useBrainDriveModelsCreditsController({
     Boolean(keyState);
 
   const refreshCreditsStatus = useCallback(async (): Promise<GatewayCreditsStatus | null> => {
+    const generation = statusGeneration.current;
     try {
       const nextBalance = await getCreditsStatus();
+      if (generation !== statusGeneration.current) return null;
       setBalance(nextBalance);
       const needsRepair = nextBalance.key_valid === false || nextBalance.purchase_status === "repair_required";
       setKeyInvalid(needsRepair);
@@ -1990,7 +2025,12 @@ function useBrainDriveModelsCreditsController({
         return nextBalance;
       }
       if (nextBalance.purchase_status === "activating") {
+        if (activationDismissed) return nextBalance;
         activationStartedAtMs.current ??= timestampToMs(keyState?.last_attempt_at) ?? Date.now();
+        if (isPastActivationDeadline()) {
+          setPurchaseState("unavailable");
+          return nextBalance;
+        }
         setActivationDismissed(false);
         setPurchaseState("activating");
       } else if (nextBalance.purchase_status === "unavailable") {
@@ -2010,6 +2050,7 @@ function useBrainDriveModelsCreditsController({
       }
       return nextBalance;
     } catch {
+      if (generation !== statusGeneration.current) return null;
       if (hasPendingActivationContext && !isPastActivationDeadline()) {
         activationStartedAtMs.current ??= timestampToMs(keyState?.last_attempt_at) ?? Date.now();
         setActivationDismissed(false);
@@ -2019,7 +2060,7 @@ function useBrainDriveModelsCreditsController({
       }
       return null;
     }
-  }, [hasPendingActivationContext, isPastActivationDeadline, keyState?.last_attempt_at]);
+  }, [activationDismissed, hasPendingActivationContext, isPastActivationDeadline, keyState?.last_attempt_at]);
 
   useEffect(() => {
     if (!hasConfiguredKey) {
@@ -2047,9 +2088,7 @@ function useBrainDriveModelsCreditsController({
   ]);
 
   useEffect(() => {
-    if (!isActivating) {
-      return;
-    }
+    if (!isActivating || (checkout && !checkout.opened)) return;
     activationStartedAtMs.current ??= timestampToMs(keyState?.last_attempt_at) ?? Date.now();
     const deadlineAt = activationStartedAtMs.current + ACTIVATION_DEADLINE_MS;
     const remainingDeadlineMs = Math.max(0, deadlineAt - Date.now());
@@ -2071,31 +2110,58 @@ function useBrainDriveModelsCreditsController({
       window.clearInterval(intervalId);
       window.clearTimeout(timeoutId);
     };
-  }, [isActivating, keyState?.last_attempt_at, refreshCreditsStatus]);
+  }, [checkout, isActivating, keyState?.last_attempt_at, refreshCreditsStatus]);
 
   const applyClaimBalance = useCallback((nextBalance: GatewayCreditsStatus) => {
+    statusGeneration.current += 1;
     setBalance(nextBalance);
     setPurchaseState(nextBalance.purchase_status === "ready" ? "ready" : "zero_balance");
     activationStartedAtMs.current = null;
   }, []);
 
-  const noteCheckoutStarted = useCallback((purchaseStatus: GatewayCreditsPurchaseStatus | undefined) => {
-    if (purchaseStatus === "activating") {
-      activationStartedAtMs.current = Date.now();
-      setActivationDismissed(false);
-      setPurchaseState("activating");
-    } else {
-      setPurchaseState("idle");
-    }
-  }, []);
+  useEffect(() => {
+    if (checkout?.opened && hasSettledPurchaseState) setCheckout(null);
+  }, [checkout, hasSettledPurchaseState]);
 
-  const markRepairRequired = useCallback(() => {
-    setKeyInvalid(true);
-    setPurchaseState("repair_required");
-    activationStartedAtMs.current = null;
-  }, []);
+  async function prepareCheckout(amount: number, email: string) {
+    if (checkoutInFlight.current || checkout || !isDeliverableEmail(email)) return;
+    checkoutInFlight.current = true;
+    setPurchaseError(null);
+    setIsPreparingCheckout(true);
+    try {
+      const data = await createCreditsCheckout({ amount, email });
+      if (!isTrustedBillingUrl(data.checkout_url)) {
+        setPurchaseError("Received an unexpected checkout link. Please try again.");
+        return;
+      }
+      setCheckout({ url: data.checkout_url, opened: false });
+    } catch (error) {
+      const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
+      if (code === "braindrive_models_key_repair_required") {
+        statusGeneration.current += 1;
+        setKeyInvalid(true);
+        setPurchaseState("repair_required");
+        activationStartedAtMs.current = null;
+      }
+      setPurchaseError(checkoutPurchaseErrorMessage(code));
+    } finally {
+      checkoutInFlight.current = false;
+      setIsPreparingCheckout(false);
+    }
+  }
+
+  function noteCheckoutOpened() {
+    if (!checkout) return;
+    statusGeneration.current += 1;
+    activationStartedAtMs.current = Date.now();
+    setPurchaseError(null);
+    setCheckout({ ...checkout, opened: true });
+    setActivationDismissed(false);
+    setPurchaseState("activating");
+  }
 
   const resetAfterRepairKey = useCallback(() => {
+    statusGeneration.current += 1;
     setKeyInvalid(false);
     setActivationDismissed(false);
     setPurchaseState("idle");
@@ -2106,6 +2172,7 @@ function useBrainDriveModelsCreditsController({
     activationStartedAtMs.current = Date.now();
     setActivationDismissed(false);
     setIsRetryingActivation(true);
+    setPurchaseError(null);
     try {
       await refreshCreditsStatus();
     } finally {
@@ -2114,8 +2181,11 @@ function useBrainDriveModelsCreditsController({
   }, [refreshCreditsStatus]);
 
   const startOverActivation = useCallback(() => {
+    statusGeneration.current += 1;
     activationStartedAtMs.current = null;
     setActivationDismissed(true);
+    setCheckout(null);
+    setPurchaseError(null);
     setPurchaseState("idle");
   }, []);
 
@@ -2130,8 +2200,12 @@ function useBrainDriveModelsCreditsController({
     isReady,
     refreshCreditsStatus,
     applyClaimBalance,
-    noteCheckoutStarted,
-    markRepairRequired,
+    checkout,
+    isPreparingCheckout,
+    purchaseError,
+    prepareCheckout,
+    noteCheckoutOpened,
+    setPurchaseError,
     resetAfterRepairKey,
     retryActivation,
     startOverActivation,
@@ -2161,8 +2235,6 @@ function BrainDriveModelsPanel({
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [showRepairKey, setShowRepairKey] = useState(false);
-  const [purchaseLoading, setPurchaseLoading] = useState<number | null>(null);
-  const [purchaseError, setPurchaseError] = useState<string | null>(null);
   const [billingEmail, setBillingEmail] = useState(() => getSavedBillingEmail());
   const [isEditingEmail, setIsEditingEmail] = useState(false);
   const [selectedAmount, setSelectedAmount] = useState<number>(CREDIT_AMOUNTS[0]!);
@@ -2173,9 +2245,6 @@ function BrainDriveModelsPanel({
   const [claimResult, setClaimResult] = useState<GatewayEmailCreditResult | null>(null);
   const [claimMessage, setClaimMessage] = useState<string | null>(null);
   const [claimNeedsRepair, setClaimNeedsRepair] = useState(false);
-  const [diagnostics, setDiagnostics] = useState<GatewayModelsDiagnostics | null>(null);
-  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
-  const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
   const claimRequestId = useRef(0);
   const observedClaimEmails = useRef(new Set<string>());
   const {
@@ -2188,25 +2257,20 @@ function BrainDriveModelsPanel({
     isReady,
     refreshCreditsStatus,
     applyClaimBalance,
-    noteCheckoutStarted,
-    markRepairRequired,
+    checkout,
+    isPreparingCheckout,
+    purchaseError,
+    prepareCheckout,
+    noteCheckoutOpened,
+    setPurchaseError,
     resetAfterRepairKey,
     retryActivation,
     startOverActivation,
   } = creditsController;
 
-  async function refreshDiagnostics() {
-    setDiagnosticsLoading(true);
-    setDiagnosticsError(null);
-    try {
-      setDiagnostics(await getModelsDiagnostics());
-    } catch (error) {
-      setDiagnostics(null);
-      setDiagnosticsError(error instanceof Error ? error.message : "Live route diagnostics are unavailable.");
-    } finally {
-      setDiagnosticsLoading(false);
-    }
-  }
+  useEffect(() => {
+    if (checkout?.opened) setShowTopUp(false);
+  }, [checkout?.opened]);
 
   useEffect(() => {
     if (!billingEmail && user.email && user.email.includes("@") && !isSyntheticLocalEmail(user.email)) {
@@ -2397,28 +2461,11 @@ function BrainDriveModelsPanel({
     localStorage.getItem("bd_billing_email") === normalizedBillingEmail
   );
 
-  async function handlePurchase(amount: number) {
-    if (!normalizedBillingEmail || !normalizedBillingEmail.includes("@") || isSyntheticLocalEmail(normalizedBillingEmail)) return;
-    setPurchaseError(null);
-    setPurchaseLoading(amount);
-    try {
-      const data = await createCreditsCheckout({ amount, email: normalizedBillingEmail });
-      noteCheckoutStarted(data.purchase_status);
-      if (!openTrustedBillingUrl(data.checkout_url)) {
-        setPurchaseError("Received an unexpected checkout link. Please try again.");
-      }
-      void refreshCreditsStatus();
-    } catch (error) {
-      const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
-      if (code === "braindrive_models_key_repair_required") {
-        markRepairRequired();
-        setShowRepairKey(true);
-        setPurchaseError("BrainDrive Models needs the key from your purchase email, or a migration from the original computer, before checkout can continue.");
-      } else {
-        setPurchaseError("Failed to open checkout. Please try again.");
-      }
-    } finally {
-      setPurchaseLoading(null);
+  async function openDesktopCheckout(url: string) {
+    if (await openExternalUrl(url)) {
+      noteCheckoutOpened();
+    } else {
+      setPurchaseError("BrainDrive couldn’t open Stripe. Try again or copy the checkout link below.");
     }
   }
 
@@ -2449,7 +2496,6 @@ function BrainDriveModelsPanel({
   }
 
   const emailValid = isDeliverableEmail(normalizedBillingEmail);
-  const isOpeningCheckout = purchaseLoading !== null;
   const appliedCreditMessage =
     claimResult?.applied_cents !== undefined &&
     (claimResult.state === "completed" || claimResult.state === "partial_success")
@@ -2509,33 +2555,6 @@ function BrainDriveModelsPanel({
           {claimMessage && <p>{claimMessage}</p>}
         </div>
       )}
-      <div className="rounded-lg border border-bd-border bg-bd-bg-secondary/50 p-3">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <p className="text-sm font-medium text-bd-text-primary">Live BrainDrive Models status</p>
-            <p className="text-xs text-bd-text-muted">Check the running service without exposing credentials.</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => { void refreshDiagnostics(); }}
-            disabled={diagnosticsLoading}
-            className="rounded-lg border border-bd-border px-3 py-1.5 text-xs font-medium text-bd-text-secondary transition-colors hover:bg-bd-bg-hover disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {diagnosticsLoading ? "Checking..." : "View diagnostics"}
-          </button>
-        </div>
-        {diagnosticsError && <p role="alert" className="mt-2 text-xs text-red-400">{diagnosticsError}</p>}
-        {diagnostics && (
-          <dl className="mt-3 grid gap-1 text-xs text-bd-text-secondary sm:grid-cols-2">
-            <div><dt className="text-bd-text-muted">Client alias</dt><dd>{diagnostics.client_alias}</dd></div>
-            <div><dt className="text-bd-text-muted">Backing service</dt><dd>{diagnostics.backing_route ?? "Unavailable"}</dd></div>
-            <div><dt className="text-bd-text-muted">Configuration source</dt><dd>{diagnostics.configuration_source ?? "Unavailable"}</dd></div>
-            <div><dt className="text-bd-text-muted">Process started</dt><dd>{diagnostics.process_start_time ?? "Unavailable"}</dd></div>
-            <div><dt className="text-bd-text-muted">Live versus saved configuration</dt><dd>{diagnostics.live_vs_disk_match === true ? "Match" : diagnostics.live_vs_disk_match === false ? "Mismatch — unverified" : "Unable to verify"}</dd></div>
-            <div><dt className="text-bd-text-muted">Verification</dt><dd>{diagnostics.verified ? "Verified" : "Unverified"}</dd></div>
-          </dl>
-        )}
-      </div>
       {claimNeedsRepair && (
         <button
           type="button"
@@ -2553,6 +2572,47 @@ function BrainDriveModelsPanel({
           </div>
           {repairKeyForm}
         </div>
+      ) : checkout ? (
+        <div className="space-y-2">
+          <p role="status" className="text-sm text-bd-text-secondary">
+            {!checkout.opened
+              ? "Checkout is ready. Open Stripe to pay securely."
+              : isUnavailable
+                ? "Credits status is temporarily unavailable. If you already paid, check your status again."
+                : "Waiting for checkout to finish. Your credits will appear here automatically."}
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            {isTauriRuntime() ? (
+              <button type="button" onClick={() => void openDesktopCheckout(checkout.url)}
+                className="rounded-lg bg-bd-amber px-3 py-2 text-sm font-semibold text-bd-bg-primary">
+                {checkout.opened ? "Reopen Stripe checkout" : "Open Stripe checkout"}
+              </button>
+            ) : (
+              <a href={checkout.url} target="_blank" rel="noopener noreferrer" onClick={noteCheckoutOpened}
+                onAuxClick={(event) => {
+                  if (event.button === 1) noteCheckoutOpened();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-bd-amber px-3 py-2 text-sm font-semibold text-bd-bg-primary">
+                {checkout.opened ? "Reopen Stripe checkout" : "Open Stripe checkout"}
+                <ExternalLink size={14} aria-hidden="true" />
+              </a>
+            )}
+            {checkout.opened && isUnavailable && (
+              <button type="button" disabled={isRetryingActivation} onClick={() => void retryActivation()}
+                className="text-sm text-bd-text-secondary underline disabled:opacity-60">
+                {isRetryingActivation ? "Checking..." : "Retry status check"}
+              </button>
+            )}
+            <button type="button" onClick={startOverActivation} className="text-sm text-bd-text-secondary underline">
+              {checkout.opened ? "Start over" : "Cancel"}
+            </button>
+          </div>
+          {isTauriRuntime() && purchaseError && (
+            <input readOnly aria-label="Stripe checkout link" value={checkout.url}
+              onFocus={(event) => event.target.select()}
+              className="w-full rounded-lg border border-bd-border bg-bd-bg-secondary px-3 py-2 text-xs text-bd-text-primary" />
+          )}
+        </div>
       ) : isUnavailable ? (
         <div className="space-y-2">
           <div
@@ -2567,10 +2627,7 @@ function BrainDriveModelsPanel({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => {
-                setPurchaseError(null);
-                void retryActivation();
-              }}
+              onClick={() => void retryActivation()}
               disabled={isRetryingActivation}
               className="inline-flex items-center gap-1.5 rounded-lg border border-bd-border px-3 py-1.5 text-xs font-medium text-bd-text-secondary transition-colors hover:bg-bd-bg-hover hover:text-bd-text-primary disabled:cursor-not-allowed disabled:opacity-60"
             >
@@ -2590,7 +2647,7 @@ function BrainDriveModelsPanel({
         <div className="space-y-2">
           <div role="status" aria-live="polite" aria-atomic="true" className="flex items-center gap-2 text-sm text-bd-text-secondary">
             <LoaderCircle size={16} className="animate-spin text-bd-amber" />
-            Waiting for checkout to finish &mdash; your credits will appear here automatically.
+            Checking the status of a previous checkout. Your credits will appear here when confirmed.
           </div>
           <button
             type="button"
@@ -2627,7 +2684,7 @@ function BrainDriveModelsPanel({
               Email for your receipt
             </label>
             {emailSaved && !isEditingEmail ? (
-              <div className="flex items-center gap-2">
+              <div className="flex min-h-10 items-center gap-2">
                 <span className="text-sm text-bd-text-primary">{billingEmail}</span>
                 <button type="button" onClick={() => setIsEditingEmail(true)} className="text-xs text-bd-text-muted transition-colors hover:text-bd-text-secondary hover:underline">Change email</button>
               </div>
@@ -2669,11 +2726,11 @@ function BrainDriveModelsPanel({
           </div>
           <button
             type="button"
-            disabled={!emailValid || isOpeningCheckout}
-            onClick={() => handlePurchase(selectedAmount)}
+            disabled={!emailValid || isPreparingCheckout}
+            onClick={() => void prepareCheckout(selectedAmount, normalizedBillingEmail)}
             className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-bd-amber px-3 py-2.5 text-sm font-semibold text-bd-bg-primary transition-colors hover:bg-bd-amber-hover disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {isOpeningCheckout ? "Opening checkout..." : (
+            {isPreparingCheckout ? "Preparing checkout..." : (
               <>
                 Continue to checkout
                 <ExternalLink size={14} strokeWidth={2} />
@@ -2689,12 +2746,12 @@ function BrainDriveModelsPanel({
               Cancel
             </button>
           )}
-          {purchaseError && (
-            <div className="flex items-center gap-1.5 text-xs text-red-400">
-              <AlertCircle size={12} />
-              {purchaseError}
-            </div>
-          )}
+        </div>
+      )}
+      {purchaseError && (
+        <div role="alert" className="flex items-center gap-1.5 text-xs text-red-400">
+          <AlertCircle size={12} aria-hidden="true" />
+          {purchaseError}
         </div>
       )}
 
@@ -2981,7 +3038,7 @@ function ProviderSection({
                         {isBrainDriveModels
                           ? <>We pick the best AI model for you — add credits and go</>
                           : isOllama
-                          ? <>Runs on your computer, free — <a href="https://ollama.com" target="_blank" rel="noopener noreferrer" className="text-bd-text-muted hover:text-bd-text-secondary hover:underline" onClick={(e) => e.stopPropagation()}>ollama.com</a></>
+                          ? <>Can run on your computer, free — <a href="https://ollama.com" target="_blank" rel="noopener noreferrer" className="text-bd-text-muted hover:text-bd-text-secondary hover:underline" onClick={(e) => e.stopPropagation()}>ollama.com</a></>
                           : <>Cloud-based, requires API key — <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" className="text-bd-text-muted hover:text-bd-text-secondary hover:underline" onClick={(e) => e.stopPropagation()}>openrouter.ai/keys</a></>}
                       </div>
                     </div>
@@ -3814,7 +3871,7 @@ function ProfileSection() {
                 type="button"
                 onClick={handleSave}
                 disabled={isSaving}
-                className="flex items-center gap-1.5 rounded-md bg-bd-amber px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-bd-amber-hover disabled:opacity-50"
+                className="flex items-center gap-1.5 rounded-md bg-bd-amber px-2.5 py-1.5 text-xs font-medium text-bd-bg-primary transition-colors hover:bg-bd-amber-hover disabled:opacity-50"
               >
                 {isSaving ? <LoaderCircle size={14} className="animate-spin" /> : <Save size={14} />}
                 {isSaving ? "Saving…" : "Save"}
@@ -3890,24 +3947,18 @@ function ProfileSection() {
 
 function YourAgentSection() {
   const [managedContent, setManagedContent] = useState("");
-  const [overlayContent, setOverlayContent] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const [pagesIndex, setPagesIndex] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [isCustomizationOpen, setIsCustomizationOpen] = useState(true);
   const [isManagedOpen, setIsManagedOpen] = useState(false);
 
   async function loadAgent() {
     setIsLoading(true);
     setError(null);
-    setMessage(null);
     try {
       const content = await getRootAgent();
       setManagedContent(content.managedContent);
-      setOverlayContent(content.overlayContent);
-      setDraft(content.overlayContent ?? "");
+      setPagesIndex(content.pagesIndex ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load your agent");
     } finally {
@@ -3915,35 +3966,9 @@ function YourAgentSection() {
     }
   }
 
-  async function handleSave() {
-    setIsSaving(true);
-    setError(null);
-    setMessage(null);
-    try {
-      await updateRootAgentOverlay(draft);
-      const content = await getRootAgent();
-      setManagedContent(content.managedContent);
-      setOverlayContent(content.overlayContent);
-      setDraft(content.overlayContent ?? "");
-      setMessage("Your agent customization was saved.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save your agent");
-    } finally {
-      setIsSaving(false);
-    }
-  }
-
-  function handleRevert() {
-    setDraft(overlayContent ?? "");
-    setError(null);
-    setMessage(null);
-  }
-
   useEffect(() => {
     void loadAgent();
   }, []);
-
-  const hasChanges = draft !== (overlayContent ?? "");
 
   return (
     <div className="space-y-6">
@@ -3952,8 +3977,7 @@ function YourAgentSection() {
           Your Agent
         </h3>
         <p className="mt-1 text-sm text-bd-text-muted">
-          Your global agent controls the personality, tone, and operating style BrainDrive uses across every project.
-          Project and app agents add focused instructions on top of this one.
+          View the default instructions BrainDrive uses across chats.
         </p>
       </div>
 
@@ -3964,24 +3988,7 @@ function YourAgentSection() {
         </div>
       )}
 
-      {message && (
-        <div className="flex items-start gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-          <Check size={14} className="mt-0.5 shrink-0" />
-          {message}
-        </div>
-      )}
-
       <div className="rounded-lg border border-bd-border bg-bd-bg-tertiary p-4">
-        <div className="mb-3 flex items-start gap-3">
-          <Info size={18} strokeWidth={1.5} className="mt-0.5 shrink-0 text-bd-text-secondary" />
-          <div className="space-y-1 text-sm text-bd-text-secondary">
-            <p>
-              BrainDrive keeps the managed default in <code className="rounded bg-bd-bg-secondary px-1 text-[11px] text-bd-text-primary">AGENT.md</code>.
-              Your changes are saved to <code className="rounded bg-bd-bg-secondary px-1 text-[11px] text-bd-text-primary">AGENT-user.md</code> so updates can refresh the default without overwriting your customization.
-            </p>
-          </div>
-        </div>
-
         {isLoading ? (
           <div className="flex items-center gap-2 py-4 text-sm text-bd-text-muted">
             <LoaderCircle size={16} className="animate-spin" />
@@ -3989,61 +3996,6 @@ function YourAgentSection() {
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="rounded-lg border border-bd-border bg-bd-bg-secondary/40">
-              <button
-                type="button"
-                onClick={() => setIsCustomizationOpen((open) => !open)}
-                aria-expanded={isCustomizationOpen}
-                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  {isCustomizationOpen ? (
-                    <ChevronDown size={16} className="shrink-0 text-bd-text-muted" />
-                  ) : (
-                    <ChevronRight size={16} className="shrink-0 text-bd-text-muted" />
-                  )}
-                  <span className="text-sm font-semibold text-bd-text-heading">Owner Customization</span>
-                </span>
-                <span className="shrink-0 text-xs text-bd-text-muted">AGENT-user.md</span>
-              </button>
-
-              {isCustomizationOpen && (
-                <div className="border-t border-bd-border px-4 py-4">
-                  <textarea
-                    aria-label="Your agent customization"
-                    value={draft}
-                    onChange={(event) => {
-                      setDraft(event.target.value);
-                      setMessage(null);
-                    }}
-                    placeholder="Add instructions for how your global agent should work with you..."
-                    spellCheck={false}
-                    className="min-h-[320px] w-full resize-y rounded-lg border border-bd-border bg-bd-bg-secondary px-4 py-3 font-mono text-[13px] leading-6 text-bd-text-primary outline-none transition-colors placeholder:text-bd-text-muted focus:border-bd-amber/60"
-                  />
-                  <div className="mt-3 flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={handleRevert}
-                      disabled={!hasChanges || isSaving}
-                      className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-bd-text-secondary transition-colors hover:bg-bd-bg-secondary hover:text-bd-text-heading disabled:opacity-50"
-                    >
-                      <RotateCcw size={14} />
-                      Revert
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSave}
-                      disabled={!hasChanges || isSaving}
-                      className="flex items-center gap-1.5 rounded-md bg-bd-amber px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-bd-amber-hover disabled:opacity-50"
-                    >
-                      {isSaving ? <LoaderCircle size={14} className="animate-spin" /> : <Save size={14} />}
-                      {isSaving ? "Saving..." : "Save"}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
             <div className="rounded-lg border border-bd-border bg-bd-bg-secondary/40">
               <button
                 type="button"
@@ -4070,6 +4022,17 @@ function YourAgentSection() {
                 </div>
               )}
             </div>
+            {pagesIndex !== null && (
+              <details className="rounded-lg border border-bd-border bg-bd-bg-secondary/40 p-4">
+                <summary className="cursor-pointer text-sm font-semibold text-bd-text-heading">Advanced</summary>
+                <details className="mt-3 rounded-md border border-bd-border p-3">
+                  <summary className="cursor-pointer font-mono text-xs text-bd-text-secondary">me/pages.md</summary>
+                  <pre className="mt-3 max-h-[360px] overflow-auto whitespace-pre-wrap rounded-md bg-bd-bg-secondary p-3 text-xs text-bd-text-secondary">
+                    <code>{pagesIndex}</code>
+                  </pre>
+                </details>
+              </details>
+            )}
           </div>
         )}
       </div>

@@ -59,7 +59,7 @@ const runMemoryBackupNowMock = vi.fn<
   ) => Promise<{ result: { result: "success" | "failed" | "noop" | "conflict"; message?: string }; settings: GatewaySettings }>
 >();
 const restoreMemoryBackupMock = vi.fn<
-  (payload?: GatewayMemoryBackupRestoreRequest) => Promise<{ result: { commit: string }; settings: GatewaySettings }>
+  (payload?: GatewayMemoryBackupRestoreRequest) => Promise<{ result: { commit: string; warnings: string[] }; settings: GatewaySettings }>
 >();
 const getBrowserAccessStatusMock = vi.fn<() => Promise<BrowserAccessStatus>>();
 const updateBrowserAccessSettingsMock = vi.fn();
@@ -72,9 +72,8 @@ const disableTailscaleAccessMock = vi.fn<() => Promise<TailscaleAccessStatus>>()
 const getSessionMock = vi.fn<() => Promise<Session>>();
 const logoutMock = vi.fn<() => Promise<void>>();
 const getRootAgentMock = vi.fn<
-  () => Promise<{ managedContent: string; overlayContent: string | null }>
+  () => Promise<{ managedContent: string; pagesIndex?: string | null }>
 >();
-const updateRootAgentOverlayMock = vi.fn<(content: string) => Promise<void>>();
 const resetGatewayChatRuntimeMock = vi.fn();
 
 vi.mock("@/api/gateway-adapter", () => ({
@@ -97,7 +96,6 @@ vi.mock("@/api/gateway-adapter", () => ({
   downloadLibraryExport: () => downloadLibraryExportMock(),
   importLibraryArchive: (file: Blob) => importLibraryArchiveMock(file),
   getRootAgent: () => getRootAgentMock(),
-  updateRootAgentOverlay: (content: string) => updateRootAgentOverlayMock(content),
 }));
 
 vi.mock("@/api/auth-adapter", () => ({
@@ -329,7 +327,6 @@ describe("SettingsModal", () => {
     getSessionMock.mockReset();
     logoutMock.mockReset();
     getRootAgentMock.mockReset();
-    updateRootAgentOverlayMock.mockReset();
     resetGatewayChatRuntimeMock.mockReset();
     getSettingsMock.mockResolvedValue(baseSettings);
     updateSettingsMock.mockResolvedValue(baseSettings);
@@ -350,14 +347,12 @@ describe("SettingsModal", () => {
       settings: settingsWithBackup,
     });
     restoreMemoryBackupMock.mockResolvedValue({
-      result: { commit: "abc123def456" },
+      result: { commit: "abc123def456", warnings: [] },
       settings: settingsWithBackup,
     });
     getRootAgentMock.mockResolvedValue({
       managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
-      overlayContent: null,
     });
-    updateRootAgentOverlayMock.mockResolvedValue();
     getProviderModelsMock.mockResolvedValue(providerCatalog);
     getCreditsStatusMock.mockResolvedValue({
       remaining_usd: 0,
@@ -411,6 +406,16 @@ describe("SettingsModal", () => {
     vi.useRealTimers();
     localStorage.clear();
     delete window.__TAURI_INTERNALS__;
+  });
+
+  it("keeps live Models diagnostics out of owner settings", async () => {
+    getSettingsMock.mockResolvedValue(brainDriveModelsSettings);
+    render(<SettingsModal mode="local" onClose={vi.fn()} />);
+    await screen.findAllByText("BrainDrive Models", { exact: true });
+    expect(screen.queryByRole("link", { name: "BrainDrive Terms" })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: /^Support$/ })).toHaveLength(0);
+    expect(screen.queryByText("Live BrainDrive Models status", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^View diagnostics$/ })).not.toBeInTheDocument();
   });
 
   it("activates and expands an Ollama provider card with one click", async () => {
@@ -609,6 +614,34 @@ describe("SettingsModal", () => {
     await user.upload(importInput, file);
 
     expect(importButton).toBeEnabled();
+  });
+
+  it("shows omitted Expert names before the import signs the owner out", async () => {
+    const user = userEvent.setup();
+    const warning = "Left out Expert “Old Checklist”. This version installs Experts only.";
+    const notify = vi.spyOn(window, "alert").mockImplementation(() => {
+      expect(logoutMock).not.toHaveBeenCalled();
+    });
+    importLibraryArchiveMock.mockResolvedValueOnce({
+      imported_at: "2026-04-03T00:00:00.000Z",
+      schema_version: 1,
+      source_format: "migration-v1",
+      restored: { memory: true, secrets: true },
+      warnings: [warning],
+      settings: baseSettings,
+      logout_required: true,
+    });
+    try {
+      render(<SettingsModal mode="local" onClose={() => {}} />);
+      await user.click((await screen.findAllByRole("button", { name: "Migrate" }))[0]!);
+      await user.upload(screen.getByLabelText("Choose file"),
+        new File(["archive"], "memory-migration.tar.gz", { type: "application/gzip" }));
+      await user.click(screen.getAllByRole("button", { name: "Import" })[0]!);
+      await waitFor(() => expect(logoutMock).toHaveBeenCalledOnce());
+      expect(notify).toHaveBeenCalledWith(`Import complete.\n\n${warning}`);
+    } finally {
+      notify.mockRestore();
+    }
   });
 
   it("filters provider models in real time and saves selected model", async () => {
@@ -1033,9 +1066,12 @@ describe("SettingsModal", () => {
     expect(createCreditsCheckoutMock).not.toHaveBeenCalled();
   });
 
-  it("shows activating after checkout starts and keeps the raw key out of browser payloads", async () => {
+  it("keeps a prepared Stripe checkout ready until the owner opens it and reuses the link", async () => {
     const user = userEvent.setup();
-    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const stripeUrl = "https://checkout.stripe.com/c/pay_test";
+    const purchase = createDeferred<{ checkout_url: string; purchase_status: "activating" }>();
+    createCreditsCheckoutMock.mockReturnValueOnce(purchase.promise);
     getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
     getCreditsStatusMock.mockResolvedValue({
       remaining_usd: 0,
@@ -1046,26 +1082,44 @@ describe("SettingsModal", () => {
     });
     render(<SettingsModal mode="local" onClose={() => {}} />);
 
-    await waitFor(() => {
-      expect(getSettingsMock).toHaveBeenCalledTimes(1);
-    });
-
     await user.click(screen.getAllByRole("button", { name: "AI Models" })[0]!);
     const emailInput = await screen.findByLabelText("Email for your receipt");
     fireEvent.change(emailInput, { target: { value: "owner@example.com" } });
-    await waitFor(() => {
-      expect(emailInput).toHaveValue("owner@example.com");
-    });
-    await user.click(screen.getAllByRole("button", { name: "$5" })[0]!);
     await user.click(screen.getAllByRole("button", { name: /Continue to checkout/i })[0]!);
 
-    await waitFor(() => {
-      expect(createCreditsCheckoutMock).toHaveBeenCalledWith({ amount: 5, email: "owner@example.com" });
-    });
-    expect(JSON.stringify(createCreditsCheckoutMock.mock.calls)).not.toContain("sk-");
-    expect(openSpy).toHaveBeenCalledWith("https://checkout.stripe.com/c/pay_test", "_blank", "noopener,noreferrer");
+    expect(screen.getAllByRole("button", { name: /Preparing checkout/i })[0]).toBeDisabled();
+    await act(async () => purchase.resolve({ checkout_url: stripeUrl, purchase_status: "activating" }));
+    const link = (await screen.findAllByRole("link", { name: "Open Stripe checkout" }))[0]!;
+    expect(link).toHaveAttribute("href", stripeUrl);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Waiting for checkout to finish/i)).not.toBeInTheDocument();
+
+    await user.click(link);
     expect((await screen.findAllByText(/Waiting for checkout to finish/i)).length).toBeGreaterThan(0);
+    const reopen = screen.getAllByRole("link", { name: "Reopen Stripe checkout" })[0]!;
+    expect(reopen).toHaveAttribute("href", stripeUrl);
+    await user.click(reopen);
+    expect(createCreditsCheckoutMock).toHaveBeenCalledExactlyOnceWith({ amount: 5, email: "owner@example.com" });
     openSpy.mockRestore();
+  });
+
+  it.each([
+    ["checkout_timeout", /Preparing checkout took too long/i],
+    ["checkout_rate_limited", /Too many checkout attempts/i],
+    ["payment_revoked", /checkout is suspended/i],
+  ])("shows a recoverable checkout error for %s", async (code, message) => {
+    const user = userEvent.setup();
+    createCreditsCheckoutMock.mockRejectedValueOnce(Object.assign(new Error("Upstream detail"), { code }));
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click(screen.getAllByRole("button", { name: "AI Models" })[0]!);
+    fireEvent.change(await screen.findByLabelText("Email for your receipt"), { target: { value: "owner@example.com" } });
+    await user.click(screen.getAllByRole("button", { name: /Continue to checkout/i })[0]!);
+    expect((await screen.findAllByText(message)).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: /Continue to checkout/i })[0]).toBeEnabled();
+    expect(screen.queryByRole("link", { name: "Open Stripe checkout" })).not.toBeInTheDocument();
   });
 
   it("polls activating status every three seconds and stops by the 120 second deadline", async () => {
@@ -1091,7 +1145,7 @@ describe("SettingsModal", () => {
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await flushAsyncWork();
 
-    expect(screen.getAllByText(/Waiting for checkout to finish/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Checking the status of a previous checkout/i).length).toBeGreaterThan(0);
     const initialCalls = getCreditsStatusMock.mock.calls.length;
     expect(initialCalls).toBe(1);
 
@@ -1156,12 +1210,12 @@ describe("SettingsModal", () => {
 
     await advanceTimers(3000);
     expect(getCreditsStatusMock).toHaveBeenCalledTimes(2);
-    expect(screen.getAllByText(/Waiting for checkout to finish/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Checking the status of a previous checkout/i).length).toBeGreaterThan(0);
     expect(screen.queryByText(/status is temporarily unavailable/i)).not.toBeInTheDocument();
 
     await advanceTimers(3000);
     expect(getCreditsStatusMock).toHaveBeenCalledTimes(3);
-    expect(screen.getAllByText(/Waiting for checkout to finish/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Checking the status of a previous checkout/i).length).toBeGreaterThan(0);
     expect(screen.queryByText(/status is temporarily unavailable/i)).not.toBeInTheDocument();
 
     await advanceTimers(3000);
@@ -1319,7 +1373,7 @@ describe("SettingsModal", () => {
 
     expect(getCreditsStatusMock.mock.calls.length).toBeGreaterThan(callsBeforeRetry);
     expect(createCreditsCheckoutMock).not.toHaveBeenCalled();
-    expect(screen.getAllByText(/Waiting for checkout to finish/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Checking the status of a previous checkout/i).length).toBeGreaterThan(0);
 
     const callsBeforeResumedPoll = getCreditsStatusMock.mock.calls.length;
     await advanceTimers(3000);
@@ -1819,17 +1873,12 @@ describe("SettingsModal", () => {
     expect((await screen.findAllByRole("img", { name: /QR code/i })).length).toBeGreaterThan(0);
   });
 
-  it("edits the owner global agent overlay from the Your Agent tab", async () => {
+  it("shows managed instructions and the pages index without a global editor", async () => {
     const user = userEvent.setup();
-    getRootAgentMock
-      .mockResolvedValueOnce({
-        managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
-        overlayContent: null,
-      })
-      .mockResolvedValueOnce({
-        managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
-        overlayContent: "Use concise answers.\n",
-      });
+    getRootAgentMock.mockResolvedValueOnce({
+      managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
+      pagesIndex: "# Your pages\n\n- Finance: Organize your finances. Goals: not yet. Plan: not yet. Journal: not yet.\n",
+    });
     render(<SettingsModal mode="local" onClose={() => {}} />);
 
     await waitFor(() => {
@@ -1846,15 +1895,14 @@ describe("SettingsModal", () => {
     expect(screen.queryByText(/Use the default global instructions/)).not.toBeInTheDocument();
     await user.click(screen.getAllByRole("button", { name: /Managed Default/i })[0]!);
     expect(await screen.findByText(/Use the default global instructions/)).toBeInTheDocument();
+    const pagesFile = screen.getByText("me/pages.md");
+    expect(pagesFile).not.toBeVisible();
+    await user.click(screen.getByText("Advanced", { exact: true }));
+    await user.click(pagesFile);
+    expect(screen.getByText(/Finance: Organize your finances/)).toBeVisible();
 
-    const textarea = screen.getAllByLabelText("Your agent customization")[0]!;
-    await user.type(textarea, "Use concise answers.");
-    await user.click(screen.getAllByRole("button", { name: "Save" })[0]!);
-
-    await waitFor(() => {
-      expect(updateRootAgentOverlayMock).toHaveBeenCalledWith("Use concise answers.");
-    });
-    expect(await screen.findByText("Your agent customization was saved.")).toBeInTheDocument();
+    expect(screen.queryByText("Owner Customization")).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Your agent customization" })).not.toBeInTheDocument();
   });
 
   it("saves memory backup settings", async () => {

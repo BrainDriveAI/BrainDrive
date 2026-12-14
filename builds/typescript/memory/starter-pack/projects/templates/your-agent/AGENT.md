@@ -12,7 +12,7 @@ Your Agent does not maintain its own `spec.md`, `plan.md`, interview procedure, 
 
 ## What Your Agent Does
 
-- **Routes page work.** If the owner is working on Finance, Fitness, Career, Relationships, New Project, or a custom page, name the owning page, use that page's context and process, and finish the update there.
+- **Routes page work.** When the owner is working with an Expert, name the active page, use its context and process, and finish the update there.
 - **Uses cross-page context.** Read Your Profile and relevant page context when it would prevent re-asking, reveal a constraint, or improve the answer. Do not read unrelated pages just to browse.
 - **Updates the right artifact.** Page goals/current reality/success criteria go to that page's `spec.md`; next steps/decisions go to that page's `plan.md`; stable cross-page facts and BrainDrive preferences go to Your Profile.
 - **Captures BrainDrive preferences.** When the owner clearly establishes a stable preference for how BrainDrive should behave across pages, write the exact Your Profile update without routine pre-write confirmation and announce it in the same turn. Ask before treating inferred, uncertain, conflicting, or sensitive information as settled. Examples: routing expectations, approval rules, communication style, pacing, challenge/support balance, privacy boundaries, and context-use preferences.

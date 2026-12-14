@@ -26,12 +26,22 @@ export type ConversationDetail = {
   title?: string | null;
   created_at: string;
   updated_at: string;
+  reviews?: ConversationReview[];
+  turn_failures?: ChatTurnFailure[];
   messages: Array<
     GatewayMessage & {
       id?: string;
       timestamp?: string;
     }
   >;
+};
+
+export type ConversationReview = {
+  request_id: string;
+  tool_name: string;
+  tool_call_id: string;
+  decision: ApprovalDecision | "expired";
+  decided_at: string;
 };
 
 type BaseChatEvent = {
@@ -62,18 +72,37 @@ export type ApprovalRequestEvent = BaseChatEvent & {
   request_id: string;
   tool_name: string;
   summary: string;
+  created_at?: string;
+  expires_at?: string;
 };
 
 export type ApprovalResultEvent = BaseChatEvent & {
   type: "approval-result";
   request_id: string;
-  decision: "approved" | "denied";
+  decision: ApprovalDecision | "expired";
 };
+
+export type ChatTurnFailure = {
+  id: string;
+  user_message_id: string;
+  code: string;
+  message: string;
+  reason?: "insufficient_credits";
+  retryable: boolean;
+};
+
+export class ChatTurnError extends Error {
+  constructor(readonly failure: ChatTurnFailure) {
+    super(failure.message);
+    this.name = "ChatTurnError";
+  }
+}
 
 export type ChatErrorEvent = BaseChatEvent & {
   type: "error";
   code: string;
   message: string;
+  failure?: ChatTurnFailure;
 };
 
 export type DoneEvent = BaseChatEvent & {
@@ -95,15 +124,15 @@ export type ChatEvent =
   | DoneEvent;
 
 export type ContextWindowWarning = {
-  estimated_tokens: number;
-  budget_tokens: number;
-  ratio: number;
-  threshold: number;
+  estimated_tokens?: number;
+  budget_tokens?: number;
+  ratio?: number;
+  threshold?: number;
   managed: boolean;
   message: string;
 };
 
-export type ApprovalDecision = "approved" | "denied";
+export type ApprovalDecision = "approved" | "denied" | "cancelled";
 export type ApprovalMode = "ask-on-write" | "auto-approve";
 
 export type PendingApproval = {
@@ -118,7 +147,7 @@ export type ActivityEvent = {
   type: "tool-call" | "tool-result" | "approval-request" | "approval-result";
   message: string;
   createdAt: string;
-  status?: "ok" | "error" | "denied" | "approved";
+  status?: "ok" | "error" | "denied" | "approved" | "cancelled" | "expired";
 };
 
 export type Session = {
@@ -236,20 +265,6 @@ export type GatewayCreditsStatus = {
   total_spent_usd?: number;
   key_valid?: boolean;
   purchase_status?: GatewayCreditsPurchaseStatus;
-};
-
-export type GatewayModelsDiagnostics = {
-  client_alias: string;
-  backing_route: string | null;
-  provider: string | null;
-  model?: string | null;
-  configuration_source: string | null;
-  process_start_time: string | null;
-  live_vs_disk_match: boolean | null;
-  verified: boolean;
-  verification_id?: string;
-  error_code?: string;
-  error?: string;
 };
 
 export type GatewayCreditsCheckoutResponse = {

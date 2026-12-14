@@ -1,7 +1,8 @@
 import path from "node:path";
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 
-import { commitMemoryChange, ensureGitReady, exportMemoryArchive, historyForPath, readFileAtCommit } from "./git.js";
+import { commitMemoryChange, commitWorkFileChange, ensureGitReady, exportMemoryArchive, historyForPath, memoryGitDirectory,
+  readFileAtCommit, withWorkFileLock, WorkFileConflictError } from "./git.js";
 import { ownerPermissions, type PermissionSet } from "./request-context.js";
 
 const reservedMemoryRoots = new Set([".git"]);
@@ -142,7 +143,15 @@ export async function readMemoryFile(memoryRoot: string, requestedPath: string):
     const content = await readFile(absolutePath, "utf8");
     return { path: absolutePath, content };
   } catch (error) {
-    throw toToolFailure(error);
+    const failure = toToolFailure(error);
+    if (failure.code === "not_found") {
+      throw new ToolFailure(
+        failure.code,
+        "The requested file could not be found. This read did not change any files.",
+        failure.recoverable,
+      );
+    }
+    throw failure;
   }
 }
 
@@ -153,10 +162,16 @@ export async function writeMemoryFile(
 ): Promise<{ path: string; bytes_written: number }> {
   try {
     const absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
-    await mkdir(path.dirname(absolutePath), { recursive: true });
-    await writeFile(absolutePath, content, "utf8");
     await ensureGitReady(memoryRoot);
-    await commitMemoryChange(memoryRoot, `Write ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
+    await withWorkFileLock(memoryRoot, absolutePath, async (isWorkFile) => {
+      if (isWorkFile || toMemoryRelativePath(memoryRoot, absolutePath) === "me/profile.md") {
+        await saveWorkFile(memoryRoot, absolutePath, await readExistingFile(absolutePath), content, "Write");
+      } else {
+        await mkdir(path.dirname(absolutePath), { recursive: true });
+        await writeFile(absolutePath, content, "utf8");
+        await commitMemoryChange(memoryRoot, `Write ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
+      }
+    });
     return { path: absolutePath, bytes_written: Buffer.byteLength(content) };
   } catch (error) {
     throw toToolFailure(error);
@@ -175,16 +190,27 @@ export async function editMemoryFile(
 
   try {
     const absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
-    const original = await readFile(absolutePath, "utf8");
-
-    if (!original.includes(find)) {
-      throw new ToolFailure("invalid_input", "Edit target not found");
-    }
-
-    const updated = original.replace(find, replace);
-    await writeFile(absolutePath, updated, "utf8");
     await ensureGitReady(memoryRoot);
-    await commitMemoryChange(memoryRoot, `Edit ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
+    await withWorkFileLock(memoryRoot, absolutePath, async (isWorkFile) => {
+      const previous = await readFile(absolutePath);
+      const original = previous.toString("utf8");
+      const first = original.indexOf(find);
+      if (first === -1) throw new ToolFailure("invalid_input", "Edit target not found");
+      let matchCount = 1;
+      for (let match = original.indexOf(find, first + 1); match !== -1; match = original.indexOf(find, match + 1)) {
+        matchCount += 1;
+      }
+      if (matchCount > 1) {
+        throw new ToolFailure("invalid_input", `Edit target appears ${matchCount} times; add surrounding context`);
+      }
+      const updated = original.slice(0, first) + replace + original.slice(first + find.length);
+      if (isWorkFile || toMemoryRelativePath(memoryRoot, absolutePath) === "me/profile.md") {
+        await saveWorkFile(memoryRoot, absolutePath, previous, updated, "Edit");
+      } else {
+        await writeFile(absolutePath, updated, "utf8");
+        await commitMemoryChange(memoryRoot, `Edit ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
+      }
+    });
     return { path: absolutePath, updated: true };
   } catch (error) {
     throw toToolFailure(error);
@@ -194,17 +220,101 @@ export async function editMemoryFile(
 export async function deleteMemoryPath(memoryRoot: string, requestedPath: string): Promise<{ path: string; deleted: true }> {
   try {
     const absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
-    const details = await stat(absolutePath).catch(() => null);
-    const indexTarget = details ? projectIndexTargetForDeletedPath(memoryRoot, absolutePath, details.isFile()) : null;
-    await rm(absolutePath, { recursive: true, force: true });
-    if (indexTarget) {
-      await removeProjectIndexEntry(memoryRoot, indexTarget.projectId, indexTarget.fileName);
-    }
     await ensureGitReady(memoryRoot);
-    await commitMemoryChange(memoryRoot, `Delete ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
+    await withWorkFileLock(memoryRoot, absolutePath, async (isWorkFile) => {
+      if (isWorkFile) return deleteWorkPath(memoryRoot, absolutePath);
+      const details = await stat(absolutePath).catch(() => null);
+      const indexTarget = details ? projectIndexTargetForDeletedPath(memoryRoot, absolutePath, details.isFile()) : null;
+      await rm(absolutePath, { recursive: true, force: true });
+      if (indexTarget) {
+        await removeProjectIndexEntry(memoryRoot, indexTarget.projectId, indexTarget.fileName);
+      }
+      await commitMemoryChange(memoryRoot, `Delete ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
+    });
     return { path: absolutePath, deleted: true };
   } catch (error) {
     throw toToolFailure(error);
+  }
+}
+
+async function deleteWorkPath(memoryRoot: string, target: string): Promise<void> {
+  const relative = toMemoryRelativePath(memoryRoot, target);
+  const [area, page, ...name] = relative.split("/");
+  const details = await lstat(target);
+  const indexPath = path.join(memoryRoot, area, page, "index.md");
+  const before = await readExistingFile(indexPath);
+  const indexText = before?.toString("utf8") ?? "";
+  const next = removeProjectIndexEntryContent(indexText, name.join("/"), details.isDirectory());
+  const changedIndex = before && next !== indexText;
+  const indexStat = changedIndex ? await lstat(indexPath) : undefined;
+  if (indexStat && !indexStat.isFile()) {
+    throw new ToolFailure("execution_failed", "The Work file index could not be updated.");
+  }
+  const staging = await mkdtemp(path.join(await memoryGitDirectory(memoryRoot), "work-file-delete-"));
+  const saved = path.join(staging, "deleted");
+  try {
+    await rename(target, saved);
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true });
+    throw error;
+  }
+
+  try {
+    if (indexStat) await writeWorkFileAtomically(indexPath, Buffer.from(next), indexStat.mode & 0o777);
+    const indexScope = indexStat ? [toMemoryRelativePath(memoryRoot, indexPath)] : [];
+    await commitWorkFileChange(memoryRoot, relative, `Delete ${relative}`, ...indexScope);
+  } catch {
+    await rename(saved, target);
+    if (indexStat && before && (await readExistingFile(indexPath))?.equals(Buffer.from(next))) {
+      await writeWorkFileAtomically(indexPath, before, indexStat.mode & 0o777);
+      await utimes(indexPath, indexStat.atime, indexStat.mtime);
+    }
+    await rm(staging, { recursive: true, force: true });
+    throw new ToolFailure("execution_failed", "File history could not be saved. Try again.");
+  }
+  await rm(staging, { recursive: true, force: true });
+}
+
+async function readExistingFile(file: string): Promise<Buffer | null> {
+  try {
+    return await readFile(file);
+  } catch (error) {
+    if (getErrnoCode(error) === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function writeWorkFileAtomically(file: string, content: Buffer, mode: number) {
+  const directory = path.dirname(file);
+  await mkdir(directory, { recursive: true });
+  const staging = await mkdtemp(path.join(directory, ".work-file-"));
+  try {
+    const temporary = path.join(staging, "content");
+    await writeFile(temporary, content, { mode });
+    await rename(temporary, file);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
+async function saveWorkFile(memoryRoot: string, file: string, before: Buffer | null, content: string, action: string) {
+  const details = before ? await stat(file) : undefined;
+  const mode = details ? details.mode & 0o777 : 0o600;
+  const next = Buffer.from(content);
+  await writeWorkFileAtomically(file, next, mode);
+  const relative = toMemoryRelativePath(memoryRoot, file);
+  try {
+    await commitWorkFileChange(memoryRoot, relative, `${action} ${relative}`);
+  } catch {
+    if ((await readExistingFile(file))?.equals(next)) {
+      if (before && details) {
+        await writeWorkFileAtomically(file, before, mode);
+        await utimes(file, details.atime, details.mtime);
+      } else {
+        await unlink(file);
+      }
+    }
+    throw new ToolFailure("execution_failed", "File history could not be saved. Try again.");
   }
 }
 
@@ -223,14 +333,14 @@ async function removeProjectIndexEntry(memoryRoot: string, projectId: string, fi
   }
 }
 
-function removeProjectIndexEntryContent(content: string, fileName: string): string {
+function removeProjectIndexEntryContent(content: string, fileName: string, includeDescendants = false): string {
   const normalizedFileName = normalizeIndexFilePath(fileName);
   if (!normalizedFileName) {
     return content;
   }
 
   const lines = content.split(/\r?\n/);
-  const nextLines = lines.filter((line) => !indexRowReferencesFile(line, normalizedFileName));
+  const nextLines = lines.filter((line) => !indexRowReferencesFile(line, normalizedFileName, includeDescendants));
   if (nextLines.length === lines.length) {
     return content;
   }
@@ -255,13 +365,14 @@ function removeProjectIndexEntryContent(content: string, fileName: string): stri
   return `${nextLines.join("\n").replace(/\n*$/, "")}\n`;
 }
 
-function indexRowReferencesFile(line: string, fileName: string): boolean {
+function indexRowReferencesFile(line: string, fileName: string, includeDescendants: boolean): boolean {
   const trimmed = line.trim();
   if (!trimmed.startsWith("|")) {
     return false;
   }
   const match = /^\|\s*`([^`]+)`/.exec(trimmed);
-  return match ? normalizeIndexFilePath(match[1] ?? "") === fileName : false;
+  const entry = match ? normalizeIndexFilePath(match[1]) : "";
+  return entry === fileName || (includeDescendants && entry.startsWith(`${fileName}/`));
 }
 
 function normalizeIndexFilePath(fileName: string): string {
@@ -495,6 +606,10 @@ async function projectEntryForId(documentsRoot: string, projectId: string): Prom
 export function toToolFailure(error: unknown): ToolFailure {
   if (error instanceof ToolFailure) {
     return error;
+  }
+
+  if (error instanceof WorkFileConflictError) {
+    return new ToolFailure("execution_failed", error.message);
   }
 
   const systemCode = getErrnoCode(error);

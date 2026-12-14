@@ -8,13 +8,14 @@ export function classifyProviderError(error: unknown): StreamEvent {
     return {
       type: "error",
       code: "context_overflow",
-      message: "This session has gotten long. Start a new conversation to continue - all your work is saved.",
+      message: "The model could not fit this request. Try a smaller piece of the task here or choose a model with a larger context window.",
     };
   }
 
   return {
     type: "error",
     code: "provider_error",
+    ...(isInsufficientCreditsMessage(normalizedMessage) ? { reason: "insufficient_credits" } : {}),
     message: sanitizeProviderMessage(normalizedMessage),
   };
 }

@@ -2,10 +2,13 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { Menu } from "lucide-react";
 import { createPortal } from "react-dom";
 
+import { openBlankExpertPage, reviewExpertExport, type ExpertExportReview } from "@/api/expert-adapter";
 import { getOnboardingStatus } from "@/api/gateway-adapter";
 import { buildInterfaceContext, type InterfaceDocumentState } from "@/api/interface-context";
+import type { GatewayOnboardingStatus } from "@/api/types";
 import ChatPanel from "@/components/chat/ChatPanel";
 import DocumentView from "@/components/document/DocumentView";
+import { ExpertPage, ExpertReviewCard, isExpertShareCommand, ShareExpertCard, type ExpertPageView } from "@/components/experts/ExpertPage";
 import SettingsModal from "@/components/settings/SettingsModal";
 import { useProjects } from "@/hooks/useProjects";
 import { ROOT_AGENT_PROJECT_ID, isRootAgentProjectId } from "@/lib/rootAgent";
@@ -24,8 +27,18 @@ type AppShellProps = {
 
 type PendingDocumentNavigation =
   | { kind: "back" }
+  | { kind: "close-settings-file"; close: () => void }
   | { kind: "file"; file: ProjectFile }
+  | { kind: "expert-view"; view: ExpertPageView }
+  | { kind: "new-page" }
+  | { kind: "select-page"; pageId: string; view?: ExpertPageView }
   | null;
+
+function needsModelSetup(status: GatewayOnboardingStatus): boolean {
+  const activeId = status.active_provider_profile ?? status.default_provider_profile;
+  const provider = status.providers.find((entry) => entry.profile_id === activeId);
+  return status.onboarding_required || Boolean(provider && provider.provider_id.toLowerCase() !== "ollama" && provider.credential_mode === "unset");
+}
 
 export default function AppShell({
   children,
@@ -38,10 +51,23 @@ export default function AppShell({
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [modelSetupNeeded, setModelSetupNeeded] = useState(false);
+  const [expertView, setExpertView] = useState<ExpertPageView>("chat");
+  const [manuallySavedExperts, setManuallySavedExperts] = useState<ReadonlySet<string>>(() => new Set());
+  const [startingExpertPageId, setStartingExpertPageId] = useState<string | null>(null);
+  const [writingExpertDraft, setWritingExpertDraft] = useState(false);
+  const [modelSetupPage, setModelSetupPage] = useState<string | null>(null);
+  const [startExpertInstall, setStartExpertInstall] = useState(false);
+  const [shareReview, setShareReview] = useState<{ pageId: string; review: ExpertExportReview } | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const pendingShareRequest = useRef<AbortController | null>(null);
+  const [creatingPage, setCreatingPage] = useState(false);
+  const [pageError, setPageError] = useState<string | null>(null);
   const [activeFile, setActiveFile] = useState<ProjectFile | null>(null);
   const [activeDocumentState, setActiveDocumentState] = useState<InterfaceDocumentState>("viewing");
   const [hasUnsavedDocumentChanges, setHasUnsavedDocumentChanges] = useState(false);
   const [pendingDocumentNavigation, setPendingDocumentNavigation] = useState<PendingDocumentNavigation>(null);
+  const nextPageSettings = useRef<string | null>(null);
   const [mobileHeaderHeight, setMobileHeaderHeight] = useState(0);
   const stableAppHeightRef = useRef(0);
   const mobileHeaderRef = useRef<HTMLDivElement | null>(null);
@@ -52,19 +78,21 @@ export default function AppShell({
     projectFiles,
     isLoadingProjects,
     isLoadingFiles,
+    filesError,
     activeConversationId,
     selectProject,
     deselectProject,
     refreshProjects,
     refreshSelectedProjectFiles,
-    addProject,
-    removeProject,
-    renameProject
+    renamePage,
   } = useProjects();
 
   const messageMetadata = {
     client: "web",
     ...(selectedProjectId !== null ? { project: selectedProjectId } : {}),
+    ...(selectedProject?.expertInstanceId === null ? {
+      expert_creation: { stage: "describe", action: "continue", available_actions: ["continue", "add_source"] },
+    } : {}),
     interface_context: buildInterfaceContext({
       projectId: selectedProjectId,
       projectName: selectedProject?.name,
@@ -78,6 +106,12 @@ export default function AppShell({
     }),
   };
   const chatDraftKey = selectedProjectId ?? null;
+  const isExpertPage = selectedProject?.expertInstanceId !== undefined;
+  const showShareReview = shareReview && shareReview.pageId === selectedProject?.id;
+  const manualExpertSaved = Boolean(selectedProject?.expertInstanceId && manuallySavedExperts.has(selectedProject.id));
+  const blankInterview = (startingExpertPageId !== null && startingExpertPageId === selectedProjectId)
+    || Boolean(activeConversationId);
+  const showModelSetupReply = modelSetupNeeded && modelSetupPage === (selectedProjectId ?? ROOT_AGENT_PROJECT_ID);
 
   // Send heartbeat to gateway every 5 minutes in managed mode so the idle
   // monitor knows the user is still active and won't stop the container.
@@ -102,15 +136,9 @@ export default function AppShell({
     let cancelled = false;
     void getOnboardingStatus().then((status) => {
       if (cancelled) return;
-      const activeId = status.active_provider_profile ?? status.default_provider_profile;
-      const activeProvider = status.providers.find((p) => p.profile_id === activeId);
-      const needsSetup = Boolean(
-        status.onboarding_required ||
-        (activeProvider &&
-          activeProvider.provider_id.toLowerCase() !== "ollama" &&
-          activeProvider.credential_mode === "unset")
-      );
-      if (needsSetup) {
+      const required = needsModelSetup(status);
+      setModelSetupNeeded(required);
+      if (required) {
         setIsSettingsOpen(true);
       }
     }).catch(() => {});
@@ -122,7 +150,16 @@ export default function AppShell({
     setActiveDocumentState("viewing");
     setHasUnsavedDocumentChanges(false);
     setPendingDocumentNavigation(null);
+    setExpertView(nextPageSettings.current === selectedProjectId && selectedProjectId ? "settings" : "chat");
+    nextPageSettings.current = null;
+    setStartingExpertPageId(null);
+    setWritingExpertDraft(false);
+    setStartExpertInstall(false);
+    setShareReview(null);
+    setShareError(null);
   }, [selectedProjectId]);
+
+  useEffect(() => () => pendingShareRequest.current?.abort(), [selectedProjectId, activeConversationId, expertView, activeFile]);
 
   useEffect(() => {
     if (!mobileHeaderRef.current) {
@@ -200,7 +237,7 @@ export default function AppShell({
   }, []);
 
   function handleFileClick(file: ProjectFile) {
-    if (activeFile && activeFile.path !== file.path && hasUnsavedDocumentChanges) {
+    if (activeFile?.path !== file.path && hasUnsavedDocumentChanges) {
       setPendingDocumentNavigation({ kind: "file", file });
       return;
     }
@@ -221,19 +258,119 @@ export default function AppShell({
     setHasUnsavedDocumentChanges(false);
   }
 
-  function discardDocumentChangesAndNavigate() {
-    const pending = pendingDocumentNavigation;
-    setPendingDocumentNavigation(null);
-    setHasUnsavedDocumentChanges(false);
-
-    if (!pending || pending.kind === "back") {
-      setActiveFile(null);
-      setActiveDocumentState("viewing");
+  function navigateExpertView(view: ExpertPageView) {
+    if (view === expertView && !activeFile) {
+      return;
+    }
+    if (hasUnsavedDocumentChanges) {
+      setPendingDocumentNavigation({ kind: "expert-view", view });
       return;
     }
 
-    setActiveFile(pending.file);
+    setExpertView(view);
+    handleReturnToChat();
+  }
+
+  function openExpertSettings() {
+    navigateExpertView("settings");
+  }
+
+  function requestSettingsFileClose(close: () => void) {
+    if (hasUnsavedDocumentChanges) {
+      setPendingDocumentNavigation({ kind: "close-settings-file", close });
+      return;
+    }
+    close();
+  }
+
+  function handleSelectPage(pageId: string, view?: ExpertPageView) {
+    if (pageId === selectedProjectId) {
+      if (view) navigateExpertView(view);
+      return;
+    }
+    if (hasUnsavedDocumentChanges) {
+      setPendingDocumentNavigation({ kind: "select-page", pageId, view });
+      return;
+    }
+    nextPageSettings.current = view === "settings" ? pageId : null;
+    selectProject(pageId);
+  }
+
+  function discardDocumentChangesAndNavigate() {
+    const pending = pendingDocumentNavigation;
+    setPendingDocumentNavigation(null);
+    if (pending?.kind === "close-settings-file") {
+      pending.close();
+      return;
+    }
+    setHasUnsavedDocumentChanges(false);
+
+    setActiveFile(pending?.kind === "file" ? pending.file : null);
     setActiveDocumentState("viewing");
+    if (pending?.kind === "expert-view") {
+      setExpertView(pending.view);
+    }
+    if (pending?.kind === "new-page") {
+      void handleNewPage();
+    }
+    if (pending?.kind === "select-page") {
+      nextPageSettings.current = pending.view === "settings" ? pending.pageId : null;
+      selectProject(pending.pageId);
+    }
+  }
+
+  async function handleNewPage() {
+    if (creatingPage) {
+      return;
+    }
+    setCreatingPage(true);
+    setPageError(null);
+    try {
+      const page = await openBlankExpertPage();
+      refreshProjects();
+      selectProject(page.id);
+      setExpertView("chat");
+      setIsMobileSidebarOpen(false);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Couldn't open a new page.");
+    } finally {
+      setCreatingPage(false);
+    }
+  }
+
+  function handleExpertInstalled() {
+    refreshProjects();
+    setModelSetupPage(null);
+    refreshModelSetupStatus();
+    void refreshSelectedProjectFiles().catch(() => {});
+    setStartExpertInstall(false);
+    setExpertView("chat");
+  }
+
+  function refreshModelSetupStatus() {
+    void getOnboardingStatus().then((status) => setModelSetupNeeded(needsModelSetup(status))).catch(() => {});
+  }
+
+  function handleComposerCommand(message: string, includesTransferredText: boolean): boolean {
+    if (!selectedProject?.expertInstanceId || !isExpertShareCommand(message)) return false;
+    if (includesTransferredText) {
+      setShareError("Pasted or dropped text can’t open the export review. Type your request or use Page Settings.");
+      return true;
+    }
+    setShareError(null);
+    setShareReview(null);
+    pendingShareRequest.current?.abort();
+    const request = new AbortController();
+    pendingShareRequest.current = request;
+    const pageId = selectedProject.id;
+    void reviewExpertExport(pageId, undefined, request.signal).then((review) => {
+      if (!request.signal.aborted) setShareReview({ pageId, review });
+    }).catch((error: unknown) => {
+      if (!request.signal.aborted) setShareError(error instanceof Error ? error.message : "BrainDrive couldn’t open the export review.");
+    }).finally(() => {
+      if (pendingShareRequest.current === request) pendingShareRequest.current = null;
+    });
+    return true;
   }
 
   function handleConversationComplete() {
@@ -242,7 +379,6 @@ export default function AppShell({
     if (!selectedProjectId || isRootAgentProjectId(selectedProjectId)) {
       return;
     }
-
     void (async () => {
       try {
         const nextFiles = await refreshSelectedProjectFiles();
@@ -261,15 +397,100 @@ export default function AppShell({
 
   const documentContent = activeFile && selectedProject ? (
     <DocumentView
+      key={`${selectedProject.id}:${activeFile.path}`}
       projectId={selectedProject.id}
       projectName={selectedProject.name}
       file={activeFile}
       onBack={handleReturnToChat}
+      backLabel={isExpertPage ? "Back to Your Files" : undefined}
+      showProjectName={!isExpertPage}
+      expertPage={isExpertPage}
+      onFileChanged={() => { void refreshSelectedProjectFiles().catch(() => {}); }}
       onStateChange={setActiveDocumentState}
       onDirtyChange={setHasUnsavedDocumentChanges}
       navigationGuardHandledByParent
     />
   ) : undefined;
+
+  const modelSetupReply = (showModelSetupReply || (modelSetupNeeded && selectedProject?.expertInstanceId === null && !blankInterview)) ? (
+    <ExpertReviewCard label="From BrainDrive" tone="plain">
+      <div aria-live="polite" className="space-y-3">
+        <h2 className="font-heading text-base text-bd-text-heading">Choose a model to get started</h2>
+        <p>Set up a model in BrainDrive Settings to send a message.</p>
+      </div>
+      <button type="button" onClick={() => setIsSettingsOpen(true)}
+        className="min-h-11 rounded-md border border-bd-border px-3 py-2 text-sm text-bd-text-primary">
+        Open Settings
+      </button>
+    </ExpertReviewCard>
+  ) : undefined;
+  const expertContent = selectedProject && isExpertPage &&
+      (expertView !== "chat" || (selectedProject.expertInstanceId === null && (!blankInterview || startExpertInstall || writingExpertDraft))) ? (
+    <ExpertPage
+      key={`${selectedProject.id}:${expertView}`}
+      page={selectedProject}
+      view={expertView}
+      files={projectFiles}
+      loadingFiles={isLoadingFiles}
+      filesError={Boolean(filesError)}
+      openFile={handleFileClick}
+      onBack={() => navigateExpertView("chat")}
+      onCloseSettingsFile={requestSettingsFileClose}
+      onDirtyChange={setHasUnsavedDocumentChanges}
+      onInstalled={handleExpertInstalled}
+      onManifestSaved={refreshProjects}
+      setupReply={modelSetupReply}
+      onFilesChanged={refreshSelectedProjectFiles}
+      startInstall={startExpertInstall}
+      writingDraft={writingExpertDraft}
+      onWriteDraft={() => setWritingExpertDraft(true)}
+      onCancelDraft={() => {
+        setHasUnsavedDocumentChanges(false);
+        setWritingExpertDraft(false);
+      }}
+      onCreated={() => {
+        setManuallySavedExperts((pages) => new Set([...pages, selectedProject.id]));
+        refreshProjects();
+        void refreshSelectedProjectFiles().catch(() => {});
+      }}
+      onInstall={() => {
+        setStartExpertInstall(true);
+        setWritingExpertDraft(false);
+        setStartingExpertPageId(null);
+        navigateExpertView("chat");
+      }}
+      onCancelInstall={() => setStartExpertInstall(false)}
+      onShare={(review) => {
+        setShareError(null);
+        setShareReview({ pageId: selectedProject.id, review });
+        navigateExpertView("chat");
+      }}
+      onCreate={() => {
+        setStartExpertInstall(false);
+        setWritingExpertDraft(false);
+        setExpertView("chat");
+        setModelSetupPage(null);
+        setStartingExpertPageId(selectedProject.id);
+      }}
+      onDeleted={() => {
+        deselectProject();
+        refreshProjects();
+      }}
+    />
+  ) : undefined;
+  const pageNavigation = {
+    onOpenPageSettings: (id: string) => handleSelectPage(id, "settings"),
+    onRenamePage: renamePage,
+    expertView,
+    onNewPage: () => {
+      if (hasUnsavedDocumentChanges) {
+        setPendingDocumentNavigation({ kind: "new-page" });
+      } else {
+        void handleNewPage();
+      }
+    },
+    onExpertView: navigateExpertView,
+  };
 
   const appShellVars = {
     "--mobile-header-height": `${mobileHeaderHeight}px`
@@ -301,7 +522,7 @@ export default function AppShell({
             <button
               type="button"
               aria-label="Go to BrainDrive home"
-              onClick={() => selectProject(ROOT_AGENT_PROJECT_ID)}
+              onClick={() => handleSelectPage(ROOT_AGENT_PROJECT_ID)}
               className="cursor-pointer bg-transparent p-0"
             >
               <img src="/braindrive-logo.svg" alt="BrainDrive" className="h-5 w-auto" />
@@ -325,19 +546,12 @@ export default function AppShell({
           projects={projects}
           selectedProjectId={selectedProjectId}
           selectedProject={selectedProject}
-          projectFiles={projectFiles}
           isLoadingProjects={isLoadingProjects}
-          isLoadingFiles={isLoadingFiles}
-          onSelectProject={selectProject}
-          onDeselectProject={deselectProject}
-          onReturnToChat={handleReturnToChat}
-          onFileClick={handleFileClick}
+          onSelectProject={handleSelectPage}
+          {...pageNavigation}
           onOpenSettings={() => setIsSettingsOpen(true)}
           onLogout={() => onLogout?.()}
           tier={deploymentMode === "managed" ? "concierge" : "local"}
-          onAddProject={addProject}
-          onRemoveProject={removeProject}
-          onRenameProject={renameProject}
         />
       </div>
 
@@ -358,22 +572,15 @@ export default function AppShell({
               projects={projects}
               selectedProjectId={selectedProjectId}
               selectedProject={selectedProject}
-              projectFiles={projectFiles}
               isLoadingProjects={isLoadingProjects}
-              isLoadingFiles={isLoadingFiles}
-              onSelectProject={selectProject}
-              onDeselectProject={deselectProject}
-              onReturnToChat={handleReturnToChat}
-              onFileClick={handleFileClick}
+              onSelectProject={handleSelectPage}
+              {...pageNavigation}
               onOpenSettings={() => {
                 setIsMobileSidebarOpen(false);
                 setIsSettingsOpen(true);
               }}
               onLogout={() => onLogout?.()}
               tier={deploymentMode === "managed" ? "concierge" : "local"}
-              onAddProject={addProject}
-              onRemoveProject={removeProject}
-              onRenameProject={renameProject}
               onClose={() => {
                 setIsMobileSidebarOpen(false);
               }}
@@ -386,17 +593,62 @@ export default function AppShell({
         <div
           className="flex min-h-0 flex-1 flex-col overflow-hidden pt-[var(--mobile-header-height)] md:pt-0"
         >
+          {pageError ? <p role="alert" className="px-4 py-2 text-sm text-red-400">{pageError}</p> : null}
+          {shareError && expertView === "chat" ? <p role="alert" className="px-4 py-2 text-sm text-red-400">{shareError}</p> : null}
+          {selectedProject && isExpertPage ? (
+            <div aria-label="Current place" className="shrink-0 px-4 pb-2 pt-3 sm:px-8 md:px-4 md:pb-3 md:pt-5">
+              <p className="font-heading text-sm font-semibold text-bd-text-heading">{selectedProject.expertInstanceId === null ? "New page" : selectedProject.name}</p>
+            </div>
+          ) : null}
           {children ?? (
             <ChatPanel
               activeConversationId={activeConversationId}
               activeProjectId={selectedProjectId}
               activeProjectName={selectedProject?.name ?? null}
+              expertWelcome={selectedProject?.expertWelcome}
               draftKey={chatDraftKey}
               isEmpty={activeConversationId === null}
               onConversationComplete={handleConversationComplete}
+              onExpertDraftSaved={refreshProjects}
               messageMetadata={messageMetadata}
-              contentOverride={documentContent}
-              onSendMessage={handleReturnToChat}
+              contentOverride={documentContent ?? expertContent}
+              showCurrentPlace={!isExpertPage}
+              showComposer={(!selectedProjectId || Boolean(selectedProject)) && (!isExpertPage || !hasUnsavedDocumentChanges)
+                && !(writingExpertDraft && selectedProject?.expertInstanceId === null && expertView === "chat")}
+              expertCreation={selectedProject?.expertInstanceId === null && blankInterview ? {
+                pageId: selectedProject.id,
+                onDraftDirtyChange: setHasUnsavedDocumentChanges,
+                onEditedDraftSaved: () => {
+                  setManuallySavedExperts((pages) => new Set([...pages, selectedProject.id]));
+                  refreshProjects();
+                  void refreshSelectedProjectFiles().catch(() => {});
+                },
+                onOpenSettings: modelSetupNeeded ? () => setIsSettingsOpen(true) : undefined,
+                onBack: () => {
+                  setStartingExpertPageId(null);
+                  setModelSetupPage(null);
+                },
+              } : undefined}
+              expertPageSaved={Boolean(selectedProject?.expertInstanceId)}
+              manualExpertSaved={manualExpertSaved}
+              onOpenExpertSettings={selectedProject?.expertInstanceId ? openExpertSettings : undefined}
+              hostContent={showShareReview ? (
+                <ShareExpertCard page={selectedProject} review={shareReview.review} onCancel={() => setShareReview(null)} />
+              ) : modelSetupReply}
+              onComposerCommand={expertView === "chat" && !activeFile ? handleComposerCommand : undefined}
+              canSaveExpertSkill={Boolean(selectedProject?.expertInstanceId && expertView === "chat" && !activeFile)}
+              onSendMessage={() => {
+                setShareError(null);
+                if (modelSetupNeeded) {
+                  setModelSetupPage(selectedProjectId ?? ROOT_AGENT_PROJECT_ID);
+                  navigateExpertView("chat");
+                  return false;
+                }
+                if (selectedProject?.expertInstanceId === null && !blankInterview) {
+                  setStartingExpertPageId(selectedProject.id);
+                }
+                navigateExpertView("chat");
+              }}
               onOpenSettings={() => setIsSettingsOpen(true)}
             />
           )}
@@ -409,7 +661,10 @@ export default function AppShell({
           installMode={installMode}
           installLocation={installLocation}
           appVersion={appVersion}
-          onClose={() => setIsSettingsOpen(false)}
+          onClose={() => {
+            setIsSettingsOpen(false);
+            refreshModelSetupStatus();
+          }}
         />
       )}
       {pendingDocumentNavigation ? (
@@ -424,7 +679,7 @@ export default function AppShell({
               Keep your unsaved changes?
             </h2>
             <p className="mt-2 text-sm text-bd-text-secondary">
-              Your changes are still here. Choose Keep editing or discard them before leaving this document.
+              Keep editing or discard your changes to continue.
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button

@@ -13,6 +13,7 @@ import { readAuthState } from "../memory/auth-state.js";
  */
 export const AUTH_OPERATIONS = {
   conversation: new Set(["read", "write"]),
+  memory_file: new Set(["write"]),
   tool: new Set(["execute"]),
   auth: new Set(["whoami", "check", "export"]),
   gateway: new Set(["request"]),

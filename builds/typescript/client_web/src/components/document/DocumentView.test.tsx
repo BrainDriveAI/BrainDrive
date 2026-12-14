@@ -1,7 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { deleteExpertWorkFile } from "@/api/expert-adapter";
 import { readFileContent, writeFileContent } from "@/api/gateway-adapter";
+import { GatewayError } from "@/api/types";
 
 import DocumentView from "./DocumentView";
 
@@ -9,13 +11,16 @@ vi.mock("@/api/gateway-adapter", () => ({
   readFileContent: vi.fn(),
   writeFileContent: vi.fn(),
 }));
+vi.mock("@/api/expert-adapter", () => ({ deleteExpertWorkFile: vi.fn() }));
 
 describe("DocumentView", () => {
   const readFileContentMock = vi.mocked(readFileContent);
   const writeFileContentMock = vi.mocked(writeFileContent);
 
   beforeEach(() => {
-    readFileContentMock.mockResolvedValue("# Original\n");
+    readFileContentMock.mockClear();
+    writeFileContentMock.mockClear();
+    readFileContentMock.mockResolvedValue({ content: "# Original\n", revision: "first-revision" });
     writeFileContentMock.mockResolvedValue(undefined);
   });
 
@@ -50,7 +55,8 @@ describe("DocumentView", () => {
       expect(writeFileContentMock).toHaveBeenCalledWith(
         "finance",
         "documents/finance/plan.md",
-        "# Updated\nPlain text remains plain."
+        "# Updated\nPlain text remains plain.",
+        "first-revision",
       );
     });
     expect(await screen.findByRole("status")).toHaveTextContent("Saved");
@@ -66,7 +72,7 @@ describe("DocumentView", () => {
       "BrainDrive reads the pages that matter so you do not have to repeat yourself.",
       "These rules help you see what BrainDrive knows and where it saves it.",
     ].join("\n");
-    readFileContentMock.mockResolvedValueOnce(guidance);
+    readFileContentMock.mockResolvedValueOnce({ content: guidance });
 
     render(
       <DocumentView
@@ -137,5 +143,68 @@ describe("DocumentView", () => {
       "Your session no longer allows this edit. Your changes are still here."
     );
     expect(screen.getByRole("textbox")).toHaveValue("# Original\n Keep this draft");
+  });
+
+  it("keeps a conflicting draft and checks the reviewed revision on retry", async () => {
+    const user = userEvent.setup();
+    writeFileContentMock.mockRejectedValueOnce(new GatewayError("The saved file changed.", 409, "file_conflict"));
+    render(<DocumentView projectId="finance" projectName="Finance"
+      file={{ name: "plan.md", path: "documents/finance/plan.md" }} onBack={vi.fn()} />);
+
+    await screen.findByText("Original");
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "My draft");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    const review = await screen.findByRole("button", { name: "Review latest saved version" });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    readFileContentMock.mockResolvedValueOnce({ content: "A newer owner edit", revision: "new-revision" });
+    await user.click(review);
+    const latest = await screen.findByRole("region", { name: "Latest saved version" });
+    expect(latest).toHaveTextContent("A newer owner edit");
+    expect(editor).toHaveValue("# Original\nMy draft");
+    await user.click(within(latest).getByRole("button", { name: "Keep editing against this version" }));
+    expect(writeFileContentMock).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(writeFileContentMock).toHaveBeenLastCalledWith(
+      "finance", "documents/finance/plan.md", "# Original\nMy draft", "new-revision",
+    );
+  });
+
+  it("requires a fresh review and confirmation after a stale delete", async () => {
+    const user = userEvent.setup();
+    const remove = vi.mocked(deleteExpertWorkFile);
+    remove.mockReset();
+    remove.mockRejectedValueOnce(new GatewayError("This file changed.", 409, "file_conflict"));
+    remove.mockResolvedValueOnce(undefined);
+    const file = { name: "work.md", path: "documents/finance/added/work.md" };
+    const onBack = vi.fn();
+    render(<DocumentView projectId="finance" projectName="Finance" file={file} onBack={onBack} expertPage />);
+
+    await screen.findByText("Original");
+    const deleteButton = screen.getByRole("button", { name: "Delete file" });
+    await user.click(deleteButton);
+    await user.click(screen.getByRole("button", { name: "Confirm delete file" }));
+    expect(remove).toHaveBeenCalledWith("finance", file.path, "first-revision");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This file changed.");
+    expect(deleteButton).toBeDisabled();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+    const review = screen.getByRole("button", { name: "Review latest saved version" });
+    readFileContentMock.mockRejectedValueOnce(new Error("Couldn't read the file."));
+    await user.click(review);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't read the file.");
+    expect(deleteButton).toBeDisabled();
+
+    readFileContentMock.mockResolvedValueOnce({ content: "The newer owner edit", revision: "new-revision" });
+    await user.click(review);
+    await screen.findByText("The newer owner edit");
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(onBack).not.toHaveBeenCalled();
+    await user.click(deleteButton);
+    await user.click(screen.getByRole("button", { name: "Confirm delete file" }));
+    expect(remove).toHaveBeenLastCalledWith("finance", file.path, "new-revision");
+    expect(onBack).toHaveBeenCalledTimes(1);
   });
 });

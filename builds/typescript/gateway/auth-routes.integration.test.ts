@@ -82,6 +82,7 @@ vi.mock("../config.js", () => ({
   loadRuntimeConfig: vi.fn(async () => mockRuntimeConfig),
   loadAdapterConfig: vi.fn(async () => mockAdapterConfig),
   loadPreferences: vi.fn(async () => mockPreferences),
+  readPreferencesSnapshot: vi.fn(async () => ({ raw: JSON.stringify(mockPreferences), preferences: mockPreferences })),
   ensureMemoryLayout: vi.fn(async () => {}),
   ensureSystemAppConfig: vi.fn(async () => ({
     path: "/tmp/app-config.json",
@@ -90,7 +91,7 @@ vi.mock("../config.js", () => ({
     installLocation: "local",
     updated: false,
   })),
-  readBootstrapPrompt: vi.fn(async () => "You are a test bootstrap prompt."),
+  buildBootstrapPrompt: vi.fn(() => "You are a test bootstrap prompt."),
   savePreferences: vi.fn(async (_memoryRoot: string, nextPreferences: Preferences) => {
     if (
       mockSavePreferencesError &&
@@ -102,13 +103,15 @@ vi.mock("../config.js", () => ({
   }),
 }));
 
-vi.mock("../tools.js", () => ({
+vi.mock("../tools.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../tools.js")>(),
   discoverTools: vi.fn(async () => []),
 }));
 
 vi.mock("../git.js", () => ({
   ensureGitReady: vi.fn(async () => {}),
   commitMemoryChange: commitMemoryChangeMock,
+  commitMemorySnapshot: vi.fn(async () => {}),
   exportMemoryArchive: vi.fn(async (_memoryRoot: string, destinationPath: string) => {
     await mkdir(path.dirname(destinationPath), { recursive: true });
     await writeFile(destinationPath, "backup", "utf8");
@@ -132,9 +135,10 @@ vi.mock("./memory-backup-scheduler.js", () => ({
 }));
 
 import { buildServer } from "./server.js";
+import { discoverTools } from "../tools.js";
 import {
   loadPreferences as loadPreferencesConfigMock,
-  readBootstrapPrompt as readBootstrapPromptConfigMock,
+  buildBootstrapPrompt as buildBootstrapPromptConfigMock,
 } from "../config.js";
 import { resolveProviderCredentialForStartup } from "../secrets/resolver.js";
 import { initializeMasterKey, loadMasterKey } from "../secrets/key-provider.js";
@@ -492,6 +496,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     vi.mocked(resolveProviderCredentialForStartup).mockReset();
     vi.mocked(resolveProviderCredentialForStartup).mockResolvedValue(undefined);
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it("rejects unauthenticated logout requests", async () => {
@@ -1215,10 +1220,12 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(parseJson<{ error: string }>(response.body).error).toBe("Unauthorized");
   });
 
-  it("reads and updates the root agent owner overlay", async () => {
+  it("serves managed agent instructions and preserves a retired owner overlay", async () => {
     context = await createTestServer({ authMode: "local-owner" });
     const memoryRoot = path.join(context.tempRoot, "memory");
     await writeFile(path.join(memoryRoot, "AGENT.md"), "# BrainDrive Agent\n\nManaged default.\n", "utf8");
+    const overlay = path.join(memoryRoot, "AGENT-user.md");
+    await writeFile(overlay, "Use concise answers.\n", "utf8");
 
     const readResponse = await context.app.inject({
       method: "GET",
@@ -1227,28 +1234,37 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     });
 
     expect(readResponse.statusCode).toBe(200);
-    expect(parseJson<{ managed_content: string; overlay_content: string | null }>(readResponse.body)).toEqual({
+    expect(parseJson<{ managed_content: string }>(readResponse.body)).toEqual({
       managed_content: "# BrainDrive Agent\n\nManaged default.\n",
-      overlay_content: null,
     });
 
-    vi.mocked(readBootstrapPromptConfigMock).mockClear();
+    const index = "# Your pages\n\n- Finance: Organize your finances. Goals: not yet. Plan: not yet. Journal: not yet.\n";
+    await mkdir(path.join(memoryRoot, "me"), { recursive: true });
+    await writeFile(path.join(memoryRoot, "me", "pages.md"), index, "utf8");
+    const readWithIndex = await context.app.inject({
+      method: "GET",
+      url: "/agent",
+      headers: localOwnerAdminHeaders(),
+    });
+    expect(readWithIndex.statusCode).toBe(200);
+    expect(parseJson<{ pages_index: string }>(readWithIndex.body).pages_index).toBe(index);
+
     const updateResponse = await context.app.inject({
       method: "PUT",
       url: "/agent",
       headers: localOwnerAdminHeaders(),
       payload: {
-        overlay_content: "Use concise answers.\n",
+        overlay_content: "Replace the existing instructions.\n",
       },
     });
 
-    expect(updateResponse.statusCode).toBe(200);
-    await expect(readFile(path.join(memoryRoot, "AGENT-user.md"), "utf8")).resolves.toBe("Use concise answers.\n");
-    expect(readBootstrapPromptConfigMock).not.toHaveBeenCalled();
+    expect(updateResponse.statusCode).toBe(404);
+    await expect(readFile(overlay, "utf8")).resolves.toBe("Use concise answers.\n");
   });
 
   it("uses the request-time bootstrap prompt for message model requests", async () => {
-    vi.mocked(readBootstrapPromptConfigMock).mockResolvedValueOnce("Today's date is 2026-06-30.\n");
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "32768");
+    vi.mocked(buildBootstrapPromptConfigMock).mockReturnValueOnce("Today's date is 2026-06-30.\n");
     context = await createTestServer({
       authMode: "local-owner",
       adapterConfig: {
@@ -1259,8 +1275,8 @@ describe("gateway auth route integration", { concurrent: false }, () => {
       },
     });
 
-    vi.mocked(readBootstrapPromptConfigMock).mockReset();
-    vi.mocked(readBootstrapPromptConfigMock).mockResolvedValue("Today's date is 2026-07-03.\n");
+    vi.mocked(buildBootstrapPromptConfigMock).mockReset();
+    vi.mocked(buildBootstrapPromptConfigMock).mockReturnValue("Today's date is 2026-07-03.\n");
 
     type ProviderRequestBody = { messages?: Array<{ role: string; content?: string }> };
     let providerRequestBody: ProviderRequestBody | null = null;
@@ -1293,7 +1309,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(readBootstrapPromptConfigMock).toHaveBeenCalledWith(path.join(context.tempRoot, "memory"));
+    expect(buildBootstrapPromptConfigMock).toHaveBeenCalledWith();
     expect(providerRequestBody).not.toBeNull();
     const capturedProviderRequestBody = providerRequestBody as unknown as ProviderRequestBody;
     expect(capturedProviderRequestBody.messages?.[0]).toMatchObject({
@@ -1303,7 +1319,129 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(capturedProviderRequestBody.messages?.[0]?.content).not.toContain("2026-06-30");
   });
 
+  it("keeps full messages in history, selects whole turns for the current model, and stops before dispatch when required", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", undefined);
+    vi.stubEnv("BRAINDRIVE_CONTEXT_RESPONSE_HEADROOM_TOKENS", "512");
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: { base_url: "https://provider.example/v1", model: "large", api_key_env: "TEST_API_KEY" },
+    });
+    mockPreferences = { ...mockPreferences, active_provider_profile: "fixture" };
+    const dispatched: Array<{ model: string; messages: Array<{ role: string; content: string }> }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (String(url).endsWith("/models")) {
+        return Response.json({ data: [
+          { id: "large", context_length: 32768 }, { id: "small", context_length: 4096 },
+        ] });
+      }
+      dispatched.push(JSON.parse(String(init?.body)));
+      return streamingProviderResponse("Saved reply.");
+    }));
+    const send = (content: string, conversation?: string) => context!.app.inject({
+      method: "POST",
+      url: "/message",
+      headers: { ...localOwnerAdminHeaders(), ...(conversation ? { "x-conversation-id": conversation } : {}) },
+      payload: { content },
+    });
+
+    const ownerText = "first ".repeat(3_200) + "END OF OWNER MESSAGE";
+    const first = await send(ownerText);
+    expect(first.body).toContain("event: done");
+    expect(first.body).not.toContain("event: context_notice");
+    expect(dispatched[0]?.messages.at(-1)?.content).toBe(ownerText);
+    const conversation = first.headers["x-conversation-id"] as string;
+
+    mockPreferences = { ...mockPreferences, provider_default_models: { fixture: "small" } };
+    const continued = await send("Continue.", conversation);
+    const noticePosition = continued.body.indexOf("event: context_notice");
+    expect(noticePosition).toBeGreaterThanOrEqual(0);
+    expect(noticePosition).toBeLessThan(continued.body.indexOf("event: text-delta"));
+    expect(continued.body).toContain('"omitted_turn_count":1');
+    expect(dispatched[1]?.model).toBe("small");
+    expect(dispatched[1]?.messages.at(1)).toMatchObject({
+      role: "user", content: expect.stringContaining("END OF OWNER MESSAGE"),
+    });
+    expect(dispatched[1]?.messages.slice(2)).toEqual([{ role: "user", content: "Continue." }]);
+    expect(continued.body).toContain('"action":"summarized"');
+    expect(continued.headers["x-context-window-warning"]).toBeUndefined();
+    const saved = await readFile(path.join(context.tempRoot, "memory", "conversations", conversation + ".md"), "utf8");
+    expect(saved).toContain(ownerText);
+
+    const overflow = await send(ownerText);
+    expect(overflow.body).toContain('"code":"context_overflow"');
+    expect(overflow.body).not.toContain("event: done");
+
+    mockPreferences = { ...mockPreferences, provider_default_models: { fixture: "unknown" } };
+    const unknown = await send("Hello.");
+    expect(unknown.body).toContain('"code":"context_limit_unknown"');
+    expect(dispatched).toHaveLength(2);
+  });
+
+  it("omits older history before a continuation and preserves the full live tool result", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "4096");
+    vi.stubEnv("BRAINDRIVE_CONTEXT_RESPONSE_HEADROOM_TOKENS", "512");
+    const content = "synthetic tool result ".repeat(425);
+    const read = vi.fn(async () => ({ content }));
+    vi.mocked(discoverTools).mockResolvedValueOnce([{
+      name: "read_fixture", description: "Read a synthetic fixture.", readOnly: true,
+      requiresApproval: false, inputSchema: { type: "object" }, execute: read,
+    }]);
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: { base_url: "https://provider.example/v1", model: "fixture-model", api_key_env: "TEST_API_KEY" },
+    });
+    const dispatched: Array<Array<{ role: string; content: string; tool_call_id?: string }>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      dispatched.push(JSON.parse(String(init?.body)).messages);
+      if (dispatched.length === 3) {
+        const tool_calls = [{
+          index: 0, id: "read-1", type: "function",
+          function: { name: "read_fixture", arguments: "{}" },
+        }];
+        return new Response(
+          `data: ${JSON.stringify({ choices: [{ delta: { tool_calls }, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`,
+          { headers: { "content-type": "text/event-stream" } }
+        );
+      }
+      return streamingProviderResponse();
+    }));
+    const send = (content: string, conversation?: string) => context!.app.inject({
+      method: "POST",
+      url: "/message",
+      headers: { ...localOwnerAdminHeaders(), ...(conversation ? { "x-conversation-id": conversation } : {}) },
+      payload: { content },
+    });
+
+    const oldest = "older words ".repeat(640) + "END OF OLDER TURN";
+    const first = await send(oldest);
+    expect(first.body).toContain("event: done");
+    const conversation = first.headers["x-conversation-id"] as string;
+    expect((await send("Keep this recent turn.", conversation)).body).toContain("event: done");
+
+    const continued = await send("Read the fixture.", conversation);
+    expect(continued.body).toContain("event: done");
+    expect(continued.body).not.toContain("event: error");
+    expect(continued.body).toContain('"omitted_turn_count":1');
+    expect(continued.body.indexOf("event: context_notice")).toBeGreaterThan(continued.body.indexOf("event: tool-result"));
+    expect(continued.body.indexOf("event: context_notice")).toBeLessThan(continued.body.indexOf("event: text-delta"));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(dispatched).toHaveLength(4);
+    expect(dispatched[2]?.[1]?.content).toBe(oldest);
+    expect(dispatched[3]?.at(1)?.content).toContain("END OF OLDER TURN");
+    expect(dispatched[3]?.slice(2)).toEqual([
+      { role: "user", content: "Keep this recent turn." },
+      { role: "assistant", content: "Done." },
+      { role: "user", content: "Read the fixture." },
+      expect.objectContaining({ role: "assistant", tool_calls: [expect.objectContaining({ id: "read-1" })] }),
+      { role: "tool", tool_call_id: "read-1", content: JSON.stringify({ status: "ok", output: { content } }) },
+    ]);
+    const saved = await readFile(path.join(context.tempRoot, "memory", "conversations", conversation + ".md"), "utf8");
+    expect(saved).toContain(oldest);
+    expect(saved).toContain(content);
+  });
+
   it("flushes chat headers and records every timing phase before a delayed provider delta", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "32768");
     const previousTiming = process.env.BRAINDRIVE_CHAT_TIMING;
     const previousAuditSink = process.env.PAA_AUDIT_FILE_SINK_ENABLED;
     process.env.BRAINDRIVE_CHAT_TIMING = "1";
@@ -1925,6 +2063,105 @@ describe("gateway auth route integration", { concurrent: false }, () => {
       status: "provisioned",
       checkout_pending: true,
     });
+  });
+
+  it.each([
+    [200, { checkout_url: "https://checkout.stripe.com@untrusted.example.test/pay" }, 502, "checkout_invalid_link"],
+    [403, { detail: { code: "account_suspended", message: "upstream-private-detail" } }, 403, "account_suspended"],
+    [429, { detail: "upstream-private-detail" }, 429, "checkout_rate_limited"],
+  ])("leaves checkout inactive when the hosted session fails with %s", async (upstreamStatus, body, status, code) => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL) => {
+      if (String(url).endsWith("/credits/key/provision")) {
+        return Response.json({
+          api_key: "sk-checkout-test",
+          key_id: "token-checkout",
+          key_hash: "hash-checkout",
+          status: "active",
+        });
+      }
+      return Response.json(body, { status: upstreamStatus });
+    }));
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/credits/checkout",
+      headers: localOwnerAdminHeaders(),
+      payload: { amount: 5, email: "owner@example.com" },
+    });
+
+    expect(response.statusCode).toBe(status);
+    expect(parseJson(response.body)).toMatchObject({ code });
+    expect(response.body).not.toContain("upstream-private-detail");
+    expect(response.body).not.toContain("untrusted.example.test");
+    expect(mockPreferences.braindrive_models_key?.checkout_pending).toBe(false);
+    await expect(readVaultSecret("provider/ai-gateway/api_key")).resolves.toBe("sk-checkout-test");
+  });
+
+  it("discards a checkout link if the bound key changed while it was created", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    const secretRef = "provider/ai-gateway/api_key";
+    await writeVaultSecret(secretRef, "sk-original-checkout-key");
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL) => {
+      if (String(url).endsWith("/credits/status")) return Response.json({});
+      await writeVaultSecret(secretRef, "sk-replacement-checkout-key");
+      return Response.json({ checkout_url: "https://checkout.stripe.com/c/pay_old_key" });
+    }));
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/credits/checkout",
+      headers: localOwnerAdminHeaders(),
+      payload: { amount: 5, email: "owner@example.com" },
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(parseJson(response.body)).toMatchObject({ code: "checkout_key_changed" });
+    expect(response.body).not.toContain("pay_old_key");
+    expect(mockPreferences.braindrive_models_key?.checkout_pending).toBeFalsy();
+    await expect(readVaultSecret(secretRef)).resolves.toBe("sk-replacement-checkout-key");
+  });
+
+  it("returns a checkout-specific timeout when the hosted request stalls", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    const checkoutDeadline = new AbortController();
+    const deadline = vi.spyOn(AbortSignal, "timeout").mockReturnValue(checkoutDeadline.signal);
+    const hostedStarted = createDeferred<void>();
+    vi.stubGlobal("fetch", vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      expect(init?.signal).toBe(checkoutDeadline.signal);
+      return new Promise<Response>((_, reject) => {
+        checkoutDeadline.signal.addEventListener("abort", () => reject(checkoutDeadline.signal.reason), { once: true });
+        hostedStarted.resolve(undefined);
+      });
+    }));
+
+    try {
+      const response = context.app.inject({
+        method: "POST",
+        url: "/credits/checkout",
+        headers: localOwnerAdminHeaders(),
+        payload: { amount: 5, email: "owner@example.com" },
+      }).then((result) => result);
+      await hostedStarted.promise;
+      checkoutDeadline.abort();
+
+      const result = await response;
+      expect(deadline).toHaveBeenCalledWith(25_000);
+      expect(result.statusCode).toBe(504);
+      expect(parseJson(result.body)).toMatchObject({ code: "checkout_timeout" });
+      expect(mockPreferences.braindrive_models_key?.checkout_pending).toBeFalsy();
+    } finally {
+      deadline.mockRestore();
+    }
   });
 
   it("returns honest live Models diagnostics without exposing credentials", async () => {
@@ -2952,6 +3189,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
   });
 
   it("vaults and records a claim key before using it as the hosted bearer, then returns only safe exact results", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "32768");
     context = await createTestServer({
       authMode: "local-owner",
       adapterConfig: brainDriveModelsAdapterConfig(),
@@ -3485,6 +3723,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
   });
 
   it("preserves a later explicit provider when a deferred claim completes and routes the next message to it", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "32768");
     context = await createTestServer({
       authMode: "local-owner",
       adapterConfig: providerActivationAdapterConfig(),
@@ -4110,6 +4349,19 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(body.logout_required).toBe(true);
     const setCookieHeader = response.headers["set-cookie"];
     expect(typeof setCookieHeader === "string" ? setCookieHeader : "").toContain("Max-Age=0");
+
+    const oldSession = await context.app.inject({
+      method: "GET",
+      url: "/session",
+      headers: { authorization: `Bearer ${tokenPayload.access_token}` },
+    });
+    expect(oldSession.statusCode).toBe(401);
+    const signIn = await context.app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: { identifier: "owner", password: "password123" },
+    });
+    expect(signIn.statusCode).toBe(200);
   });
 
   it("round-trips memory backup save then restore through the settings API", async () => {

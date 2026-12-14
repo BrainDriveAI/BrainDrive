@@ -25,6 +25,10 @@ export type ModelResponse = {
   cost?: CostMetadata;
 };
 
+export type ModelCompletionRequest = Pick<GatewayEngineRequest, "messages" | "metadata"> & {
+  context_data?: { type: "text"; text: string }[];
+};
+
 export type ModelAdapterCallOptions = {
   promptAudit?: {
     recorder: PromptAuditRecorder;
@@ -54,14 +58,14 @@ export type ProviderModel = {
 
 export interface ModelAdapter {
   complete(
-    request: GatewayEngineRequest,
+    request: ModelCompletionRequest,
     tools: ToolDefinition[],
     options?: ModelAdapterCallOptions
   ): Promise<ModelResponse>;
   completeStream?(
-    request: GatewayEngineRequest,
+    request: ModelCompletionRequest,
     tools: ToolDefinition[],
     options?: ModelAdapterCallOptions
   ): AsyncIterable<ModelStreamChunk>;
-  listModels?(): Promise<ProviderModel[]>;
+  listModels?(signal?: AbortSignal): Promise<ProviderModel[]>;
 }

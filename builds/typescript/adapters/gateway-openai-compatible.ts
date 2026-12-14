@@ -2,13 +2,20 @@ import { z } from "zod";
 
 import type { GatewayEngineRequestInput, GatewayAdapter, GatewayMessageNormalizationResult } from "./gateway-base.js";
 import type { StreamEvent } from "../contracts.js";
+import { expertCreationContext } from "../expert-creation-context.js";
 
 const messageRequestSchema = z.object({
   content: z.string().min(1),
+  retry_failure_id: z.uuid().optional(),
   metadata: z
     .object({
       client: z.string().min(1).optional(),
       project: z.string().min(1).optional(),
+      expert_skill_action: z.object({
+        page_id: z.uuid(),
+        name: z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u).optional(),
+      }).strict().optional(),
+      expert_creation: expertCreationContext.optional(),
       interface_context: z
         .object({
           location: z.enum(["your-agent", "page"]),
@@ -56,17 +63,19 @@ export class OpenAICompatibleGatewayAdapter implements GatewayAdapter {
         content: parsedBody.data.content,
         ...(parsedBody.data.metadata ? { metadata: parsedBody.data.metadata } : {}),
         ...(requestedConversationId ? { requestedConversationId } : {}),
+        ...(parsedBody.data.retry_failure_id ? { retryFailureId: parsedBody.data.retry_failure_id } : {}),
       },
     };
   }
 
   buildEngineRequest(input: GatewayEngineRequestInput) {
+    const { expert_skill_action: _ownerAction, ...clientContext } = input.clientMetadata ?? {};
     return {
       messages: input.messages,
       metadata: {
         correlation_id: input.correlationId,
         conversation_id: input.conversationId,
-        ...(input.clientMetadata ? { client_context: input.clientMetadata } : {}),
+        ...(input.clientMetadata ? { client_context: clientContext } : {}),
       },
     };
   }

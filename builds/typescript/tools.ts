@@ -5,9 +5,11 @@ import { exportMemory } from "./memory/export.js";
 import { getMemoryHistory } from "./memory/history.js";
 import { resolveMemoryPath } from "./memory/paths.js";
 import { fileOpsTools } from "./memory-tools/file-ops/server.js";
+import { pageWorkTools } from "./memory-tools/file-ops/page-work.js";
 import { loadMcpServers } from "./mcp/config.js";
 import { discoverMcpToolDefinitions } from "./mcp/registry.js";
 import { projectTools } from "./tools/project-tools.js";
+import { remainingAmountTool, totalAmountTool } from "./tools/remaining-amount.js";
 
 export async function discoverTools(rootDir: string, memoryRoot: string, toolSources: string[]): Promise<ToolDefinition[]> {
   const tools: ToolDefinition[] = [];
@@ -16,7 +18,9 @@ export async function discoverTools(rootDir: string, memoryRoot: string, toolSou
     "memory-tools/file-ops/server.ts": () => fileOpsTools(),
     "builtin/auth-tools": () => [authWhoamiTool(), authCheckTool(), authExportTool(memoryRoot)],
     "builtin/memory-tools": () => [memoryHistoryTool(memoryRoot), memoryExportTool(memoryRoot)],
+    "builtin/page-work-tools": pageWorkTools,
     "builtin/project-tools": () => projectTools(),
+    "builtin/remaining-amount": () => [remainingAmountTool(), totalAmountTool()],
   };
 
   for (const source of toolSources) {

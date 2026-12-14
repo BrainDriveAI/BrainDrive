@@ -65,7 +65,7 @@ describe("project chat context", () => {
 
     expect(context).toContain("## Active Project");
     expect(context).toContain("You are currently in the **finance** project.");
-    expect(context).toContain("Read AGENT.md first if present, then AGENT-user.md if present.");
+    expect(context).toContain("Read documents/finance/AGENT.md first if present, then documents/finance/AGENT-user.md if present.");
     expect(context).toContain("Use this project's other instruction files according to its AGENT.md.");
     expect(context).toContain("documents/finance/dummy-statement.md");
     expect(context).not.toContain("documents/finance/budget");
@@ -131,7 +131,7 @@ describe("project chat context", () => {
     ]);
 
     expect(context).toContain("You are currently in the **career** project.");
-    expect(context).toContain("Read AGENT.md first if present, then AGENT-user.md if present.");
+    expect(context).toContain("Read documents/career/AGENT.md first if present, then documents/career/AGENT-user.md if present.");
     expect(context).toContain("Use this project's other instruction files according to its AGENT.md.");
     expect(context).toContain("documents/career/spec.md");
     expect(context).toContain("documents/career/plan.md");

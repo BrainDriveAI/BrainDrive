@@ -25,7 +25,12 @@ function Require-Command {
 
 function New-MasterKeyB64 {
   $bytes = New-Object byte[] 32
-  [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+  $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try {
+    $generator.GetBytes($bytes)
+  } finally {
+    $generator.Dispose()
+  }
   return [Convert]::ToBase64String($bytes)
 }
 
@@ -170,9 +175,9 @@ Write-Host "Paste your OpenRouter API key when prompted."
 Write-Step "Initializing memory layout (secret_ref profile)"
 $initMemoryRoot = Resolve-AbsolutePath -PathValue $MemoryRoot
 $initLibraryRoot = Resolve-AbsolutePath -PathValue $LibraryPath
-& npm run memory:init -- --memory-root $initMemoryRoot --profile openrouter-secret-ref --seed-default-projects
+& npm run memory:init -- --memory-root $initMemoryRoot --profile openrouter-secret-ref
 if ($initLibraryRoot -ne $initMemoryRoot) {
-  & npm run memory:init -- --memory-root $initLibraryRoot --profile openrouter-secret-ref --seed-default-projects
+  & npm run memory:init -- --memory-root $initLibraryRoot --profile openrouter-secret-ref
 }
 
 Write-Step "Checking secrets status"

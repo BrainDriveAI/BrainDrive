@@ -41,12 +41,6 @@ function parseArgs(argv: string[]): CliOptions {
         index += 1;
         break;
       }
-      case "--seed-default-projects":
-        initOptions.seedDefaultProjects = true;
-        break;
-      case "--no-seed-default-projects":
-        initOptions.seedDefaultProjects = false;
-        break;
       case "--force":
         initOptions.force = true;
         break;
@@ -88,8 +82,6 @@ function printHelp(): void {
       "Options:",
       "  --memory-root <path>            Target memory root (default: PAA_MEMORY_ROOT or ./your-memory)",
       "  --profile <local-dev|openrouter-secret-ref>",
-      "  --seed-default-projects         Seed default onboarding projects (default behavior)",
-      "  --no-seed-default-projects      Skip default project seeding",
       "  --force                         Allow force updates where supported",
       "  --dry-run                       Report planned changes without writing",
       "  --help, -h                      Show help",

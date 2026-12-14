@@ -1,70 +1,21 @@
-import { ROOT_AGENT_PROJECT_ID, canonicalizeRootAgentProjectId } from "@/lib/rootAgent";
+import { isRootAgentProjectId } from "@/lib/rootAgent";
+import type { ExpertWelcome } from "@/types/ui";
 
-type ProjectIntro = {
-  heading: string;
-  description: string;
-  cta?: string;
-  suggestions?: string[];
-};
-
-const PROJECT_INTROS: Record<string, ProjectIntro> = {
-  [ROOT_AGENT_PROJECT_ID]: {
-    heading: "Welcome to BrainDrive",
-    description:
-      "Pick something on your mind right now — a goal, a problem, a decision — and let's make progress on it in the next five minutes.",
-    suggestions: [
-      "I want to get my finances in order",
-      "I'm thinking about changing careers",
-      "My fitness has slipped and I want a plan",
-      "Help me think through a tough conversation"
-    ]
-  },
-  finance: {
-    heading: "Let's get your finances organized",
-    description:
-      "We'll spend about 5 minutes figuring out where you are and where you want to be. Then we'll build a spec and action plan together.",
-    cta: "Let's get started"
-  },
-  fitness: {
-    heading: "Let's build a plan for your health",
-    description:
-      "We'll spend about 5 minutes talking through your situation and goals. Then we'll put together a spec and action plan.",
-    cta: "Let's get started"
-  },
-  career: {
-    heading: "Let's map out your career",
-    description:
-      "We'll spend about 5 minutes on what's happening and what you're aiming for. Then we'll build a strategy together.",
-    cta: "Let's get started"
-  },
-  relationships: {
-    heading: "Let's invest in the people who matter",
-    description:
-      "We'll spend about 5 minutes on what's on your mind. Then we'll put together a plan to make progress.",
-    cta: "Let's get started"
-  },
-  "new-project": {
-    heading: "What are you working on?",
-    description:
-      "Tell me what this is about. We'll spend a few minutes getting clear on the goal, then build a spec and plan together.",
-    cta: "Let's figure it out"
-  }
-};
-
-const DEFAULT_INTRO: ProjectIntro = {
-  heading: "What would you like to work on?",
-  description:
-    "Tell me what's on your mind and I'll help you make progress.",
-  cta: "Let's get started"
-};
+const YOUR_AGENT_SUGGESTIONS = [
+  "I want to get my finances in order",
+  "I'm thinking about changing careers",
+  "My fitness has slipped and I want a plan",
+  "Help me think through a tough conversation"
+];
 
 type EmptyStateProps = {
   projectId?: string | null;
+  expertWelcome?: ExpertWelcome;
   onSuggestionClick?: (suggestion: string) => void;
 };
 
-export default function EmptyState({ projectId, onSuggestionClick }: EmptyStateProps) {
-  const intro = (projectId && PROJECT_INTROS[canonicalizeRootAgentProjectId(projectId)]) || DEFAULT_INTRO;
+export default function EmptyState({ projectId, expertWelcome, onSuggestionClick }: EmptyStateProps) {
+  const isYourAgent = isRootAgentProjectId(projectId);
 
   return (
     <div
@@ -77,17 +28,19 @@ export default function EmptyState({ projectId, onSuggestionClick }: EmptyStateP
         className="mb-6 h-10 w-auto opacity-40"
       />
 
-      <h2 className="text-center font-heading text-lg font-medium text-bd-text-heading">
-        {intro.heading}
+      <h2 className="max-w-full break-words text-center font-heading text-lg font-medium text-bd-text-heading">
+        {isYourAgent ? "Welcome to BrainDrive" : expertWelcome?.title ?? "What would you like to work on?"}
       </h2>
 
-      <p className="mt-2 max-w-[400px] text-center text-sm text-bd-text-muted">
-        {intro.description}
+      <p className="mt-2 w-full max-w-[400px] break-words text-center text-sm text-bd-text-muted">
+        {isYourAgent
+          ? "Pick something on your mind right now — a goal, a problem, a decision — and let's make progress on it in the next five minutes."
+          : expertWelcome?.description ?? "Tell me what's on your mind and I'll help you make progress."}
       </p>
 
-      {intro.suggestions ? (
+      {isYourAgent ? (
         <div className="mt-8 flex flex-wrap justify-center gap-2">
-          {intro.suggestions.map((suggestion) => (
+          {YOUR_AGENT_SUGGESTIONS.map((suggestion) => (
             <button
               key={suggestion}
               type="button"
@@ -98,15 +51,16 @@ export default function EmptyState({ projectId, onSuggestionClick }: EmptyStateP
             </button>
           ))}
         </div>
-      ) : intro.cta ? (
-        <button
-          type="button"
-          onClick={() => onSuggestionClick?.(intro.cta!)}
-          className="mt-8 rounded-xl bg-bd-amber px-6 py-3 text-sm font-medium text-bd-bg-primary transition-colors duration-200 hover:bg-bd-amber-hover"
-        >
-          {intro.cta}
+      ) : expertWelcome?.opening_question ? (
+        <p className="mt-6 max-w-[400px] break-words text-center text-base font-medium text-bd-text-primary">
+          {expertWelcome.opening_question}
+        </p>
+      ) : (
+        <button type="button" onClick={() => onSuggestionClick?.("Let's get started")}
+          className="mt-8 rounded-xl bg-bd-amber px-6 py-3 text-sm font-medium text-bd-bg-primary transition-colors hover:bg-bd-amber-hover">
+          Let's get started
         </button>
-      ) : null}
+      )}
     </div>
   );
 }

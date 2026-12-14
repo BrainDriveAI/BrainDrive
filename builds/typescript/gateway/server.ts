@@ -5,16 +5,18 @@ import { mkdtemp, open as openFile, readFile, rm, stat, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
-import type { FastifyReply } from "fastify";
+import type { FastifyReply, FastifyRequest, RouteHandlerMethod } from "fastify";
 import { z } from "zod";
 
 import { createGatewayAdapter } from "../adapters/gateway.js";
+import { canonicalizeRootAgentProjectId, ROOT_AGENT_CANONICAL_ID } from "../memory/root-agent.js";
 import {
   createModelAdapter,
   resolveAdapterConfigForPreferences,
   resolveEffectiveAdapterConfig,
 } from "../adapters/index.js";
-import type { ProviderModel } from "../adapters/base.js";
+import type { ModelAdapter, ProviderModel } from "../adapters/base.js";
+import { contextBudgetError, readContextLimit, resolveContextWindowSettings } from "../context-budget.js";
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import { authMiddleware } from "../auth/middleware.js";
 import { createLocalPaaAuthService } from "../auth/policy.js";
@@ -37,12 +39,14 @@ import {
   loadPreferences,
   loadRuntimeConfig,
   ensureMemoryLayout,
-  readBootstrapPrompt,
+  buildBootstrapPrompt,
+  readPreferencesSnapshot,
   savePreferences,
 } from "../config.js";
 import type {
   AdapterConfig,
   ApprovalMode,
+  ApprovalRequest,
   ClientMessageRequest,
   ConversationDetail,
   ConversationMessage,
@@ -55,22 +59,25 @@ import { runAgentLoop, type ToolExecutionGuard } from "../engine/loop.js";
 import { classifyProviderError } from "../engine/errors.js";
 import { formatSseEvent } from "../engine/stream.js";
 import { ToolExecutor } from "../engine/tool-executor.js";
-import { commitMemoryChange, ensureGitReady } from "../git.js";
+import { ensureGitReady, withWorkFileLock, WorkFileConflictError } from "../git.js";
 import { auditLog, auditLogRequired, configureAuditFileSink, disableAuditFileSink } from "../logger.js";
 import { ensureAuthState, saveAuthState } from "../memory/auth-state.js";
 import type { ConversationRepository } from "../memory/conversation-repository.js";
+import { createConversationRecallTool } from "../memory-tools/conversation-recall.js";
 import { MarkdownConversationStore } from "../memory/conversation-store-markdown.js";
-import { exportMemory } from "../memory/export.js";
+import { exportMemoryDownload } from "../memory/export.js";
+import { readYourPages } from "../memory/your-pages.js";
 import { createPromptAuditRecorder } from "../memory/prompt-audit-store.js";
 import { restoreMemoryBackup } from "../memory/backup-restore.js";
 import { importMigrationArchive } from "../memory/migration.js";
+import { resolveMemoryPath } from "../memory/paths.js";
 import {
   createSupportBundle,
   listSupportBundles,
   resolveSupportBundleDownloadPath,
 } from "../memory/support-bundle.js";
 import { discoverTools } from "../tools.js";
-import { ApprovalStore } from "../engine/approval-store.js";
+import { ApprovalStore } from "../auth/approval-store.js";
 import { resolveProviderCredentialForStartup } from "../secrets/resolver.js";
 import { initializeMasterKey, loadMasterKey } from "../secrets/key-provider.js";
 import { resolveSecretsPaths } from "../secrets/paths.js";
@@ -89,18 +96,23 @@ import {
   decideExplicitProviderActivation,
   normalizeProviderActivationRevision,
 } from "./provider-activation.js";
-import { GatewayProjectService, isProjectMetadata, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
+import { ExpertPageFileError, GatewayProjectService, isProjectMetadata, projectFileRevision, ProjectNameConflictError, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
+import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
+import { EXPERT_STARTER_PATH, writeMemoryFileAtomically } from "../memory/expert-setup.js";
+import { createModelSettingsHistory } from "./model-settings-history.js";
+import { ToolExecutionFailure } from "../tool-error.js";
+import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
+import { createExpertBuilderContextTool } from "../memory-tools/expert-builder-context.js";
+import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
+import { createChatMemoryGuard } from "../memory-tools/chat-policy.js";
+import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { GatewaySkillService } from "./skills.js";
 import { prepareContextWindow, type PreparedContextWindow } from "./context-window.js";
 
 const approvalDecisionSchema = z.object({
-  decision: z.enum(["approved", "denied"]),
-});
-
-const projectCreateSchema = z.object({
-  name: z.string().trim().min(1),
-  icon: z.string().trim().min(1).optional(),
-});
+  decision: z.enum(["approved", "denied", "cancelled"]),
+  reason: z.string().optional(),
+}).strict();
 
 const projectRenameSchema = z.object({
   name: z.string().trim().min(1),
@@ -108,17 +120,13 @@ const projectRenameSchema = z.object({
 
 const fileContentWriteSchema = z.object({
   content: z.string(),
+  expected_revision: z.string().regex(/^[0-9a-f]{64}$/u).optional(),
 });
-
-const rootAgentUpdateSchema = z
-  .object({
-    overlay_content: z.string(),
-  })
-  .strict();
 
 const RETIRED_DOCUMENT_PROCESSING_MESSAGE =
   "Document processing has been retired in this build while BrainDrive redesigns file handling. No file was saved or processed.";
 const CREDITS_STATUS_TIMEOUT_MS = 10_000;
+const CREDITS_CHECKOUT_TIMEOUT_MS = 25_000;
 const BRAINDRIVE_MODELS_DEFAULT_ALIAS = "braindrive-models-default";
 const GATEWAY_PROCESS_STARTED_AT = new Date().toISOString();
 
@@ -367,6 +375,7 @@ export async function buildServer(rootDir = process.cwd()) {
   const tools = await discoverTools(rootDir, runtimeConfig.memory_root, runtimeConfig.tool_sources);
 
   auditLog("startup.phase", { phase: "memory" });
+  const bundledExperts = await loadBundledExperts(rootDir);
   await ensureMemoryLayout(rootDir, runtimeConfig.memory_root);
   await ensureGitReady(runtimeConfig.memory_root);
   const appConfigSync = await ensureSystemAppConfig(
@@ -398,8 +407,8 @@ export async function buildServer(rootDir = process.cwd()) {
       return livePreferencesCache;
     }
   };
-  const saveLivePreferences = async (nextPreferences: Preferences): Promise<void> => {
-    await savePreferences(runtimeConfig.memory_root, nextPreferences);
+  const saveLivePreferences = async (nextPreferences: Preferences, history?: { expected: string; message: string }): Promise<void> => {
+    await savePreferences(runtimeConfig.memory_root, nextPreferences, history);
     livePreferencesCache = nextPreferences;
   };
   let providerIntentMutationTail = Promise.resolve();
@@ -495,14 +504,25 @@ export async function buildServer(rootDir = process.cwd()) {
     }
   });
   const approvalStore = new ApprovalStore();
-  const conversations = new GatewayConversationService(createConversationRepository(runtimeConfig));
-  const projects = new GatewayProjectService(runtimeConfig.memory_root, { rootDir });
+  let discoveredContextLimit: { selection: string; expires: number; limit: Promise<number | undefined> } | undefined;
+  const conversationRepository = createConversationRepository(runtimeConfig);
+  const conversations = new GatewayConversationService(conversationRepository);
+  const projects = new GatewayProjectService(runtimeConfig.memory_root, {
+    rootDir,
+    rememberConversationPage: (conversationId, pageId) => conversations.rememberPage(conversationId, pageId),
+  });
+  const experts = new GatewayExpertService(runtimeConfig.memory_root, projects, bundledExperts);
+  await experts.recoverInterruptedInstalls();
+  if (bundledExperts) {
+    await experts.provisionBundled(bundledExperts, false);
+  }
   const skills = new GatewaySkillService(runtimeConfig.memory_root);
   const signupRateLimiter = new FixedWindowRateLimiter(5, 5 * 60 * 1000);
   const loginRateLimiter = new FixedWindowRateLimiter(10, 5 * 60 * 1000);
   const recoveryRateLimiter = new FixedWindowRateLimiter(5, 5 * 60 * 1000);
   const refreshRateLimiter = new FixedWindowRateLimiter(30, 5 * 60 * 1000);
   const signupBootstrapToken = process.env.PAA_AUTH_BOOTSTRAP_TOKEN?.trim();
+  const signupLocalEdgeBindHost = process.env.PAA_AUTH_LOCAL_EDGE_BIND_HOST;
   const allowFirstSignupFromAnyIp = readBooleanEnv(process.env.PAA_AUTH_ALLOW_FIRST_SIGNUP_ANY_IP, false);
   const persistAuthState = async (nextState: typeof authState): Promise<void> => {
     authState = await saveAuthState(runtimeConfig.memory_root, nextState);
@@ -516,8 +536,13 @@ export async function buildServer(rootDir = process.cwd()) {
         })
       : null;
   const authService = createLocalPaaAuthService(() => authState, runtimeConfig.memory_root);
-  const toolExecutor = new ToolExecutor(tools, { authService, requireDurableAudit: true });
+  const chatMemoryGuard = createChatMemoryGuard(runtimeConfig.memory_root);
+  const listBuilderExperts = async () => {
+    const { projects: current } = await projects.listProjects();
+    return current.filter((page) => page.expert_instance_id).map((page) => page.name);
+  };
   let migrationInProgress = false;
+  let activeMemoryWork = 0;
   // Use an atomic OS lock as well as the in-process flag so a second worker
   // cannot enter memory replacement while another worker is importing.
   const migrationLockPath = path.join(
@@ -528,15 +553,17 @@ export async function buildServer(rootDir = process.cwd()) {
       .slice(0, 24)}.lock`,
   );
   let migrationLockHandle: Awaited<ReturnType<typeof openFile>> | null = null;
-  const acquireMigrationLock = async (): Promise<boolean> => {
-    if (migrationInProgress) return false;
+  const acquireMigrationLock = async (): Promise<"acquired" | "migration_in_progress" | "memory_work_in_progress"> => {
+    if (migrationInProgress) return "migration_in_progress";
+    if (activeMemoryWork > 0) return "memory_work_in_progress";
+    migrationInProgress = true;
     try {
       migrationLockHandle = await openFile(migrationLockPath, "wx", 0o600);
-      migrationInProgress = true;
-      return true;
+      return "acquired";
     } catch (error) {
+      migrationInProgress = false;
       if (error instanceof Error && "code" in error && error.code === "EEXIST") {
-        return false;
+        return "migration_in_progress";
       }
       throw error;
     }
@@ -548,6 +575,26 @@ export async function buildServer(rootDir = process.cwd()) {
     await handle?.close();
     await rm(migrationLockPath, { force: true });
   };
+  function withMemoryWork(handler: RouteHandlerMethod): RouteHandlerMethod {
+    return async function (request, reply) {
+      if (migrationInProgress) {
+        return reply.code(423).send({ error: "migration_in_progress" });
+      }
+      activeMemoryWork += 1;
+      try {
+        return await handler.call(this, request, reply);
+      } finally {
+        activeMemoryWork -= 1;
+      }
+    };
+  }
+  function sendRestoreConflict(reply: FastifyReply, conflict: "migration_in_progress" | "memory_work_in_progress") {
+    return reply.code(409).send({
+      error: conflict === "memory_work_in_progress"
+        ? "Finish or stop the active chat or Expert action, then try restoring Memory again."
+        : conflict,
+    });
+  }
   const memoryBackupScheduler = createMemoryBackupScheduler({
     memoryRoot: runtimeConfig.memory_root,
     isMigrationInProgress: () => migrationInProgress,
@@ -581,6 +628,7 @@ export async function buildServer(rootDir = process.cwd()) {
           ip: clientIpForRequest(request, internalTransportToken),
           headers: request.headers as Record<string, unknown>,
           isBrowserAccess: isBrowserAccessRequest(request.headers, internalTransportToken),
+          localEdgeBindHost: signupLocalEdgeBindHost,
         },
         signupBootstrapToken
       );
@@ -803,7 +851,7 @@ export async function buildServer(rootDir = process.cwd()) {
     reply.code(423).send({ error: "migration_in_progress" });
   });
 
-  app.post("/message", async (request, reply) => {
+  app.post("/message", withMemoryWork(async (request, reply) => {
     const messageRouteStartedAt = performance.now();
     const normalizedRequest = gatewayAdapter.normalizeMessageRequest(request.body, request.headers["x-conversation-id"]);
     if (!normalizedRequest.ok) {
@@ -813,20 +861,57 @@ export async function buildServer(rootDir = process.cwd()) {
 
     const body: ClientMessageRequest = {
       content: normalizedRequest.request.content,
+      retry_failure_id: normalizedRequest.request.retryFailureId,
       ...(normalizedRequest.request.metadata ? { metadata: normalizedRequest.request.metadata } : {}),
     };
     const requestedConversationId = normalizedRequest.request.requestedConversationId;
+    if (body.retry_failure_id && !requestedConversationId) {
+      reply.code(400).send({ error: "Open the original conversation to retry this message." });
+      return;
+    }
+    const conversationId = requestedConversationId ?? randomUUID();
+    return conversations.runTurn(conversationId, async () => {
+      if (reply.raw.destroyed) return;
+      return runMessageTurn(request, reply, body, conversationId, !requestedConversationId, messageRouteStartedAt);
+    });
+  }));
 
-    if (requestedConversationId && !conversations.hasConversation(requestedConversationId)) {
+  async function runMessageTurn(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    body: ClientMessageRequest,
+    conversationId: string,
+    isNew: boolean,
+    messageRouteStartedAt: number,
+  ) {
+    const requestedPageId = isProjectMetadata(body.metadata)
+      ? canonicalizeRootAgentProjectId(body.metadata.project)
+      : null;
+    let storedPageId = isNew ? undefined : conversations.getPage(conversationId);
+    if (storedPageId === null) {
       auditLog("contract.error", {
         route: "/message",
         status: 404,
         reason: "conversation_not_found",
-        conversation_id: requestedConversationId,
+        conversation_id: conversationId,
       });
       reply.code(404).send({ error: "Conversation not found" });
       return;
     }
+    if (!isNew && storedPageId === undefined) {
+      const { projects: activePages } = await projects.listProjects();
+      // A legacy transcript has no page recorded in its frontmatter.
+      const links = activePages.filter((page) => page.conversation_id === conversationId);
+      if (links.length > 1) {
+        return reply.code(409).send({ error: "This older conversation is linked to multiple pages. Start a new chat." });
+      }
+      storedPageId = links[0]?.id ?? ROOT_AGENT_CANONICAL_ID;
+    }
+    if (requestedPageId && storedPageId && requestedPageId !== storedPageId) {
+      return reply.code(409).send({ error: "Open this conversation on its original page, or start a new chat here." });
+    }
+    const pageId = storedPageId ?? requestedPageId ?? ROOT_AGENT_CANONICAL_ID;
+    const projectId = requestedPageId ?? (pageId === ROOT_AGENT_CANONICAL_ID ? null : pageId);
 
     const correlationId = request.paaAuthContext?.correlation_id ?? crypto.randomUUID();
     const chatTimingEnabled = process.env.BRAINDRIVE_CHAT_TIMING === "1";
@@ -842,15 +927,65 @@ export async function buildServer(rootDir = process.cwd()) {
       });
     }
 
-    const { conversationId, message: currentUserMessage } = conversations.persistUserMessage(requestedConversationId, body);
-    const projectId = isProjectMetadata(body.metadata) ? body.metadata.project.trim() : null;
-    if (isProjectMetadata(body.metadata)) {
-      await projects.attachConversation(body.metadata.project.trim(), conversationId);
+    const activePage = projectId ? await projects.getProject(projectId) : null;
+    if (projectId && !activePage) {
+      reply.code(404).send({ error: "Page not found" });
+      return;
     }
+    const currentUserMessage = body.retry_failure_id
+      ? conversations.takeRetry(conversationId, body.retry_failure_id, body.content)
+      : conversations.persistUserMessage(conversationId, body, pageId, isNew);
+    if (!currentUserMessage) {
+      reply.code(409).send({ error: "This message is no longer available to retry. Reopen the conversation to see its current state." });
+      return;
+    }
+    if (activePage) {
+      await projects.attachConversation(activePage.id, conversationId);
+    }
+    const isExpertTurn = activePage?.expert_instance_id !== undefined;
+    const isStarterTurn = activePage?.expert_instance_id === null;
+    let expertContext: Awaited<ReturnType<GatewayExpertService["chatContext"]>> | undefined;
+    const scopedExpertId = activePage?.expert_instance_id ? activePage.id : undefined;
+    if (scopedExpertId) {
+      try {
+        expertContext = await experts.chatContext(scopedExpertId);
+      } catch {
+        reply.code(409).send({ error: "This Expert's package is damaged. Open Page Settings to review it." });
+        return;
+      }
+    }
+    const contextTool = scopedExpertId && expertContext
+      ? createExpertContextTool(scopedExpertId, expertContext, () => experts.sharedGuidance())
+      : undefined;
+    const recallTool = createConversationRecallTool(conversationId, currentUserMessage.id,
+      () => conversationRepository.getConversation(conversationId)?.messages ?? []);
+    const skillSaveContext = expertContext;
+    const chatTools = isStarterTurn
+      ? [createExpertBuilderContextTool(listBuilderExperts, body.metadata?.expert_creation), expertDraftTool(experts, activePage.id)]
+      : [
+          ...tools.filter((tool) => !scopedExpertId || !tool.userReplacement),
+          ...(contextTool ? [contextTool] : []),
+          recallTool,
+          ...(scopedExpertId && skillSaveContext && request.paaAuthContext?.actor.type === "owner"
+            ? createExpertSkillSaveTool(body.metadata?.expert_skill_action, scopedExpertId,
+                (draft) => experts.addChatSkill(scopedExpertId, draft, skillSaveContext.packageRevision))
+            : []),
+          createExpertSkillTool(() => scopedExpertId ? experts.settings(scopedExpertId) : Promise.resolve(null)),
+          expertInstructionChangeTool(experts, scopedExpertId, expertContext),
+          expertFileRestoreTool(projects, scopedExpertId, pageId === ROOT_AGENT_CANONICAL_ID ? modelSettingsHistory : undefined),
+        ];
+    const livePreferences = await loadLivePreferences();
+    const alwaysSend = contextTool
+      ? [contextTool.name, recallTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
+      : undefined;
+    const turnExecutor = new ToolExecutor(chatTools, { authService, requireDurableAudit: true, alwaysSend });
+    const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);
+    const starterInstructions = isStarterTurn ? await experts.starterGuidance() : "";
     const conversationSkillIds = conversations.getConversationSkills(conversationId) ?? [];
     const projectSkillIds = projectId ? (await projects.getProjectSkills(projectId)) ?? [] : [];
-    const systemPrompt = await readBootstrapPrompt(runtimeConfig.memory_root);
-    const promptWithSkills = await skills.composePromptWithSkills(systemPrompt, [...projectSkillIds, ...conversationSkillIds]);
+    const bootstrapPrompt = buildBootstrapPrompt();
+    const skillIds = isExpertTurn ? [] : [...projectSkillIds, ...conversationSkillIds];
+    const promptWithSkills = await skills.composePromptWithSkills("", skillIds);
 
     auditLog("skills.apply", {
       conversation_id: conversationId,
@@ -860,21 +995,62 @@ export async function buildServer(rootDir = process.cwd()) {
       truncated: promptWithSkills.truncated,
     });
 
-    // Inject project context so the AI knows which project it's operating in.
-    // Without this, the AI sees the base prompt but doesn't know which project
-    // files to read — it would read all projects and behave like the root agent.
-    const projectFiles = projectId ? (await projects.listProjectFiles(projectId))?.files ?? [] : [];
-    const projectContext = projectId
+    // The Expert context tool supplies the installed instructions and owner files on request.
+    const projectFiles = projectId && !contextTool ? (await projects.listProjectFiles(projectId))?.files ?? [] : [];
+    // The empty Starter page has no project files or instructions to load.
+    const projectContext = projectId && !contextTool && (!isStarterTurn || projectFiles.length > 0)
       ? buildProjectChatContext(projectId, projectFiles)
       : "";
-    const finalPrompt = promptWithSkills.prompt + projectContext;
+    const starterGuidance = !isStarterTurn && !contextTool && existsSync(starterFile)
+      ? `\n\nWhen the owner asks to create or change an Expert, use memory_read on ${EXPERT_STARTER_PATH} for the shared BrainDrive Starter guidance. Follow the host's available actions and approval rules.`
+      : "";
+    const finalPrompt = promptWithSkills.prompt + projectContext + starterGuidance +
+      (starterInstructions ? `\n\n# BrainDrive Starter\n${starterInstructions}` : "");
 
-    const contextWindow = await prepareContextWindow({
-      memoryRoot: runtimeConfig.memory_root,
-      conversationId,
-      correlationId,
-      messages: conversations.buildConversationMessages(conversationId, finalPrompt),
-      tools: toolExecutor.listTools(request.authContext),
+    const liveAdapterConfig = resolveEffectiveAdapterConfig(adapterConfig, livePreferences);
+    let modelAdapter: ModelAdapter | undefined;
+    let providerSetupError: unknown;
+    try {
+      const liveProviderCredential = await resolveProviderCredentialForStartup(
+        runtimeConfig.provider_adapter,
+        liveAdapterConfig,
+        livePreferences
+      );
+      if (liveProviderCredential) {
+        auditLog("secret.resolve", {
+          provider_id: liveProviderCredential.providerId,
+          provider_profile: livePreferences.active_provider_profile ?? adapterConfig.default_provider_profile,
+          source: liveProviderCredential.source,
+          secret_ref: liveProviderCredential.secretRef,
+        });
+      }
+      modelAdapter = createModelAdapter(runtimeConfig.provider_adapter, adapterConfig, livePreferences, {
+        apiKey: liveProviderCredential?.apiKey,
+      });
+    } catch (error) {
+      providerSetupError = error;
+    }
+
+    let modelContextLimit = readContextLimit(liveAdapterConfig.model_context_limits?.[liveAdapterConfig.model]);
+    if (!modelContextLimit && !readContextLimit(process.env.BRAINDRIVE_CONTEXT_WINDOW_TOKENS) && modelAdapter?.listModels) {
+      const selection = JSON.stringify([
+        livePreferences.active_provider_profile ?? adapterConfig.default_provider_profile, liveAdapterConfig.base_url, liveAdapterConfig.model,
+      ]);
+      if (discoveredContextLimit?.selection !== selection || discoveredContextLimit.expires <= Date.now()) {
+        const limit = modelAdapter.listModels(AbortSignal.timeout(1_500)).then((models) =>
+          readContextLimit(models.find(({ id }) => id === liveAdapterConfig.model)?.context_length),
+        ).catch(() => undefined);
+        discoveredContextLimit = { selection, expires: Date.now() + 60_000, limit };
+      }
+      modelContextLimit = await discoveredContextLimit.limit;
+    }
+    const contextBudget = resolveContextWindowSettings(modelContextLimit);
+    const fullContext = conversations.buildConversationMessages(conversationId, finalPrompt);
+    const contextWindow = prepareContextWindow({
+      settings: contextBudget,
+      messages: fullContext,
+      bootstrapPrompt,
+      tools: turnExecutor.listTools(request.authContext),
     });
 
     auditLog("context.window", {
@@ -887,9 +1063,7 @@ export async function buildServer(rootDir = process.cwd()) {
       warning_threshold: contextWindow.usage.threshold,
       dropped_units: contextWindow.usage.droppedUnits,
       dropped_messages: contextWindow.usage.droppedMessages,
-      summary_applied: contextWindow.usage.summaryApplied,
-      summary_artifact_path: contextWindow.usage.summaryArtifactPath,
-      summary_artifact_write_error: contextWindow.usage.summaryArtifactWriteError,
+      failure: contextWindow.failure,
     });
 
     const engineRequest = gatewayAdapter.buildEngineRequest({
@@ -899,8 +1073,8 @@ export async function buildServer(rootDir = process.cwd()) {
       ...(body.metadata ? { clientMetadata: body.metadata } : {}),
     });
     engineRequest.auth_context = request.paaAuthContext;
+    if (contextWindow.summary) engineRequest.context_summary = contextWindow.summary;
 
-    const livePreferences = await loadLivePreferences();
     const promptAuditRecorder = createPromptAuditRecorder({
       memoryRoot: runtimeConfig.memory_root,
       preferences: livePreferences,
@@ -911,7 +1085,7 @@ export async function buildServer(rootDir = process.cwd()) {
     await promptAuditRecorder?.append("prompt_audit.trace_started", {
       route: "/message",
       project_id: projectId,
-      requested_conversation_id: requestedConversationId ?? null,
+      requested_conversation_id: isNew ? null : conversationId,
       enabled_detail: promptAuditRecorder.detail,
     });
     await promptAuditRecorder?.append("prompt_audit.assembly", await buildPromptAuditAssembly({
@@ -925,7 +1099,8 @@ export async function buildServer(rootDir = process.cwd()) {
       requestedProjectSkillIds: projectSkillIds,
       requestedConversationSkillIds: conversationSkillIds,
       promptWithSkills,
-      finalSystemPrompt: contextWindow.messages[0]?.role === "system" ? contextWindow.messages[0].content : finalPrompt,
+      bootstrapPrompt,
+      finalSystemPrompt: bootstrapPrompt + (contextWindow.messages[0]?.role === "system" ? contextWindow.messages[0].content : finalPrompt),
       contextWindow,
       engineRequest,
       includeSourceSnapshots: promptAuditRecorder.preferences.include_source_snapshots,
@@ -933,21 +1108,11 @@ export async function buildServer(rootDir = process.cwd()) {
 
     const streamHeaders: Record<string, string> = {
       ...buildDesktopCorsHeaders(request.headers.origin, desktopCorsOrigin, Boolean(desktopApiToken)),
-      "content-type": "text/event-stream",
+      "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-cache",
       connection: "keep-alive",
       "x-conversation-id": conversationId,
     };
-    if (contextWindow.warning) {
-      streamHeaders["x-context-window-warning"] = "1";
-      streamHeaders["x-context-window-estimated-tokens"] = String(contextWindow.warning.estimated_tokens);
-      streamHeaders["x-context-window-budget-tokens"] = String(contextWindow.warning.budget_tokens);
-      streamHeaders["x-context-window-ratio"] = String(contextWindow.warning.ratio);
-      streamHeaders["x-context-window-threshold"] = String(contextWindow.warning.threshold);
-      streamHeaders["x-context-window-managed"] = contextWindow.warning.managed ? "1" : "0";
-      streamHeaders["x-context-window-message"] = contextWindow.warning.message;
-    }
-
     if (chatTimingEnabled) {
       auditLog("chat_timing.gateway_pre_stream", {
         correlation_id: correlationId,
@@ -955,6 +1120,10 @@ export async function buildServer(rootDir = process.cwd()) {
         elapsed_ms: Number((performance.now() - messageRouteStartedAt).toFixed(2)),
       });
     }
+    const streamClosed = new AbortController();
+    reply.raw.once("close", () => {
+      if (!reply.raw.writableFinished) streamClosed.abort();
+    });
     reply.raw.writeHead(200, streamHeaders);
     reply.raw.flushHeaders();
     if (chatTimingEnabled) {
@@ -970,39 +1139,57 @@ export async function buildServer(rootDir = process.cwd()) {
     let lastPersistedAssistantMessageId: string | null = null;
     let traceStatus: "started" | "completed" | "error" = "started";
     const pendingToolCalls = new Map<string, { name: string; input: Record<string, unknown> }>();
+    const pendingReviews = new Map<string, ApprovalRequest>();
+    let toolRequested = false;
     let gatewayFirstDeltaTimed = false;
     let gatewayFirstSseWriteTimed = false;
+    let reportedOmissions = 0;
+    const publishContextNotice = (prepared: PreparedContextWindow) => {
+      if (prepared.usage.droppedUnits <= reportedOmissions || reply.raw.destroyed) return;
+      reportedOmissions = prepared.usage.droppedUnits;
+      reply.raw.write(formatSseEvent({
+        type: "context_notice",
+        action: prepared.summary ? "summarized" : "omitted",
+        omitted_turn_count: reportedOmissions,
+        message: prepared.summary
+          ? "Earlier messages were summarized. Your full conversation is still available."
+          : "Some earlier messages are outside the model’s current context. Your full conversation is still available.",
+      }));
+    };
 
     try {
-      const liveAdapterConfig = resolveEffectiveAdapterConfig(adapterConfig, livePreferences);
-      const liveProviderCredential = await resolveProviderCredentialForStartup(
-        runtimeConfig.provider_adapter,
-        liveAdapterConfig,
-        livePreferences
-      );
-      if (liveProviderCredential) {
-        auditLog("secret.resolve", {
-          provider_id: liveProviderCredential.providerId,
-          provider_profile: livePreferences.active_provider_profile ?? adapterConfig.default_provider_profile,
-          source: liveProviderCredential.source,
-          secret_ref: liveProviderCredential.secretRef,
-        });
-      }
-      const modelAdapter = createModelAdapter(runtimeConfig.provider_adapter, adapterConfig, livePreferences, {
-        apiKey: liveProviderCredential?.apiKey,
-      });
-
-      for await (const event of runAgentLoop(
+      if (!modelAdapter) throw providerSetupError;
+      publishContextNotice(contextWindow);
+      const events = contextWindow.failure || !contextBudget
+        ? [contextBudgetError(contextWindow.failure ?? "context_limit_unknown")]
+        : runAgentLoop(
         modelAdapter,
-        toolExecutor,
+        turnExecutor,
         approvalStore,
         engineRequest,
         request.authContext,
         {
           memoryRoot: runtimeConfig.memory_root,
-          approvalMode: livePreferences.approval_mode,
+          bootstrapPrompt,
+          contextBudget,
+          refreshWorkingContext(tools, liveMessageTokens) {
+            const prepared = prepareContextWindow({
+              settings: contextBudget, messages: fullContext, bootstrapPrompt, tools, liveMessageTokens,
+            });
+            if (prepared.failure) return undefined;
+            auditLog("context.window.continuation", {
+              conversation_id: conversationId,
+              dropped_units: prepared.usage.droppedUnits,
+              estimated_prompt_tokens_after: prepared.usage.estimatedPromptTokensAfter,
+              budget_tokens: prepared.usage.budgetTokens,
+            });
+            publishContextNotice(prepared);
+            return { messages: prepared.messages, summary: prepared.summary };
+          },
+          signal: streamClosed.signal,
+          approvalMode: isStarterTurn ? "ask-on-write" : livePreferences.approval_mode,
           safetyIterationLimit: runtimeConfig.safety_iteration_limit,
-          toolExecutionGuard: createBrainDriveMemorySafetyGuard(projectId, conversations.detail(conversationId)),
+          toolExecutionGuard: chatMemoryGuard,
           authService,
           ...(promptAuditRecorder
             ? {
@@ -1015,8 +1202,10 @@ export async function buildServer(rootDir = process.cwd()) {
               }
             : {}),
         }
-      )) {
+      );
+      for await (const event of events) {
         if (event.type === "tool-call") {
+          toolRequested = true;
           pendingToolCalls.set(event.id, {
             name: event.name,
             input: event.input,
@@ -1037,6 +1226,19 @@ export async function buildServer(rootDir = process.cwd()) {
 
         if (event.type === "error") {
           traceStatus = "error";
+          const failure = {
+            id: randomUUID(),
+            user_message_id: currentUserMessage.id,
+            code: event.code,
+            message: event.message,
+            reason: event.reason,
+            retryable: event.code === "provider_error" && !toolRequested && !assistantBuffer.trim(),
+          };
+          conversations.recordFailure(conversationId, failure);
+          if (!reply.raw.destroyed) {
+            reply.raw.write(formatSseEvent({ ...event, conversation_id: conversationId, failure }));
+          }
+          continue;
         }
 
         if (event.type === "done") {
@@ -1065,11 +1267,28 @@ export async function buildServer(rootDir = process.cwd()) {
           );
         }
 
+        if (event.type === "approval-request") {
+          pendingReviews.set(event.request_id, event);
+        }
+        if (event.type === "approval-result") {
+          const review = pendingReviews.get(event.request_id);
+          pendingReviews.delete(event.request_id);
+          if (review) {
+            conversations.saveReview(conversationId, {
+              request_id: event.request_id,
+              tool_name: review.tool_name,
+              tool_call_id: review.tool_call_id,
+              decision: event.decision,
+              decided_at: event.decided_at,
+            });
+          }
+        }
+
         const outgoingEvent = gatewayAdapter.toClientStreamEvent(event, {
           conversationId,
           messageId: lastPersistedAssistantMessageId ?? currentAssistantMessageId,
         });
-        reply.raw.write(formatSseEvent(outgoingEvent));
+        if (!reply.raw.destroyed) reply.raw.write(formatSseEvent(outgoingEvent));
         if (chatTimingEnabled && event.type === "text-delta" && !gatewayFirstSseWriteTimed) {
           gatewayFirstSseWriteTimed = true;
           auditLog("chat_timing.gateway_first_sse_write", {
@@ -1103,9 +1322,9 @@ export async function buildServer(rootDir = process.cwd()) {
     }
 
     return reply;
-  });
+  }
 
-  app.post("/approvals/:requestId", async (request, reply) => {
+  const submitApproval: RouteHandlerMethod = async (request, reply) => {
     const params = request.params as { requestId: string };
     const parsedBody = approvalDecisionSchema.safeParse(request.body);
     if (!parsedBody.success) {
@@ -1125,8 +1344,15 @@ export async function buildServer(rootDir = process.cwd()) {
       reply.code(403).send({ error: "Forbidden" });
       return;
     }
-    const approval = approvalStore.resolve(params.requestId, body.decision);
-    if (!approval) {
+    const actorId = request.paaAuthContext?.actor.id ?? request.authContext.actorId;
+    const approval = approvalStore.resolve(params.requestId, body.decision, actorId, body.reason);
+    if (approval.status === "forbidden") {
+      return reply.code(403).send({ error: "Forbidden" });
+    }
+    if (approval.status === "conflict") {
+      return reply.code(409).send({ error: "The approval was already decided or expired." });
+    }
+    if (approval.status === "not_found") {
       auditLog("contract.error", {
         route: "/approvals/:requestId",
         status: 404,
@@ -1136,8 +1362,10 @@ export async function buildServer(rootDir = process.cwd()) {
       return;
     }
 
-    reply.send({ request_id: params.requestId, decision: body.decision });
-  });
+    if (approval.status === "resolved") return reply.send(approval.outcome);
+  };
+  app.post("/approvals/:requestId/decision", submitApproval);
+  app.post("/approvals/:requestId", submitApproval);
 
   app.get("/conversations", async (request) => {
     const query = request.query as { limit?: string; offset?: string };
@@ -1404,6 +1632,28 @@ export async function buildServer(rootDir = process.cwd()) {
 
     return { ready: false, source: "missing_required_credential" };
   };
+
+  const checkProviderSelection = async (preferences: Preferences, provider: string) => {
+    const readiness = await resolveProviderActivationReadiness(preferences, provider);
+    const providerId = (resolveAdapterProfile(adapterConfig, provider).provider_id ?? provider).trim().toLowerCase();
+    return { allowed: readiness.ready || providerId === "openrouter", source: readiness.source };
+  };
+
+  const modelSettingsHistory = createModelSettingsHistory({
+    memoryRoot: runtimeConfig.memory_root,
+    defaultProfile: adapterConfig.default_provider_profile ?? listProviderProfiles(adapterConfig)[0]?.id,
+    withProviderMutation: withProviderIntentMutation,
+    save: saveLivePreferences,
+    validateSelection: async (next, provider) => {
+      if ([...Object.keys(next.provider_default_models ?? {}), ...(provider ? [provider] : [])]
+        .some((id) => !isKnownProviderProfile(adapterConfig, id))) {
+        throw new ToolExecutionFailure("invalid_input", "This version selects a provider that is no longer configured.");
+      }
+      if (provider && !(await checkProviderSelection(next, provider)).allowed) {
+        throw new ToolExecutionFailure("invalid_input", "Configure the saved provider before restoring this selection.");
+      }
+    },
+  });
 
   app.get("/credits/status", async () => {
     try {
@@ -2349,16 +2599,22 @@ export async function buildServer(rootDir = process.cwd()) {
       reply.code(400).send({ error: "Invalid request: a deliverable checkout email is required" });
       return;
     }
+    const deadline = AbortSignal.timeout(CREDITS_CHECKOUT_TIMEOUT_MS);
+    let stage: "prepare_key" | "create_session" = "prepare_key";
+    const startedAt = performance.now();
     try {
       const checkoutKey = await ensureBrainDriveModelsCheckoutKey({
         creditsApiBase,
+        signal: deadline,
         preferences: await loadLivePreferences(),
         loadVaultSecret: loadGatewayVaultSecret,
         saveVaultSecret: saveGatewayVaultSecret,
         savePreferences: saveBrainDriveModelsProvisioningPreferences,
       });
+      stage = "create_session";
       const resp = await fetch(`${creditsApiBase}/credits/checkout`, {
         method: "POST",
+        signal: deadline,
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${checkoutKey.apiKey}`,
@@ -2366,17 +2622,47 @@ export async function buildServer(rootDir = process.cwd()) {
         body: JSON.stringify({ amount: parsed.data.amount, email: parsed.data.email }),
       });
       if (!resp.ok) {
-        reply.code(resp.status).send({ error: "Checkout service unavailable" });
+        const failure = await readHostedCheckoutFailure(resp);
+        deadline.throwIfAborted();
+        auditLog("credits.checkout", { stage, status: resp.status, code: failure.code, elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(failure.status).send({ error: failure.message, code: failure.code });
         return;
       }
       const data = (await resp.json()) as Record<string, unknown>;
       const checkoutUrl = typeof data.checkout_url === "string" ? data.checkout_url : "";
-      if (!checkoutUrl) {
-        reply.code(502).send({ error: "Checkout service unavailable" });
+      if (!isHostedCheckoutUrl(checkoutUrl)) {
+        auditLog("credits.checkout", { stage, status: 502, code: "checkout_invalid_link", elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(502).send({ error: "Checkout returned an unexpected payment link", code: "checkout_invalid_link" });
         return;
       }
+      const keyStillCurrent = await withProviderIntentMutation(async () => {
+        const latestPreferences = await loadLivePreferences();
+        const secretRef = resolveBrainDriveModelsSecretRef(latestPreferences);
+        const currentKey = await loadGatewayVaultSecret(secretRef);
+        if (currentKey?.trim() !== checkoutKey.apiKey) return false;
+        await saveLivePreferences({
+          ...latestPreferences,
+          braindrive_models_key: {
+            ...latestPreferences.braindrive_models_key,
+            checkout_pending: true,
+            last_attempt_at: new Date().toISOString(),
+          },
+        }).catch(() => auditLog("credits.checkout_metadata_unavailable", { stage }));
+        return true;
+      });
+      if (!keyStillCurrent) {
+        auditLog("credits.checkout", { stage, status: 409, code: "checkout_key_changed", elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(409).send({ error: "The BrainDrive Models key changed during checkout preparation", code: "checkout_key_changed" });
+        return;
+      }
+      auditLog("credits.checkout", { stage, status: 200, elapsed_ms: Math.round(performance.now() - startedAt) });
       return { checkout_url: checkoutUrl, purchase_status: "activating" };
     } catch (error) {
+      if (deadline.aborted) {
+        auditLog("credits.checkout", { stage, status: 504, code: "checkout_timeout", elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(504).send({ error: "Checkout preparation timed out", code: "checkout_timeout" });
+        return;
+      }
       if (error instanceof BrainDriveModelsProvisioningError) {
         auditLog("credits.checkout_key_unavailable", {
           code: error.code,
@@ -2395,7 +2681,8 @@ export async function buildServer(rootDir = process.cwd()) {
         });
         return;
       }
-      reply.code(502).send({ error: "Checkout service unreachable" });
+      auditLog("credits.checkout", { stage, status: 502, code: "checkout_unavailable", elapsed_ms: Math.round(performance.now() - startedAt) });
+      reply.code(502).send({ error: "Checkout service unreachable", code: "checkout_unavailable" });
     }
   });
 
@@ -2410,50 +2697,45 @@ export async function buildServer(rootDir = process.cwd()) {
     return { content };
   });
 
-  app.put("/profile", async (request) => {
+  app.put("/profile", async (request, reply) => {
     authorize(request.authContext, "memory_access");
     const body = request.body as { content?: string };
     if (typeof body?.content !== "string") {
       throw new Error("Invalid request body");
     }
-    const profileDir = path.join(runtimeConfig.memory_root, "me");
-    const profilePath = path.join(profileDir, "profile.md");
-    const { mkdir, writeFile: writeFileAsync } = await import("node:fs/promises");
-    await mkdir(profileDir, { recursive: true });
-    await writeFileAsync(profilePath, body.content, "utf8");
-    await commitMemoryChange(runtimeConfig.memory_root, "Update owner profile via UI").catch(() => {});
+    const memoryRoot = runtimeConfig.memory_root;
+    const profilePath = path.join(memoryRoot, "me", "profile.md");
+    const content = Buffer.from(body.content);
+    try {
+      await withWorkFileLock(memoryRoot, profilePath, async () => {
+        const before = await readExistingFile(profilePath);
+        const previous = before && await stat(profilePath);
+        await writeMemoryFileAtomically(profilePath, content, { mode: previous ? previous.mode & 0o777 : undefined });
+        await recordWorkFileChange(memoryRoot, profilePath, before, content, "Update owner profile via UI", previous || undefined);
+      });
+    } catch (error) {
+      if (error instanceof WorkFileConflictError || error instanceof WorkFileHistoryError) {
+        return reply.code(error instanceof WorkFileConflictError ? 409 : 503).send({ error: error.message });
+      }
+      throw error;
+    }
     return { ok: true };
   });
 
   app.get("/agent", async (request, reply) => {
     authorize(request.authContext, "memory_access");
     const managedPath = path.join(runtimeConfig.memory_root, "AGENT.md");
-    const overlayPath = path.join(runtimeConfig.memory_root, "AGENT-user.md");
     if (!existsSync(managedPath)) {
       reply.code(404).send({ error: "Agent not found" });
       return;
     }
 
     const managedContent = await readFile(managedPath, "utf8");
-    const overlayContent = existsSync(overlayPath) ? await readFile(overlayPath, "utf8") : null;
+    const pagesIndex = await readYourPages(runtimeConfig.memory_root);
     return {
       managed_content: managedContent,
-      overlay_content: overlayContent,
+      ...(pagesIndex === null ? {} : { pages_index: pagesIndex }),
     };
-  });
-
-  app.put("/agent", async (request, reply) => {
-    authorize(request.authContext, "memory_access");
-    const parsed = rootAgentUpdateSchema.safeParse(request.body);
-    if (!parsed.success) {
-      sendInvalidRequest(reply, "/agent", parsed.error.issues.length);
-      return;
-    }
-
-    const overlayPath = path.join(runtimeConfig.memory_root, "AGENT-user.md");
-    await writeFile(overlayPath, parsed.data.overlay_content, "utf8");
-    await commitMemoryChange(runtimeConfig.memory_root, "Update global agent overlay via UI").catch(() => {});
-    return { ok: true };
   });
 
   app.get("/settings", async (request) => {
@@ -2799,25 +3081,32 @@ export async function buildServer(rootDir = process.cwd()) {
     };
 
     if (body.active_provider_profile === undefined) {
-      const nextPreferences = applySettingsUpdate(await loadLivePreferences());
-      await saveLivePreferences(nextPreferences);
-      reply.send(buildSettingsPayload(adapterConfig, nextPreferences));
+      try {
+        const nextPreferences = await withProviderIntentMutation(async () => {
+          const current = await readPreferencesSnapshot(runtimeConfig.memory_root);
+          const next = applySettingsUpdate(current.preferences);
+          await saveLivePreferences(next, { expected: current.raw, message: "Update model settings" });
+          return next;
+        });
+        reply.send(buildSettingsPayload(adapterConfig, nextPreferences));
+      } catch (error) {
+        if (error instanceof ToolExecutionFailure) {
+          return reply.code(409).send({ error: error.message, code: "settings_changed" });
+        }
+        if (error instanceof WorkFileHistoryError) {
+          return reply.code(503).send({ error: error.message, code: "settings_history_unavailable" });
+        }
+        throw error;
+      }
       return;
     }
 
     const targetProfile = body.active_provider_profile ?? undefined;
     const activationResult = await withProviderIntentMutation(async () => {
-      const currentPreferences = await loadLivePreferences();
+      const { raw, preferences: currentPreferences } = await readPreferencesSnapshot(runtimeConfig.memory_root);
       if (targetProfile) {
-        const readiness = await resolveProviderActivationReadiness(
-          currentPreferences,
-          targetProfile
-        );
-        const targetProviderId = (
-          resolveAdapterProfile(adapterConfig, targetProfile).provider_id ?? targetProfile
-        ).trim().toLowerCase();
-        const allowsUnconfiguredSelection = targetProviderId === "openrouter";
-        if (!readiness.ready && !allowsUnconfiguredSelection) {
+        const readiness = await checkProviderSelection(currentPreferences, targetProfile);
+        if (!readiness.allowed) {
           auditLog("settings.provider_activation_rejected", {
             actor_id: request.authContext.actorId,
             source: "explicit",
@@ -2843,8 +3132,8 @@ export async function buildServer(rootDir = process.cwd()) {
       nextPreferences.provider_activation_revision =
         activation.providerActivationRevision;
       try {
-        await saveLivePreferences(nextPreferences);
-      } catch {
+        await saveLivePreferences(nextPreferences, { expected: raw, message: "Update model settings" });
+      } catch (error) {
         auditLog("settings.provider_activation_rejected", {
           actor_id: request.authContext.actorId,
           source: "explicit",
@@ -2855,7 +3144,7 @@ export async function buildServer(rootDir = process.cwd()) {
           readiness: targetProfile ? "ready" : "not_applicable",
           error_code: "provider_activation_failed",
         });
-        return { kind: "save_failed" as const };
+        return { kind: "save_failed" as const, error };
       }
       auditLog("settings.provider_activation_completed", {
         actor_id: request.authContext.actorId,
@@ -2878,6 +3167,12 @@ export async function buildServer(rootDir = process.cwd()) {
       return;
     }
     if (activationResult.kind === "save_failed") {
+      if (activationResult.error instanceof ToolExecutionFailure) {
+        return reply.code(409).send({ error: activationResult.error.message, code: "settings_changed" });
+      }
+      if (activationResult.error instanceof WorkFileHistoryError) {
+        return reply.code(503).send({ error: activationResult.error.message, code: "settings_history_unavailable" });
+      }
       reply.code(500).send({
         error: "Unable to activate provider",
         code: "provider_activation_failed",
@@ -2993,15 +3288,18 @@ export async function buildServer(rootDir = process.cwd()) {
       sendInvalidRequest(reply, "/settings/memory-backup/restore", 1);
       return;
     }
-    if (!(await acquireMigrationLock())) {
-      reply.code(409).send({ error: "migration_in_progress" });
-      return;
-    }
+    const lock = await acquireMigrationLock();
+    if (lock !== "acquired") return sendRestoreConflict(reply, lock);
 
     try {
       const result = await restoreMemoryBackup(runtimeConfig.memory_root, currentPreferences, {
         targetCommit: parsed.data.target_commit,
+        validateMemory: (stagedRoot) => prepareRestoredExperts(stagedRoot, bundledExperts),
       });
+      experts.invalidateReviews();
+      await experts.refreshBundledWelcomes();
+      authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });
+      if (localJwtAuthService) await localJwtAuthService.invalidateRestoredSessions();
       const refreshedPreferences = await loadLivePreferences();
       auditLog("settings.memory_backup_restore", {
         actor_id: request.authContext.actorId,
@@ -3012,7 +3310,6 @@ export async function buildServer(rootDir = process.cwd()) {
       });
       let logoutRequired = false;
       if (localJwtAuthService) {
-        await localJwtAuthService.logout();
         reply.header("set-cookie", serializeRefreshCookieClear(isSecureRequest(request)));
         logoutRequired = true;
       }
@@ -3396,18 +3693,16 @@ export async function buildServer(rootDir = process.cwd()) {
   app.get("/export", async (request, reply) => {
     authorize(request.authContext, "memory_access");
     authorize(request.authContext, "administration");
-    const result = await exportMemory(runtimeConfig.memory_root);
-    const fileName = path.basename(result.archive_path);
-    const archiveDetails = await stat(result.archive_path);
+    const download = await exportMemoryDownload(runtimeConfig.memory_root);
     reply.header("content-type", "application/gzip");
-    reply.header("content-disposition", `attachment; filename="${fileName}"`);
+    reply.header("content-disposition", `attachment; filename="${download.fileName}"`);
     // Expose the generated artifact's mode to the evaluator without exposing
     // the archive path or requiring the evaluator to inspect its own copy.
     reply.header(
       "x-braindrive-archive-mode",
-      (archiveDetails.mode & 0o777).toString(8).padStart(4, "0"),
+      (download.mode & 0o777).toString(8).padStart(4, "0"),
     );
-    return reply.send(createReadStream(result.archive_path));
+    return reply.send(download.stream);
   });
 
   app.post("/migration/import", async (request, reply) => {
@@ -3425,28 +3720,33 @@ export async function buildServer(rootDir = process.cwd()) {
       return;
     }
 
-    if (!(await acquireMigrationLock())) {
-      reply.code(409).send({ error: "migration_in_progress" });
-      return;
-    }
+    const lock = await acquireMigrationLock();
+    if (lock !== "acquired") return sendRestoreConflict(reply, lock);
 
-    const tempDir = await mkdtemp(path.join(tmpdir(), "paa-migration-upload-"));
-    const tempArchivePath = path.join(tempDir, `upload-${Date.now()}.tar.gz`);
+    let tempDir: string | undefined;
     try {
       if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
         sendInvalidRequest(reply, "/migration/import", 1);
         return;
       }
 
+      tempDir = await mkdtemp(path.join(tmpdir(), "paa-migration-upload-"));
+      const tempArchivePath = path.join(tempDir, "memory.tar.gz");
       await writeFile(tempArchivePath, request.body);
       const importResult = await importMigrationArchive(tempArchivePath, {
         memoryRoot: runtimeConfig.memory_root,
         secretsPaths: resolveSecretsPaths(),
+        validateMemory: (stagedRoot) => prepareRestoredExperts(stagedRoot, bundledExperts, Boolean(bundledExperts)),
       });
-      await ensureMemoryLayout(rootDir, runtimeConfig.memory_root);
-      await ensureGitReady(runtimeConfig.memory_root);
+      experts.invalidateReviews();
       authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });
-      localJwtAuthService?.resetCache();
+      if (localJwtAuthService) await localJwtAuthService.invalidateRestoredSessions();
+      await ensureMemoryLayout(rootDir, runtimeConfig.memory_root);
+      await experts.recoverInterruptedInstalls();
+      if (bundledExperts) {
+        await experts.provisionBundled(bundledExperts, false);
+      }
+      await ensureGitReady(runtimeConfig.memory_root);
       const refreshedPreferences = await loadLivePreferences();
 
       auditLog("migration.import.completed", {
@@ -3458,7 +3758,6 @@ export async function buildServer(rootDir = process.cwd()) {
       });
       let logoutRequired = false;
       if (localJwtAuthService) {
-        await localJwtAuthService.logout();
         reply.header("set-cookie", serializeRefreshCookieClear(isSecureRequest(request)));
         logoutRequired = true;
       }
@@ -3478,7 +3777,7 @@ export async function buildServer(rootDir = process.cwd()) {
       });
     } finally {
       await releaseMigrationLock();
-      await rm(tempDir, { recursive: true, force: true });
+      if (tempDir) await rm(tempDir, { recursive: true, force: true });
     }
   });
 
@@ -3582,7 +3881,14 @@ export async function buildServer(rootDir = process.cwd()) {
     return reply.send(createReadStream(absolutePath));
   });
 
-  app.get("/projects", async () => projects.listProjects());
+  await app.register(async (scope) => {
+    scope.addHook("onRoute", (route) => {
+      route.handler = withMemoryWork(route.handler);
+    });
+    await registerExpertRoutes(scope, { experts, projects });
+  }, { prefix: "/experts" });
+
+  app.get("/projects", async () => experts.listProjectsWithWelcome());
 
   app.get("/projects/:id/skills", async (request, reply) => {
     authorize(request.authContext, "administration");
@@ -3634,17 +3940,6 @@ export async function buildServer(rootDir = process.cwd()) {
     });
   });
 
-  app.post("/projects", async (request, reply) => {
-    const parsed = projectCreateSchema.safeParse(request.body);
-    if (!parsed.success) {
-      sendInvalidRequest(reply, "/projects", parsed.error.issues.length);
-      return;
-    }
-
-    const created = await projects.createProject(parsed.data.name, parsed.data.icon);
-    reply.code(201).send(created);
-  });
-
   app.patch("/projects/:id", async (request, reply) => {
     const params = request.params as { id: string };
     const parsed = projectRenameSchema.safeParse(request.body);
@@ -3663,6 +3958,10 @@ export async function buildServer(rootDir = process.cwd()) {
       await projects.renameProject(params.id, parsed.data.name);
       reply.send({ ok: true });
     } catch (error) {
+      if (error instanceof ProjectNameConflictError) {
+        reply.code(409).send({ error: error.message, code: error.code });
+        return;
+      }
       if (error instanceof ProtectedProjectError) {
         reply.code(403).send({ error: "Project is protected" });
         return;
@@ -3729,7 +4028,7 @@ export async function buildServer(rootDir = process.cwd()) {
         return;
       }
 
-      reply.send({ content });
+      reply.send({ content, revision: projectFileRevision(content) });
     } catch (error) {
       if (error instanceof Error && error.message === "Invalid path") {
         reply.code(400).send({ error: "Invalid path" });
@@ -3760,7 +4059,7 @@ export async function buildServer(rootDir = process.cwd()) {
     }
 
     try {
-      const written = await projects.writeProjectFile(params.id, query.path, parsed.data.content);
+      const written = await projects.writeProjectFile(params.id, query.path, parsed.data.content, parsed.data.expected_revision);
       if (!written) {
         reply.code(404).send({ error: "Project not found" });
         return;
@@ -3768,6 +4067,10 @@ export async function buildServer(rootDir = process.cwd()) {
 
       reply.send({ ok: true });
     } catch (error) {
+      if (error instanceof ExpertPageFileError) {
+        reply.code(error.statusCode).send({ error: error.message, code: error.code });
+        return;
+      }
       if (error instanceof Error && error.message === "Invalid path") {
         reply.code(400).send({ error: "Invalid path" });
         return;
@@ -4593,7 +4896,7 @@ export function buildProjectChatContext(
     "## Active Project",
     "",
     `You are currently in the **${projectId}** project.`,
-    "Read AGENT.md first if present, then AGENT-user.md if present.",
+    `Read documents/${projectId}/AGENT.md first if present, then documents/${projectId}/AGENT-user.md if present.`,
     "Use this project's other instruction files according to its AGENT.md.",
     hasIndex
       ? `Read documents/${projectId}/index.md before deciding which supporting documents to open. It is this folder's document map.`
@@ -4632,15 +4935,12 @@ async function buildPromptAuditAssembly(input: {
     missing: string[];
     truncated: boolean;
   };
+  bootstrapPrompt: string;
   finalSystemPrompt: string;
   contextWindow: PreparedContextWindow;
   engineRequest: GatewayEngineRequest;
   includeSourceSnapshots: boolean;
 }): Promise<Record<string, unknown>> {
-  const bootstrapSources = await Promise.all([
-    buildFileSnapshot(input.memoryRoot, "AGENT.md", input.includeSourceSnapshots),
-    buildFileSnapshot(input.memoryRoot, "AGENT-user.md", input.includeSourceSnapshots),
-  ]);
   const skillSources = await Promise.all(
     input.promptWithSkills.applied.map((skillId) =>
       buildFileSnapshot(input.memoryRoot, `skills/${skillId}/SKILL.md`, input.includeSourceSnapshots).then((snapshot) => ({
@@ -4653,10 +4953,10 @@ async function buildPromptAuditAssembly(input: {
 
   return {
     bootstrap_prompt: {
-      sources: bootstrapSources,
-      final_content_hash: hashText(input.promptWithSkills.prompt),
-      final_byte_length: Buffer.byteLength(input.promptWithSkills.prompt, "utf8"),
-      ...(input.includeSourceSnapshots ? { assembled_content: input.promptWithSkills.prompt } : {}),
+      sources: [],
+      final_content_hash: hashText(input.bootstrapPrompt),
+      final_byte_length: Buffer.byteLength(input.bootstrapPrompt, "utf8"),
+      ...(input.includeSourceSnapshots ? { assembled_content: input.bootstrapPrompt } : {}),
     },
     skills: {
       requested_project_skill_ids: input.requestedProjectSkillIds,
@@ -4691,10 +4991,8 @@ async function buildPromptAuditAssembly(input: {
       budget_tokens: input.contextWindow.usage.budgetTokens,
       dropped_units: input.contextWindow.usage.droppedUnits,
       dropped_message_count: input.contextWindow.usage.droppedMessages,
-      summary_applied: input.contextWindow.usage.summaryApplied,
-      summary_artifact_path: input.contextWindow.usage.summaryArtifactPath,
-      summary_artifact_write_error: input.contextWindow.usage.summaryArtifactWriteError,
-      warning: input.contextWindow.warning,
+      summary_applied: Boolean(input.contextWindow.summary),
+      failure: input.contextWindow.failure,
     },
     current_user_message: {
       message_id: input.currentUserMessage.id,
@@ -4945,6 +5243,35 @@ function hasPriorBrainDriveModelsLocalState(preferences: Preferences): boolean {
         metadata.status === "zero_balance" ||
         metadata.status === "repair_required")
   );
+}
+
+function isHostedCheckoutUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password
+      && (url.hostname === "stripe.com" || url.hostname.endsWith(".stripe.com"));
+  } catch {
+    return false;
+  }
+}
+
+async function readHostedCheckoutFailure(response: Response): Promise<{ status: number; code: string; message: string }> {
+  if (response.status === 401) {
+    return { status: 409, code: "braindrive_models_key_repair_required", message: "BrainDrive Models key needs repair" };
+  }
+  if (response.status === 429) {
+    return { status: 429, code: "checkout_rate_limited", message: "Too many checkout attempts. Try again later." };
+  }
+  if (response.status === 403) {
+    // Only the documented suspension reason can cross this boundary, never the upstream payload.
+    const payload: unknown = await response.json().catch(() => null);
+    const detail = typeof payload === "object" && payload !== null && "detail" in payload ? payload.detail : null;
+    const code = typeof detail === "object" && detail !== null && "code" in detail ? detail.code : null;
+    if (code === "payment_revoked" || code === "account_suspended") {
+      return { status: 403, code, message: "BrainDrive Models checkout is suspended. Contact support." };
+    }
+  }
+  return { status: response.status, code: "checkout_unavailable", message: "Checkout service unavailable" };
 }
 
 async function fetchCreditsStatus(url: string, init: RequestInit): Promise<Response> {

@@ -27,10 +27,12 @@ export default function SignupPage({
   const [bootstrapToken, setBootstrapToken] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const passwordMismatch =
     confirmPassword.length > 0 && password !== confirmPassword;
 
   const isValid =
+    acceptedTerms &&
     (mode === "local"
       ? username.trim().length > 0 &&
         (!requiresBootstrapToken || bootstrapToken.trim().length > 0) &&
@@ -187,6 +189,29 @@ export default function SignupPage({
                 Passwords don't match
               </p>
             )}
+          </div>
+
+          <div className="flex items-start gap-2 text-sm text-bd-text-secondary">
+            <input
+              id="signup-terms"
+              type="checkbox"
+              checked={acceptedTerms}
+              onChange={(event) => setAcceptedTerms(event.target.checked)}
+              aria-labelledby="signup-terms-label"
+              required
+              className="mt-0.5 size-4 shrink-0 accent-bd-amber focus-visible:outline-2 focus-visible:outline-bd-amber"
+            />
+            <span id="signup-terms-label">
+              <label htmlFor="signup-terms" className="cursor-pointer">I agree to the</label>{" "}
+              <a
+                href="https://www.braindrive.ai/terms-of-service"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-bd-amber underline underline-offset-2"
+              >
+                BrainDrive Terms
+              </a>.
+            </span>
           </div>
 
           <button

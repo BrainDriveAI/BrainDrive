@@ -13,7 +13,7 @@ BrainDrive does not have one universal request flow. The route, authentication m
 1. `useGatewayChat.ts` owns the web conversation state and consumes typed stream events.
 2. `gateway-adapter.ts` sends `POST /api/message`; `runtime-api-base.ts` keeps `/api` in a browser or resolves the native Tauri gateway and desktop token.
 3. Vite or the deployment proxy forwards browser `/api`; the Tauri client calls its embedded loopback gateway directly.
-4. `gateway/server.ts` applies transport authorization when configured, then request authentication, validates the request, persists the user message, assembles the prompt, and opens the SSE response. Optional web metadata is strict and limited to the client, project, and typed interface context (page/document location and state); that context is forwarded to the engine as client context. The gateway then resolves the request-time effective provider configuration/credential inside the stream try block, so those failures can be returned as SSE errors.
+4. `gateway/server.ts` applies transport authorization when configured, then request authentication, validates the request, persists the user message, assembles the prompt, and opens the SSE response. Strict web metadata carries the client, project, and typed interface context to the engine. The authenticated Expert skill action, when present, is used for tool setup for the current turn. The gateway then resolves the request-time effective provider configuration and credential inside the stream try block, so those failures can be returned as SSE errors.
 5. `runAgentLoop` calls the selected model adapter, exposes only tools allowed by the request auth context, and emits model/tool/approval events.
 6. `ToolExecutor` invokes an in-process or configured MCP-backed tool. MCP clients use Streamable HTTP and forward the derived request context to a declared server.
 7. The gateway records tool messages and assistant text in the conversation repository and formats client SSE events.
@@ -28,9 +28,9 @@ BrainDrive does not have one universal request flow. The route, authentication m
 ### Events and decisions
 
 - `POST /message` becomes browser route `POST /api/message` through the client base.
-- The response uses `text/event-stream`. Events include `text-delta`, `tool-call`, `tool-result`, `approval-request`, `approval-result`, `error`, and `done`.
-- A tool marked `requiresApproval` waits unless preferences select `auto-approve`. The current web hook submits an approved decision when it receives `approval-request`; there is no human confirmation step on that client path. This is client behavior, not permission bypass. The gateway still requires approval authority on `POST /approvals/:requestId`.
-- Repeat-call, safety-iteration, unavailable-tool, and permission guards can return error tool results without executing the requested mutation. A project-memory guard is passed into the loop, but `createBrainDriveMemorySafetyGuard` currently returns no restriction; do not present project chat metadata as enforced tool-path isolation.
+- The response uses `text/event-stream`. Events include `text-delta`, `tool-call`, `tool-result`, `approval-request`, `approval-result`, `context_notice`, `error`, and `done`. The client shows `context_notice` when the Gateway leaves out older turns, including during a tool continuation.
+- When a tool requires approval, the web client displays a keyboard-operable review card and submits the owner’s decision. When a new conversation’s saved ID reaches the page list, the client keeps that conversation’s live stream and pending review attached to the same chat. Auth resolves the exact request and cancels an unanswered review when its stream closes.
+- Repeat-call, safety-iteration, unavailable-tool, and permission guards can return error tool results before execution. The chat Memory policy checks the resource targeted by a file mutation. Page metadata guides the model and bounds page-specific tools such as Expert review and restore. Ordinary Memory reads can use context from other pages.
 
 ### Trust boundary
 
@@ -40,10 +40,21 @@ For the PAA v1 boundary, the gateway also asks the Auth service to authorize eac
 
 ### Persistence
 
-- User, assistant, and tool messages are written through `GatewayConversationService` and the configured markdown conversation repository.
-- Project association, prompt-audit artifacts, context-window summaries, and audit logs can write under the configured memory root when their features are active.
+- User, assistant, and tool messages are written through `GatewayConversationService` and the configured markdown conversation repository. The repository also stores a review’s tool identity and terminal outcome as conversation metadata for the client’s history view. Review metadata stays outside the messages sent to the model.
+- Project association, prompt-audit artifacts, and audit logs can write under the configured memory root when their features are active.
 - Memory tools may write/delete owner memory and create Git commits. Their declarations and auth context determine approval and permission behavior.
 - Provider credentials are resolved from environment references or the encrypted vault and are passed to the adapter in memory; they are not conversation content.
+
+Your Agent and Expert chat use the same shipped tools. The Expert's validated page binding identifies its instructions and skill inventory. The chat Memory policy reserves changes to steering files and configuration for owner actions. The model can use the page-work tool from either chat to save an existing Goals or Plan change with its Journal reason. The client draws the notice from that tool's confirmed result. The Starter uses its shared Memory file to propose an Expert and its initial Goals, Plan, and Journal on a blank page. Save Expert approves that draft. The package and the page files are saved together, with the page files kept outside the package. An explicit chat request to restore a named file uses its exact Memory path and saved version. An Expert chat confines the restore to work on that page. Your Agent can also restore retained work from a deleted page, owner instructions, and damaged package files. Both require owner approval for the restore.
+
+A direct skill-save request typed into an Expert's composer carries a structured owner action for that page and turn. The client recognizes direct requests to remember a procedure or save a skill, and sends transferred text as ordinary chat. Auth verifies the owner and the tool permissions. The tool validates the reviewed package revision and creates one new skill, with any Markdown templates, using the same package validation and history as Page Settings. The client shows the saved files from the confirmed tool result.
+
+The Journal append tool resolves the named destination to one active Expert page. Auth authorizes the write to the resolved Journal before the tool records the change in Memory history. The successful tool result names the page used by the client's notice. The Starter and the shared page-work guidance are stored in Your Memory. Provisioning refreshes recognized bundled versions and preserves owner-edited versions. Settings explains when an installed Expert's declaration is missing or invalid. Recovery follows the existing approved file restore.
+
+The web client groups consecutive visible page-work receipts from the same turn into one expandable status line. The line names the saved files, and expanded details render the receipt's Markdown. The client applies the same grouping when it restores a conversation from Memory.
+
+Model Settings saves record revisions of `preferences/default.json` in Memory history. From Your Agent, an owner can review and approve an earlier model and provider selection. Restore checks that the reviewed Settings are still current, validates the selected provider against current Settings, and records a new revision. Credentials, provider endpoints, service state, and other preferences retain their current values.
+
 
 ## Trace B — public `/config` mode discovery bypasses auth and the engine
 

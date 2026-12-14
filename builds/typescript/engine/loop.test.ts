@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { AuthContext, GatewayEngineRequest, StreamEvent } from "../contracts.js";
 import type { ModelAdapter, ModelResponse, ModelStreamChunk } from "../adapters/base.js";
 import type { PromptAuditRecorder } from "../memory/prompt-audit-store.js";
-import { ApprovalStore } from "./approval-store.js";
+import { ApprovalStore } from "../auth/approval-store.js";
 import { runAgentLoop } from "./loop.js";
 import { ToolExecutor } from "./tool-executor.js";
 
@@ -41,6 +41,55 @@ const request: GatewayEngineRequest = {
 };
 
 describe("runAgentLoop", () => {
+  it("adds its configured bootstrap to the provider messages without mutating the Gateway request", async () => {
+    const context = { role: "system", content: "Active page context" } as const;
+    const routed = { ...request, messages: [context, ...request.messages] };
+    const bootstrapPrompt = "Read AGENT.md.\n";
+    let sent: GatewayEngineRequest["messages"] = [];
+    const adapter: ModelAdapter = {
+      async complete(input) {
+        sent = [...input.messages];
+        return { assistantText: "Ready.", finishReason: "completed", toolCalls: [] };
+      },
+    };
+
+    for await (const event of runAgentLoop(
+      adapter, new ToolExecutor([]), new ApprovalStore(), routed, ownerAuth, { contextBudget: { contextWindowTokens: 32_768, responseHeadroomTokens: 4_096, warningThreshold: 0.8 }, memoryRoot: "/tmp/brain", bootstrapPrompt }
+    )) {
+      if (event.type === "error") throw new Error(event.message);
+    }
+
+    expect(sent).toEqual([{ ...context, content: bootstrapPrompt + context.content }, ...request.messages]);
+    expect(routed.messages).toEqual([context, ...request.messages]);
+  });
+
+  it("preserves a live tool result and stops before a continuation that cannot fit", async () => {
+    const content = "original-owner-file ".repeat(2_000);
+    const adapter = sequenceAdapter([{
+      assistantText: "",
+      finishReason: "tool_calls",
+      toolCalls: [{ id: "call-1", name: "memory_read", input: { path: "notes.md" } }],
+    }]);
+    const executor = new ToolExecutor([{
+      name: "memory_read", description: "Read owner notes.", readOnly: true, requiresApproval: false,
+      inputSchema: { type: "object" }, execute: async () => ({ content }),
+    }]);
+    const events: StreamEvent[] = [];
+    for await (const event of runAgentLoop(
+      adapter, executor, new ApprovalStore(), request, ownerAuth, {
+        memoryRoot: "/tmp/brain",
+        contextBudget: { contextWindowTokens: 4_096, responseHeadroomTokens: 512, warningThreshold: 0.8 },
+      },
+    )) events.push(event);
+
+    expect(adapter.calls()).toBe(1);
+    expect(events).toContainEqual({
+      type: "tool-result", id: "call-1", status: "ok", output: { content },
+    });
+    expect(events.at(-1)).toMatchObject({ type: "error", code: "context_overflow" });
+    expect(events.some((event) => event.type === "done")).toBe(false);
+  });
+
   it("retries an empty non-streaming completion before emitting done", async () => {
     const adapter = sequenceAdapter([
       emptyCompletion(),
@@ -430,7 +479,7 @@ describe("runAgentLoop", () => {
       new ApprovalStore(),
       request,
       ownerAuth,
-      { memoryRoot: "/tmp/brain", safetyIterationLimit: 3 }
+      { contextBudget: { contextWindowTokens: 32_768, responseHeadroomTokens: 4_096, warningThreshold: 0.8 }, memoryRoot: "/tmp/brain", safetyIterationLimit: 3 }
     )) {
       events.push(event);
     }
@@ -506,7 +555,7 @@ describe("runAgentLoop", () => {
       new ApprovalStore(),
       request,
       ownerAuth,
-      { memoryRoot: "/tmp/brain", approvalMode: "auto-approve", safetyIterationLimit: 3 },
+      { contextBudget: { contextWindowTokens: 32_768, responseHeadroomTokens: 4_096, warningThreshold: 0.8 }, memoryRoot: "/tmp/brain", approvalMode: "auto-approve", safetyIterationLimit: 3 },
     )) {
       events.push(event);
     }
@@ -584,7 +633,7 @@ describe("runAgentLoop", () => {
       request,
       ownerAuth,
       {
-        memoryRoot: "/tmp/brain",
+        contextBudget: { contextWindowTokens: 32_768, responseHeadroomTokens: 4_096, warningThreshold: 0.8 }, memoryRoot: "/tmp/brain",
         safetyIterationLimit: 3,
         promptAudit: {
           recorder: fakeRecorder(auditEvents),
@@ -629,7 +678,7 @@ async function collectEvents(
     request,
     ownerAuth,
     {
-      memoryRoot: "/tmp/brain",
+      contextBudget: { contextWindowTokens: 32_768, responseHeadroomTokens: 4_096, warningThreshold: 0.8 }, memoryRoot: "/tmp/brain",
       safetyIterationLimit: 3,
       ...(options.promptAudit ? { promptAudit: options.promptAudit } : {}),
     }

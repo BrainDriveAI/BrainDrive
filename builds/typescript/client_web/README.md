@@ -21,6 +21,8 @@ Developer routes: [developer documentation index](../../../docs/developers/READM
 
 Runtime data comes from the gateway. Unit and component tests mock API boundaries, but the running application does not use mock users, conversations, or projects.
 
+The web client shows an Expert review outcome from the approval result and confirms a save once the tool reports success. Registration links to the BrainDrive Terms and requires the user to check the acceptance box before submitting. Acceptance is held only in the current registration form.
+
 ## How It Fits
 
 ```text
@@ -101,11 +103,15 @@ The client is wired to the current gateway and desktop runtime:
 - `src/api/auth-adapter.ts` handles bootstrap status, local signup and login, token refresh, local-owner requests, and managed authentication.
 - `src/api/gateway-adapter.ts` owns gateway requests for streaming chat, approvals, conversations, projects, files, skills, settings, providers, backups, exports, credits, and accounts.
 - `src/api/useGatewayChat.ts` manages SSE chat events and conversation state.
-- `src/hooks/useProjects.ts` loads and mutates real gateway projects and their files.
+- `src/hooks/useProjects.ts` loads gateway pages and their files, tracks the selected page, and refreshes it after chat updates.
 - `src/api/runtime-api-base.ts` resolves browser and Tauri gateway URLs and desktop authentication headers.
 - `src/api/desktop-browser-access.ts` and `src/api/desktop-tailscale-access.ts` bridge desktop-only remote-access controls.
 
 Keep gateway request and response normalization inside `src/api/`. Components should consume adapter or hook interfaces rather than constructing backend URLs directly.
+
+Pages with an Expert show Your Expert, Your Files, and Settings, with Home at the top of the sidebar and the account menu and collapse control at the bottom. Your Files shows Goals, Plan, and Journal before Your work, with last-saved times. Owners can paste or type a new file, view its earlier saved versions, and copy work into the Expert's references after confirmation. Page Settings shows the Expert's source, creator, and license, groups its package files, and keeps the install record under Advanced.
+
+New page opens a blank page. The Starter can draft an Expert in chat for owner review. When model setup is required, Send shows a BrainDrive Settings action and clears the unsent prompt. The blank page still offers Expert installation. The install and export flows show the package contents for confirmation and work without a connected model. Share this Expert opens the export review in Your Expert.
 
 ## Runtime Modes
 

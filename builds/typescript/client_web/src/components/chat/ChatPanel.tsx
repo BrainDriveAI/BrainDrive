@@ -1,17 +1,23 @@
-import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
+import { ExpertDraftReviewContent, ExpertFindings, parseExpertDraftReview } from "@/components/experts/ExpertDraftReview";
+import type { ExpertCreationContext, ExpertFinding } from "@/api/expert-adapter";
 import { createPortal } from "react-dom";
 
 import { getConversation, type ConversationDetail } from "@/api/gateway-adapter";
+import { storedExpertSkillNotice, storedPageWorkNotice } from "@/api/page-work-notice";
+import { ChatTurnError, type ChatTurnFailure, type ConversationReview } from "@/api/types";
 import { useGatewayChat } from "@/api/useGatewayChat";
+import ExpertCreationForm, { type ExpertCreationOptions } from "@/components/experts/ExpertCreateIntro";
 import { isRootAgentProjectId } from "@/lib/rootAgent";
+import { expertSkillAction } from "@/lib/expert-skill-command";
 import { projectDisplayLabel } from "@/components/layout/sidebar-labels";
-import type { Message } from "@/types/ui";
+import type { ExpertWelcome, Message } from "@/types/ui";
 
 import Composer from "./Composer";
 import ConnectionBanner from "./ConnectionBanner";
 import EmptyState from "./EmptyState";
 import ErrorMessage from "./ErrorMessage";
-import MessageList from "./MessageList";
+import MessageList, { type ConversationScrollPosition } from "./MessageList";
 
 const TOOL_STATUS_LABELS: Record<string, string> = {
   memory_read: "Reading from your library...",
@@ -20,6 +26,7 @@ const TOOL_STATUS_LABELS: Record<string, string> = {
   memory_search: "Searching your library...",
   memory_delete: "Updating your library...",
   memory_history: "Checking version history...",
+  memory_restore: "Restoring the saved version...",
   memory_export: "Preparing export...",
   auth_whoami: "Checking identity...",
   auth_check: "Checking permissions...",
@@ -36,36 +43,152 @@ type ChatPanelProps = {
   activeConversationId: string | null;
   activeProjectId?: string | null;
   activeProjectName?: string | null;
+  expertWelcome?: ExpertWelcome;
   draftKey?: string | null;
   isEmpty?: boolean;
   onConversationComplete?: (conversationId: string) => void;
+  onExpertDraftSaved?: (pageId: string) => void;
   messageMetadata?: Record<string, unknown>;
   contentOverride?: ReactNode;
-  onSendMessage?: () => void;
+  showCurrentPlace?: boolean;
+  showComposer?: boolean;
+  emptyContent?: ReactNode;
+  expertCreation?: ExpertCreationOptions;
+  hostContent?: ReactNode;
+  expertPageSaved?: boolean;
+  manualExpertSaved?: boolean;
+  onOpenExpertSettings?: () => void;
+  onComposerCommand?: (message: string, includesTransferredText: boolean) => boolean;
+  onSendMessage?: () => boolean | void;
   onOpenSettings?: () => void;
+  canSaveExpertSkill?: boolean;
 };
 
 function mapConversationMessages(conversation: ConversationDetail): Message[] {
-  return conversation.messages
-    .filter((message): message is { role: "user" | "assistant"; content: string } =>
-      message.role === "user" || message.role === "assistant"
-    )
-    .map((message, index) => ({
-      id: `${conversation.id}-${index + 1}`,
-      role: message.role,
-      content: message.content
-    }));
+  const reviews = new Map<number, Message[]>();
+  const sortedReviews = [...(conversation.reviews ?? [])].sort((a, b) => a.decided_at.localeCompare(b.decided_at));
+  for (const review of sortedReviews) {
+    const resultIndex = review.decision === "approved" ? conversation.messages.findIndex((message) =>
+      message.role === "tool" && message.id === review.tool_call_id
+      && message.timestamp !== undefined && message.timestamp >= review.decided_at) : -1;
+    const nextIndex = resultIndex >= 0 ? resultIndex + 1 : conversation.messages.findIndex((message) =>
+      message.timestamp !== undefined && message.timestamp > review.decided_at);
+    const index = nextIndex >= 0 ? nextIndex : conversation.messages.length;
+    const content = savedReviewText(review, conversation.messages[resultIndex]?.content);
+    const savedExpert = review.tool_name === "expert_save_draft" && content === "Your Expert is saved.";
+    const notice: Message = {
+      id: `review-${review.request_id}`,
+      role: "notice",
+      content,
+      label: reviewLabel(review.tool_name),
+      presentation: savedExpert ? "expert-saved" : "review",
+    };
+    const notices = reviews.get(index);
+    if (notices) notices.push(notice);
+    else reviews.set(index, [notice]);
+  }
+
+  let expertSavedThisTurn = false;
+  let turnId: string | undefined;
+  const messages = conversation.messages.flatMap<Message>((message, index) => {
+    const id = `${conversation.id}-${index + 1}`;
+    const notices = reviews.get(index) ?? [];
+    if (message.role === "user") {
+      expertSavedThisTurn = false;
+      turnId = id;
+      return [...notices, { id, role: message.role, content: message.content }];
+    }
+    if (notices.some((notice) => notice.role === "notice" && notice.presentation === "expert-saved")) {
+      expertSavedThisTurn = true;
+    }
+    if (message.role === "tool") {
+      const skill = storedExpertSkillNotice(message.content);
+      if (skill) return [...notices, { id, role: "notice", label: "Saved Expert skill", content: skill }];
+      const note = storedPageWorkNotice(message.content);
+      return note ? [...notices, {
+        id, role: "notice", content: note.content,
+        ...(note.save ? { pageWork: { ...note.save, turnId: turnId ?? id } } : {}),
+      }] : notices;
+    }
+    if (message.role === "assistant" && !expertSavedThisTurn) {
+      return [...notices, { id, role: message.role, content: message.content }];
+    }
+    return notices;
+  });
+  return [...messages, ...(reviews.get(conversation.messages.length) ?? [])];
+}
+
+function focusReviewHeading(heading: HTMLHeadingElement | null): void {
+  heading?.focus();
+}
+
+function reviewLabel(toolName: string): string {
+  if (toolName === "expert_save_draft") return "Review Expert draft";
+  if (toolName === "expert_change_instructions") return "Change this Expert’s instructions";
+  return "Review tool action";
+}
+
+function savedReviewText(review: ConversationReview, result: string | undefined): string {
+  if (review.decision === "cancelled") return "Review cancelled. No changes were made.";
+  if (review.decision === "expired") return "Review expired. No changes were made.";
+  if (review.decision === "denied") return "Review declined. No changes were made.";
+
+  if (result !== undefined) {
+    try {
+      const toolResult = JSON.parse(result);
+      if (toolResult.status === "ok") {
+        if (review.tool_name === "expert_save_draft" && toolResult.output?.saved === true) return "Your Expert is saved.";
+        if (review.tool_name === "expert_change_instructions" && typeof toolResult.output?.updated === "string") {
+          return `Updated: ${toolResult.output.updated}`;
+        }
+        return "Action completed.";
+      }
+      return "The approved action could not be completed.";
+    } catch {
+      // An unreadable tool receipt cannot establish whether the action completed.
+    }
+  }
+  return "Review approved. Completion unconfirmed.";
+}
+
+function readInstructionProposal(summary: string) {
+  try {
+    const parsed: unknown = JSON.parse(summary);
+    if (typeof parsed === "object" && parsed !== null
+        && "path" in parsed && typeof parsed.path === "string"
+        && "current_text" in parsed && typeof parsed.current_text === "string"
+        && "replacement_text" in parsed && typeof parsed.replacement_text === "string"
+        && "instructions" in parsed && typeof parsed.instructions === "string") {
+      return { path: parsed.path, current: parsed.current_text, replacement: parsed.replacement_text, full: parsed.instructions,
+        findings: "findings" in parsed && Array.isArray(parsed.findings) ? parsed.findings as ExpertFinding[] : [] };
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 export default function ChatPanel({
   activeConversationId,
   activeProjectId,
   activeProjectName,
+  expertWelcome,
   draftKey = null,
   isEmpty = false,
   onConversationComplete,
+  onExpertDraftSaved,
   messageMetadata,
   contentOverride,
+  showCurrentPlace = true,
+  showComposer = true,
+  emptyContent,
+  expertCreation,
+  hostContent,
+  expertPageSaved,
+  manualExpertSaved,
+  onOpenExpertSettings,
+  onComposerCommand,
+  canSaveExpertSkill,
   onSendMessage,
   onOpenSettings
 }: ChatPanelProps) {
@@ -73,12 +196,19 @@ export default function ChatPanel({
   const [connectionStatus, setConnectionStatus] = useState<
     "connected" | "disconnected" | "reconnecting"
   >("connected");
-  const [historyMessages, setHistoryMessages] = useState<Message[]>([]);
+  const [history, setHistory] = useState<ConversationDetail | null>(null);
+  const historyMessages = useMemo(
+    () => history && history.id === activeConversationId ? mapConversationMessages(history) : undefined,
+    [history, activeConversationId],
+  );
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [restoredFailure, setRestoredFailure] = useState<ChatTurnFailure | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
   const wasLoadingRef = useRef(false);
   const completedConversationIdRef = useRef<string | null>(null);
   const hasUsedToolRef = useRef(false);
+  const scrollPositions = useRef(new Map<string, ConversationScrollPosition>());
 
   const {
     messages,
@@ -88,6 +218,7 @@ export default function ChatPanel({
     conversationId,
     toolStatus,
     pendingApprovals,
+    resolveApproval,
     contextWindowWarning,
     append,
     stop,
@@ -95,14 +226,16 @@ export default function ChatPanel({
     conversationId: activeConversationId,
     projectId: activeProjectId ?? null,
     draftKey,
+    onExpertDraftSaved,
     initialMessages: historyMessages
   });
 
   useEffect(() => {
     let cancelled = false;
 
-    setHistoryMessages([]);
+    setHistory(null);
     setHistoryError(null);
+    setRestoredFailure(null);
 
     if (!activeConversationId) {
       setConnectionStatus("connected");
@@ -117,7 +250,12 @@ export default function ChatPanel({
           return;
         }
 
-        setHistoryMessages(mapConversationMessages(conversation));
+        setHistory(conversation);
+        const last = conversation.messages.at(-1);
+        const lastFailure = conversation.turn_failures?.at(-1);
+        if (last?.role === "user" && lastFailure?.retryable && lastFailure.user_message_id === last.id) {
+          setRestoredFailure(lastFailure);
+        }
         setConnectionStatus("connected");
       })
       .catch((loadError) => {
@@ -156,6 +294,7 @@ export default function ChatPanel({
 
     if (isLoading) {
       completedConversationIdRef.current = null;
+      setRestoredFailure(null);
     }
 
     wasLoadingRef.current = isLoading;
@@ -177,12 +316,14 @@ export default function ChatPanel({
       ? formatToolStatus(toolStatus)
       : hasUsedToolRef.current ? "Working..." : "Thinking..."
     : undefined;
-  const chatError = historyError ?? error?.message ?? null;
+  const turnFailure = error instanceof ChatTurnError ? error.failure : !error && !isLoading ? restoredFailure : null;
+  const chatError = historyError ?? error?.message ?? turnFailure?.message ?? null;
   const visibleChatError =
     chatError && chatError !== dismissedError ? chatError : null;
-  const isContextOverflowError = errorCode === "context_overflow";
+  const isContextOverflowError = (turnFailure?.code ?? errorCode) === "context_overflow";
   const normalizedVisibleChatError = visibleChatError?.toLowerCase() ?? "";
   const isProviderError = visibleChatError != null && (
+    (turnFailure?.code ?? errorCode) === "provider_error" ||
     normalizedVisibleChatError.includes("credentials") ||
     normalizedVisibleChatError.includes("quota") ||
     normalizedVisibleChatError.includes("credits") ||
@@ -192,11 +333,27 @@ export default function ChatPanel({
     normalizedVisibleChatError.includes("model")
   ) && !isContextOverflowError;
   const lastUserMessage = [...messages].reverse().find((message) => message.role === "user") ?? null;
-  const visibleRecoveryMessage = isProviderError
-    ? "The model connection was interrupted. Try again, or open settings if this keeps happening."
-    : visibleChatError;
-  const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading;
+  const canRetry = Boolean(turnFailure?.retryable && lastUserMessage?.content && conversationId && !isLoading);
+  const visibleRecoveryMessage = turnFailure?.reason === "insufficient_credits"
+    ? "The model provider has no available credits. Add credits or save a funded key in Settings, then try again."
+    : isProviderError
+      ? canRetry
+        ? "The model connection was interrupted. Try again, or open BrainDrive settings if this keeps happening."
+        : "The model connection was interrupted. Check BrainDrive settings or continue from your conversation."
+      : visibleChatError;
   const shouldShowConversation = contentOverride === undefined;
+  const expertAlreadySaved = expertPageSaved || manualExpertSaved
+    || messages.some((message) => message.role === "notice" && message.presentation === "expert-saved");
+  const creation = shouldShowConversation && !expertAlreadySaved ? expertCreation : undefined;
+  const draftReview = creation ? pendingApprovals.find((approval) => approval.toolName === "expert_save_draft") : undefined;
+  const otherApprovals = pendingApprovals.filter((approval) =>
+    approval.toolName !== "expert_save_draft" || (!creation && !expertAlreadySaved));
+  const restoringCreation = Boolean(activeConversationId && !lastUserMessage && !historyError && history?.id !== activeConversationId);
+  const showBottomComposer = showComposer && !creation;
+  const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading && !hostContent && !manualExpertSaved && !creation;
+  const chatMessages: Message[] = manualExpertSaved
+    ? [{ id: "manual-expert-save", role: "notice", presentation: "expert-saved", content: "Your Expert is saved." }, ...messages]
+    : messages;
 
   function resetErrorPresentation() {
     setHistoryError(null);
@@ -207,19 +364,12 @@ export default function ChatPanel({
   }
 
   function handleRetryCurrentTurn() {
-    const retryMessage = lastUserMessage;
-    const replayContent = retryMessage?.content?.trim();
+    if (!canRetry || !turnFailure || !lastUserMessage) return;
     resetErrorPresentation();
-    if (!retryMessage || !replayContent) {
-      return;
-    }
-
-    append(replayContent, {
-      metadata: {
-        ...messageMetadata,
-        retry_of_message_id: retryMessage.id,
-        retry_reason: errorCode ?? "chat_error",
-      },
+    setRestoredFailure(null);
+    append(lastUserMessage.content, {
+      metadata: messageMetadata,
+      retryFailureId: turnFailure.id,
       echoUserMessage: false,
     });
   }
@@ -231,20 +381,29 @@ export default function ChatPanel({
     }
   }
 
+  function sendMessage(message: string, includesTransferredText = false, creationContext?: ExpertCreationContext): boolean {
+    if (onSendMessage?.() === false) return false;
+    const action = canSaveExpertSkill && activeProjectId
+      ? expertSkillAction(message, activeProjectId, includesTransferredText)
+      : undefined;
+    const metadata = creationContext ? { ...messageMetadata, expert_creation: creationContext }
+      : action ? { ...messageMetadata, expert_skill_action: action } : messageMetadata;
+    append(message, { metadata });
+    return true;
+  }
+
   const composerProps = {
-    onSend: (message: string) => {
-      onSendMessage?.();
-      append(message, { metadata: messageMetadata });
-    },
+    onCommand: isLoading ? undefined : onComposerCommand,
+    onSend: sendMessage,
     isStreaming: isWaitingForReply,
-    onStop: stop
+    onStop: () => stop()
   };
 
   const mobileComposer = typeof document === "undefined"
     ? null
     : createPortal(
         <div
-          className="pointer-events-none fixed inset-x-0 z-40 md:hidden"
+          className={`pointer-events-none fixed inset-x-0 z-40 md:hidden ${showBottomComposer ? "" : "hidden"}`}
           style={{ bottom: "var(--keyboard-inset)" }}
         >
           <Composer
@@ -257,16 +416,13 @@ export default function ChatPanel({
       );
 
   const mobileComposerVar = {
-    "--mobile-composer-height": `${mobileComposerHeight}px`
+    "--mobile-composer-height": `${showBottomComposer ? mobileComposerHeight : 0}px`
   } as CSSProperties;
 
   const isYourAgent = !activeProjectId || isRootAgentProjectId(activeProjectId);
   const currentPlaceLabel = isYourAgent
     ? "Your Agent"
     : projectDisplayLabel(activeProjectId, activeProjectName ?? activeProjectId);
-  const currentPlaceDescription = isYourAgent
-    ? "Your general conversation with BrainDrive"
-    : "Your ongoing work in this page";
 
   return (
     <div
@@ -275,59 +431,115 @@ export default function ChatPanel({
       onDragOver={ignoreDroppedFiles}
       onDrop={ignoreDroppedFiles}
     >
-      {connectionStatus !== "connected" && (
+      {connectionStatus !== "connected" && !turnFailure && (
         <ConnectionBanner
           status={connectionStatus}
           onRetry={() => setConnectionStatus("connected")}
         />
       )}
 
-      {contentOverride === undefined ? (
+      {showCurrentPlace && contentOverride === undefined ? (
         <div
           aria-label="Current place"
-          className="flex shrink-0 items-center gap-3 border-b border-bd-border/70 bg-bd-bg-chat/80 px-4 py-2.5 sm:px-6"
+          className="flex shrink-0 items-center border-b border-bd-border/70 bg-bd-bg-chat/80 px-4 py-2.5 sm:px-6"
         >
           <span className="font-heading text-sm text-bd-text-heading">{currentPlaceLabel}</span>
-          <span className="text-xs text-bd-text-muted">{currentPlaceDescription}</span>
         </div>
       ) : null}
 
       <div style={{ flex: '1 1 0%', minHeight: 0, position: 'relative' }}>
         <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
           {shouldShowConversation ? (shouldShowEmptyState ? (
-            <EmptyState
+            emptyContent ?? <EmptyState
               projectId={activeProjectId}
-              onSuggestionClick={(suggestion) => append(suggestion, { metadata: messageMetadata })}
+              expertWelcome={expertWelcome}
+              onSuggestionClick={(suggestion) => {
+                if (onSendMessage?.() === false) return;
+                append(suggestion, { metadata: messageMetadata });
+              }}
             />
           ) : (
             <MessageList
-              messages={messages}
-              isTyping={showTypingFeedback}
+              key={activeProjectId ?? "your-agent"}
+              messages={creation ? [] : chatMessages}
+              isTyping={!creation && showTypingFeedback}
               typingStatus={typingStatus}
+              activePageName={activeProjectName}
+              showJumpButton={!creation}
+              conversationScroll={!creation && activeConversationId ? {
+                id: activeConversationId,
+                positions: scrollPositions.current,
+                ready: conversationId === activeConversationId,
+                streaming: isLoading,
+              } : undefined}
+              onOpenExpertSettings={onOpenExpertSettings}
             >
-              {contextWindowWarning && !visibleChatError && (
-                <div className="mx-auto w-full max-w-[780px] py-2">
-                  <div className="rounded-xl border border-bd-amber/40 bg-bd-amber/10 px-4 py-3 text-sm text-bd-text-primary">
-                    <p>
-                      {contextWindowWarning.message}{" "}
-                      <span className="text-bd-text-secondary">
-                        ({Math.round(contextWindowWarning.ratio * 100)}% of current prompt budget)
-                      </span>
-                    </p>
+              {creation ? (
+                <ExpertCreationForm key={activeProjectId} {...creation}
+                  onEditedDraftSaved={creation.onEditedDraftSaved && (() => {
+                    if (creation.pageId) stop(creation.pageId);
+                    creation.onEditedDraftSaved?.();
+                  })}
+                  messages={messages} restoring={restoringCreation} working={isLoading}
+                  review={draftReview} onSend={(message, context) => sendMessage(message, false, context)} onDecide={resolveApproval} />
+              ) : null}
+              {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
+              {otherApprovals.map((approval) => {
+                const draft = approval.toolName === "expert_save_draft";
+                const draftDetails = draft ? parseExpertDraftReview(approval.summary) : null;
+                const blocked = draftDetails?.findings.some((finding) => finding.severity === "block");
+                const instructionChange = approval.toolName === "expert_change_instructions";
+                const change = instructionChange ? readInstructionProposal(approval.summary) : null;
+                function decide(decision: "approved" | "denied") {
+                  setApprovalError(null);
+                  void resolveApproval(approval.requestId, decision).catch(() => {
+                    setApprovalError("BrainDrive couldn't record your decision. Try again.");
+                  });
+                }
+                return <section key={approval.requestId} aria-label={reviewLabel(approval.toolName)} aria-live="polite"
+                  className={`mx-auto w-full max-w-[780px] space-y-3 rounded-xl border bg-bd-bg-secondary p-4 ${draft ? "border-bd-amber/60 sm:p-6" : "border-bd-border"}`}>
+                  <h2 className="font-heading text-lg font-semibold text-bd-text-heading" tabIndex={-1} ref={focusReviewHeading}>{draft ? "Save this Expert?" : instructionChange
+                    ? "Change this Expert’s instructions?" : "Approve this action?"}</h2>
+                  {change ? <>
+                    <p className="break-all text-sm text-bd-text-secondary">{change.path}</p>
+                    <p className="text-sm font-semibold">Current wording</p>
+                    <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words text-sm">{change.current}</pre>
+                    <p className="text-sm font-semibold">Proposed wording</p>
+                    <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words text-sm">{change.replacement || "Remove the passage."}</pre>
+                    <details>
+                      <summary className="cursor-pointer text-sm">See full instructions</summary>
+                      <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-sm">{change.full}</pre>
+                    </details>
+                    <ExpertFindings findings={change.findings} showPath />
+                  </> : draftDetails ? <ExpertDraftReviewContent review={draftDetails} /> : draft ? (
+                    <div className="space-y-3">
+                      <p className="text-sm text-bd-text-secondary">Review the instructions and starting plan for this page.</p>
+                      <div role="region" aria-label="Expert draft"
+                        className="whitespace-pre-wrap break-words rounded-lg border border-bd-border bg-bd-bg-primary p-3 text-sm leading-relaxed text-bd-text-primary sm:p-4">
+                        {approval.summary}
+                      </div>
+                    </div>
+                  ) : <pre className="whitespace-pre-wrap break-words text-sm">{approval.summary}</pre>}
+                  <div className="flex flex-wrap gap-3">
+                    {(!instructionChange || change) ? <button type="button"
+                      className="min-h-11 rounded-md bg-bd-amber px-3 py-2 text-bd-bg-primary"
+                      disabled={blocked} onClick={() => decide("approved")}>{draft ? "Save Expert" : instructionChange ? "Change it" : "Approve"}</button> : null}
+                    <button type="button" className="min-h-11 rounded-md border border-bd-border px-3 py-2"
+                      onClick={() => decide("denied")}>{draft ? "Keep talking" : instructionChange ? "Keep as is" : "Decline"}</button>
                   </div>
-                </div>
+                  {approvalError ? <p role="alert">{approvalError}</p> : null}
+                </section>;
+              })}
+              {contextWindowWarning?.managed && !visibleChatError && (
+                <p role="status" className="mx-auto w-full max-w-[780px] py-2 text-xs text-bd-text-secondary">
+                  {contextWindowWarning.message}
+                </p>
               )}
               {visibleChatError && (
                 <ErrorMessage
                   message={visibleRecoveryMessage ?? visibleChatError}
                   onOpenSettings={isProviderError ? onOpenSettings : undefined}
-                  onRetry={
-                    isContextOverflowError
-                      ? undefined
-                      : isProviderError && lastUserMessage
-                        ? handleRetryCurrentTurn
-                        : () => resetErrorPresentation()
-                  }
+                  onRetry={canRetry ? handleRetryCurrentTurn : undefined}
                   onDismiss={() => {
                     setHistoryError(null);
                     setDismissedError(visibleChatError);
@@ -338,7 +550,7 @@ export default function ChatPanel({
           )) : contentOverride}
         </div>
       </div>
-      <div className="hidden md:block">
+      <div className={showBottomComposer ? "hidden md:block" : "hidden"}>
         <Composer {...composerProps} />
       </div>
       {mobileComposer}

@@ -46,6 +46,7 @@ builds/typescript/src-tauri/gen/schemas/*-schema.json
 *.sig
 *.blockmap
 *.zip
+!/builds/typescript/memory/starter-pack/experts/*.zip
 *.7z
 *.tar
 *.tar.gz

@@ -6,6 +6,8 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { startModelFixture } from "./e2e-model-fixture.mjs";
+
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const runtimeRoot = path.resolve(webRoot, "..");
 const taskRoot = await mkdtemp(path.join(os.tmpdir(), "braindrive-e2e-"));
@@ -19,6 +21,7 @@ const children = new Set();
 const processGroups = new Set();
 let cleaningUp = false;
 let runtimeStarted = false;
+let modelFixture;
 
 function sanitized(text) {
   return String(text).replaceAll(taskRoot, "[task-root]");
@@ -140,6 +143,8 @@ async function cleanup() {
   if (cleaningUp) return;
   cleaningUp = true;
   await Promise.all([...children].map(stopChild));
+  modelFixture?.server.close();
+  modelFixture?.server.closeAllConnections();
   if (runtimeStarted) await waitForMcpPortsReleased();
   await rm(taskRoot, { recursive: true, force: true });
 }
@@ -151,6 +156,23 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  const projects = args.filter((argument) => argument.startsWith("--project="));
+  // Each browser gets a fresh owner and a fresh login-rate-limit window.
+  if (projects.length > 1) {
+    let failed = false;
+    for (const project of projects) {
+      try {
+        await run(process.execPath, [
+          fileURLToPath(import.meta.url), ...args.filter((argument) => !projects.includes(argument)), project,
+        ]);
+      } catch {
+        failed = true;
+      }
+    }
+    if (failed) throw new Error("One or more isolated browser projects failed");
+    return;
+  }
   const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
   await assertMcpPortsAvailable();
   const gatewayPort = await reservePort();
@@ -196,20 +218,25 @@ async function main() {
   if (typeof accessToken !== "string" || !accessToken) {
     throw new Error("Synthetic local-auth seed did not return an access token");
   }
+  modelFixture = await startModelFixture();
   const providerBaseline = await fetch(`${gatewayBaseUrl}/settings`, {
     method: "PUT",
     headers: {
       authorization: `Bearer ${accessToken}`,
       "content-type": "application/json",
     },
-    body: JSON.stringify({ active_provider_profile: "ollama" }),
+    body: JSON.stringify({
+      active_provider_profile: "ollama",
+      default_model: modelFixture.model,
+      provider_base_url: { provider_profile: "ollama", base_url: modelFixture.baseUrl },
+    }),
   });
   if (!providerBaseline.ok) {
-    throw new Error(`Provider-independent shell seed failed with HTTP ${providerBaseline.status}`);
+    throw new Error(`Local model fixture setup failed with HTTP ${providerBaseline.status}`);
   }
 
   const playwrightCli = path.join(webRoot, "node_modules", "@playwright", "test", "cli.js");
-  await run(process.execPath, [playwrightCli, "test", ...process.argv.slice(2)], {
+  await run(process.execPath, [playwrightCli, "test", ...args], {
     cwd: webRoot,
     env: {
       ...isolatedEnv,
