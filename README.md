@@ -23,8 +23,8 @@ Let’s build a future where the immense wealth created by the AI revolution flo
 
 - **A complete, MIT-licensed personal AI foundation** — Fastify gateway, generic agent loop, MCP tool runtime, encrypted secret vault, React/Vite web UI, Tauri desktop shell, and Docker stack.
 - **Zero lock-in by architecture (PAA)** — Built on the [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture).
-- **Build once, run everywhere (Agent Plugins 1.0)** — Package capabilities on [Agent Plugins 1.0](https://agent-plugins.org/) and [Agent Skills](https://agentskills.io/) so what you build runs in BrainDrive and any compatible client (including ChatGPT, Codex, VS Code, Cursor, and OpenClaw) — see [Why build on BrainDrive & Agent Plugins](docs/developers/agent-plugins.md).
-- **Model freedom out of the box** — Run local models via Ollama (and other local OpenAI-compatible endpoints like LM Studio or llama.cpp), BYOK OpenRouter, or BrainDrive Models — all independent of each other.
+- **Build once, run everywhere (Agent Plugins 1.0)** — Package capabilities on [Agent Plugins 1.0](https://agent-plugins.org/).
+- **Model freedom out of the box** — Any OpenAI-compatible endpoint including Ollama and BYOK OpenRouter out of the box.
 - **Commercial-friendly ownership** — MIT license means you own 100% of what you build.
 
 ## What Works Today vs. What's Next
