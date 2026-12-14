@@ -29,8 +29,8 @@ Let’s build a future where the immense wealth created by the AI revolution flo
 
 ## What Works Today vs. What's Next
 
-- **Now (Developer Beta):** The core foundation is in place—local runtime, owner-controlled Memory, and **Agent Skills** packaged on the [Agent Plugins 1.0](https://agent-plugins.org/) standard.
-- **Next ([ROADMAP.md](ROADMAP.md)):** That open standard is the foundation we can layer any capability onto—starting with interactive Apps, owner-approved External Connections, optional managed hosting and mobile, Native Agents, Scheduled Tasks, and in-app building.
+- **Now (Developer Beta):** Stage 1 of our roadmap is ready for testing: local runtime, owner-controlled Memory, and Agent Skills packaged on the [Agent Plugins 1.0](https://agent-plugins.org/) standard. Use, build, and share skill-based plugins today.
+- **Next ([ROADMAP.md](ROADMAP.md)):** Stages 2–7 of our roadmap will be built on that foundation, including interactive Apps, connections to external tools, optional managed hosting and mobile, Native Agents, Scheduled Tasks, and building directly in BrainDrive.
 
 ## Quick Start
 
