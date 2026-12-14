@@ -10,7 +10,7 @@ From there, we move into our implementation of **Phase 3: Connect** of our Big-P
 
 | Stage | Capability Layer | What It Unlocks for Owners | Status |
 |---|---|---|---|
-| **1** | **Experts** | Five built-in Experts + create, customize, install, and share your own | **Launching Dec 15** |
+| **1** | **Experts** | Portable skill-based Experts on Agent Plugins 1.0 — use, customize, build, import, and share | **In Beta (Developer Preview)** |
 | **2** | **Apps** | Focused interactive screens your AI works through with you | **Next** |
 | **3** | **External Connections** | Safe, owner-approved access to the web, API keys, and outside accounts | **Planned** |
 | **4** | **Fully Hosted Option** | Optional managed hosting + mobile access (always exportable) | **Planned (Waitlist-Gated)** |
@@ -47,12 +47,12 @@ Every stage follows six non-negotiable rules:
 
 ## Stage-by-Stage Detail
 
-### 1. Experts *(Launching December 15)*
+### 1. Experts *(In Beta — Developer Preview)*
 
 **What ships:**
-- **Five built-in Experts:** Finance, Fitness, Career, Relationships, and Start a Business.
-- **Create & share your own:** Build a new Expert just by talking through what you want, share it with others on the community forum, and install Experts built by others.
-- **Built on open standards:** Packaged using the **Agent Plugins** and **Agent Skills** open standards, stored right in Your Memory—portable across BrainDrive and any compatible AI system.
+- **Starter Experts:** Moving built-in starter Experts (Finance, Fitness, Career, Relationships, and more) onto the Agent Plugins 1.0 standard as we build and calibrate them in public.
+- **Create & share your own:** Build, customize, export, and import portable Experts stored right in Your Memory, and share them with others on the community forum.
+- **Built on open standards:** Packaged using the **[Agent Plugins 1.0](https://agent-plugins.org/)** and **[Agent Skills](https://agentskills.io/)** open standards—portable across BrainDrive and any compatible AI system.
 
 **Why first:** Establishes the portable Expert package format and Memory rules that every later stage layers onto.
 
@@ -99,7 +99,7 @@ BrainDrive is MIT-licensed and built in public. Whether you want to contribute t
 
 - **Point your AI at PAA and this roadmap** and tell us where we're wrong, what's missing, or what order you'd change.
 - **Discuss the roadmap & open standards:** [BrainDrive Community Forum](https://community.braindrive.ai) · [PAA Community](https://github.com/Personal-AI-Architecture/the-architecture/discussions)
-- **Try BrainDrive today:** [Install BrainDrive](https://www.braindrive.ai/install)
+- **Try BrainDrive today:** [Try the Developer Beta](README.md#quick-start) · [Join the Waitlist](https://www.braindrive.ai/#waitlist)
 - **Contribute code or file issues:** [GitHub Issues](https://github.com/BrainDriveAI/BrainDrive/issues) · [Contributing Guide](CONTRIBUTING.md)
 
 ---

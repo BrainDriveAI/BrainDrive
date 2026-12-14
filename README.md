@@ -1,11 +1,16 @@
 # BrainDrive
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Status: Beta](https://img.shields.io/badge/Status-Beta-orange.svg)](https://community.braindrive.ai)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Status: Developer Beta](https://img.shields.io/badge/Status-Developer%20Beta-orange.svg)](https://github.com/BrainDriveAI/BrainDrive/releases)
 
 > [!NOTE]
-> **BrainDrive is in active development (beta).** Daily integration happens on
-> [`dev`](https://github.com/BrainDriveAI/BrainDrive/tree/dev). Published versions
-> are available on the [releases page](https://github.com/BrainDriveAI/BrainDrive/releases).
+> **BrainDrive is in Developer Beta — building in public.** We ship frequent updates
+> while polishing the experience for everyday owners. Updates are manual during
+> beta (check the [releases page](https://github.com/BrainDriveAI/BrainDrive/releases)
+> for the latest build). Not a developer or want the polished release? Join the
+> waitlist at [braindrive.ai/#waitlist](https://www.braindrive.ai/#waitlist).
+>
+> Daily integration happens on [`dev`](https://github.com/BrainDriveAI/BrainDrive/tree/dev)
+> and active Experts work is on [`feature/experts`](https://github.com/BrainDriveAI/BrainDrive/tree/feature/experts).
 > Report bugs in [Issues](https://github.com/BrainDriveAI/BrainDrive/issues),
 > discuss code and architecture in [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions),
 > or join BrainDrive owners at [community.braindrive.ai](https://community.braindrive.ai).
@@ -15,12 +20,12 @@ BrainDrive is a personal AI system that helps you define, set, and reach your go
 ![BrainDrive — checking in on fitness goals](docs/images/braindrive-screenshot.png)
 
 <p align="center">
-  <a href="https://braindrive.ai">Website</a> · <a href="https://www.braindrive.ai/install">Install</a> · <a href="https://github.com/BrainDriveAI/BrainDrive/discussions">Discussions</a> · <a href="https://community.braindrive.ai">Community</a> · <a href="ROADMAP.md">Roadmap</a>
+  <a href="https://braindrive.ai">Website</a> · <a href="#quick-start">Quick Start</a> · <a href="docs/developers/agent-plugins.md">Agent Plugins</a> · <a href="https://github.com/BrainDriveAI/BrainDrive/discussions">Discussions</a> · <a href="https://community.braindrive.ai">Community</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="https://personalaiarchitecture.org">PAA</a>
 </p>
 
 ## What Is BrainDrive?
 
-BrainDrive is a personal AI system that partners with you to improve your career, relationships, fitness, finances — whatever matters to you. It interviews you to understand your goals, builds a structured spec and action plan, then works with you over time to follow through. Every conversation builds Your Memory, so the more you use it, the better it knows you.
+BrainDrive is a personal AI system that partners with you to improve your career, relationships, fitness, finances — whatever matters to you. It interviews you to understand your goals, builds a structured spec and action plan, then works with you over time to follow through using portable **Experts** packaged on **[Agent Plugins 1.0](https://agent-plugins.org/)** and **[Agent Skills](https://agentskills.io/)**. Every conversation and Expert lives right in Your Memory with zero lock-in, so the more you use BrainDrive, the better it knows you.
 
 Other AI tools chat. BrainDrive partners with you to get things done.
 
@@ -31,11 +36,11 @@ Other AI tools chat. BrainDrive partners with you to get things done.
 ## What You Get
 
 - **A structured path to your goals** — interview → spec → action plan → ongoing partnership
-- **Life areas built in** — Career, Relationships, Fitness, Finance, plus create your own projects
-- **Your data stays yours** — conversations, memory, and files live on your machine
+- **Portable Experts on open standards** — Career, Relationships, Fitness, Finance, plus create, customize, import, and share your own Experts packaged with [Agent Plugins 1.0](https://agent-plugins.org/) and [Agent Skills](https://agentskills.io/)
+- **Your data stays yours** — conversations, memory, and files live on your machine in open formats
 - **Memory backup modes** — push memory snapshots to your own Git repo (manual or scheduled)
 - **Move it with you** — export and import your BrainDrive between machines or supported install types
-- **Flexible AI models** — BrainDrive Models with credits, OpenRouter with your API key, or local models through Ollama
+- **Flexible AI models** — BrainDrive Models with credits, BYOK OpenRouter, or local models via Ollama and other local OpenAI-compatible endpoints (such as LM Studio or llama.cpp)
 - **Install your way** — native desktop on Apple silicon Macs and x64 Windows, or Docker on macOS, Windows, Linux, and WSL
 - **Use it from your other devices** — connect over your home Wi-Fi or a private Tailscale network with BrainDrive Desktop
 - **MIT licensed** — fork it, extend it, make it yours
@@ -51,7 +56,9 @@ Choose the installation that fits how you want to run BrainDrive:
 
 ### BrainDrive Desktop (Recommended)
 
-Download the current installer from the [BrainDrive install page](https://www.braindrive.ai/install) or the [GitHub Releases page](https://github.com/BrainDriveAI/BrainDrive/releases). The desktop installer includes the BrainDrive runtime; Docker is not required.
+Download the current installer from the [GitHub Releases page](https://github.com/BrainDriveAI/BrainDrive/releases). The desktop installer includes the BrainDrive runtime; Docker is not required.
+
+During Developer Beta, updates are manual—install the latest release from GitHub when new builds ship, and Your Memory stays preserved on your machine.
 
 Install the app, open BrainDrive, create your local owner account, and start talking to Your Agent.
 
@@ -93,7 +100,7 @@ irm https://raw.githubusercontent.com/BrainDriveAI/BrainDrive/<release-tag>/inst
 ## How It Works
 
 1. **Land on Your Agent** — your primary AI assistant. It knows everything across all your projects and helps you get started.
-2. **Explore life areas** — Career, Relationships, Fitness, Finance are ready to go. Create new projects for anything else.
+2. **Explore Experts** — start with built-in Experts (Career, Relationships, Fitness, Finance) or create, customize, and import your own portable Experts.
 3. **Interview** — your AI asks the right questions to understand your situation, goals, and what success looks like.
 4. **Spec** — it organizes what it learned into a clear, structured document — your goals, context, and success criteria.
 5. **Plan** — the spec becomes an action plan with concrete steps, phases, and milestones.
@@ -107,6 +114,7 @@ This README is the public product overview. Before planning, specifying, or impl
 
 | I want to... | Start here |
 |--------------|------------|
+| **Build or port an Expert (Agent Plugins 1.0)** | [Why build on BrainDrive & Agent Plugins](docs/developers/agent-plugins.md) — portable plugin packaging, PAA zero-lock-in architecture, and why build here instead of forking a chat wrapper |
 | **Navigate BrainDrive source and tests** | [Developer documentation index](docs/developers/README.md) — persona, journey, component, repository, terminology, and architecture routes |
 | **Plan or specify a change** | [`AGENTS.md`](AGENTS.md), then the [developer documentation index](docs/developers/README.md) — establish constraints and existing system context before defining new behavior |
 | **Understand the architecture** | [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) — foundation spec, component contracts, conformance tests, zero lock-in by design |
