@@ -69,9 +69,44 @@ export function prependJournalEntry(content: string, entry: string): string {
   return anchored.replace(anchor, (line) => `${line}${newline}${newline}${entry.replace(/\n/g, newline).trimEnd()}${newline}`);
 }
 
-export function recentJournalContent(content: string, entryLimit: number): string {
-  const firstOmitted = [...content.matchAll(heading)][entryLimit];
-  return firstOmitted ? content.slice(0, firstOmitted.index) : content;
+const JOURNAL_PAGE_BYTES = 6_000;
+
+export type JournalPageOptions = {
+  recent_entries?: number;
+  entry_offset?: number;
+  text_offset?: number;
+};
+
+export function readJournalPage(content: string, options: JournalPageOptions) {
+  const recentEntries = options.recent_entries ?? 5;
+  const entryOffset = options.entry_offset ?? 0;
+  const textOffset = options.text_offset ?? 0;
+  const entries = [...content.matchAll(heading)];
+  const selectedStart = entryOffset === 0 ? 0 : (entries[entryOffset]?.index ?? content.length);
+  const entryEnd = entryOffset + recentEntries;
+  const entryEndIndex = entries[entryEnd]?.index ?? content.length;
+  const start = Math.min(entryEndIndex, selectedStart + textOffset);
+  let end = start;
+  let bytes = 0;
+  for (const character of content.slice(start, entryEndIndex)) {
+    bytes += Buffer.byteLength(character, "utf8");
+    if (bytes > JOURNAL_PAGE_BYTES) break;
+    end += character.length;
+  }
+  if (end < entryEndIndex) {
+    const newline = content.lastIndexOf("\n", end - 1) + 1;
+    if (newline - start > (end - start) / 2) end = newline;
+  }
+  const nextPage = end < entryEndIndex
+    ? { recent_entries: recentEntries, entry_offset: entryOffset, text_offset: end - selectedStart }
+    : entryEnd < entries.length
+      ? { recent_entries: recentEntries, entry_offset: entryEnd }
+      : undefined;
+  return {
+    content: content.slice(start, end),
+    older_entries_omitted: entryEnd < entries.length,
+    ...(nextPage ? { next_page: nextPage } : {}),
+  };
 }
 
 function findJournalEntry(content: string, marker: string): { start: number; end: number } | null {

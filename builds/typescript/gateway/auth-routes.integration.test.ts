@@ -1358,7 +1358,12 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(noticePosition).toBeLessThan(continued.body.indexOf("event: text-delta"));
     expect(continued.body).toContain('"omitted_turn_count":1');
     expect(dispatched[1]?.model).toBe("small");
-    expect(dispatched[1]?.messages.slice(1)).toEqual([{ role: "user", content: "Continue." }]);
+    expect(dispatched[1]?.messages.at(1)).toMatchObject({
+      role: "user", content: expect.stringContaining("END OF OWNER MESSAGE"),
+    });
+    expect(dispatched[1]?.messages.slice(2)).toEqual([{ role: "user", content: "Continue." }]);
+    expect(continued.body).toContain('"action":"summarized"');
+    expect(continued.headers["x-context-window-warning"]).toBeUndefined();
     const saved = await readFile(path.join(context.tempRoot, "memory", "conversations", conversation + ".md"), "utf8");
     expect(saved).toContain(ownerText);
 
@@ -1375,7 +1380,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
   it("omits older history before a continuation and preserves the full live tool result", async () => {
     vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "4096");
     vi.stubEnv("BRAINDRIVE_CONTEXT_RESPONSE_HEADROOM_TOKENS", "512");
-    const content = "synthetic tool result ".repeat(450);
+    const content = "synthetic tool result ".repeat(425);
     const read = vi.fn(async () => ({ content }));
     vi.mocked(discoverTools).mockResolvedValueOnce([{
       name: "read_fixture", description: "Read a synthetic fixture.", readOnly: true,
@@ -1407,7 +1412,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
       payload: { content },
     });
 
-    const oldest = "older words ".repeat(850) + "END OF OLDER TURN";
+    const oldest = "older words ".repeat(640) + "END OF OLDER TURN";
     const first = await send(oldest);
     expect(first.body).toContain("event: done");
     const conversation = first.headers["x-conversation-id"] as string;
@@ -1422,7 +1427,8 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(read).toHaveBeenCalledTimes(1);
     expect(dispatched).toHaveLength(4);
     expect(dispatched[2]?.[1]?.content).toBe(oldest);
-    expect(dispatched[3]?.slice(1)).toEqual([
+    expect(dispatched[3]?.at(1)?.content).toContain("END OF OLDER TURN");
+    expect(dispatched[3]?.slice(2)).toEqual([
       { role: "user", content: "Keep this recent turn." },
       { role: "assistant", content: "Done." },
       { role: "user", content: "Read the fixture." },

@@ -62,7 +62,7 @@ type SendMessageOptions = {
 
 type ContextNotice = {
   type: "context_notice";
-  action: "omitted";
+  action: "omitted" | "summarized";
   omitted_turn_count: number;
   message: string;
 };
@@ -131,7 +131,7 @@ function isChatEvent(value: unknown): value is ChatEvent | ContextNotice {
 
   switch (value.type) {
     case "context_notice":
-      return value.action === "omitted" && typeof value.message === "string" &&
+      return (value.action === "omitted" || value.action === "summarized") && typeof value.message === "string" &&
         typeof value.omitted_turn_count === "number" &&
         Number.isSafeInteger(value.omitted_turn_count) && value.omitted_turn_count > 0;
     case "text-delta":

@@ -1,4 +1,6 @@
-import type { AdapterConfig, GatewayEngineRequest, ToolDefinition } from "../contracts.js";
+import type { AdapterConfig, ToolDefinition } from "../contracts.js";
+import type { ModelCompletionRequest } from "./base.js";
+import { derivedContextMessages } from "../context-budget.js";
 import type { AdapterRuntimeSecrets } from "./index.js";
 import { auditLog } from "../logger.js";
 import type {
@@ -159,7 +161,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
   }
 
   async complete(
-    request: GatewayEngineRequest,
+    request: ModelCompletionRequest,
     tools: ToolDefinition[],
     options?: ModelAdapterCallOptions
   ): Promise<ModelResponse> {
@@ -218,7 +220,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
   }
 
   async *completeStream(
-    request: GatewayEngineRequest,
+    request: ModelCompletionRequest,
     tools: ToolDefinition[],
     options?: ModelAdapterCallOptions
   ): AsyncIterable<ModelStreamChunk> {
@@ -542,7 +544,7 @@ function isRetryableStreamInterruption(error: unknown): boolean {
 
 function buildChatCompletionBody(
   model: string,
-  request: GatewayEngineRequest,
+  request: ModelCompletionRequest,
   tools: ToolDefinition[],
   stream: boolean
 ): {
@@ -559,10 +561,14 @@ function buildChatCompletionBody(
   }>;
   tool_choice?: "auto";
 } {
+  const systemCount = request.messages[0]?.role === "system" ? 1 : 0;
+  const messages = request.context_data?.length
+    ? [...request.messages.slice(0, systemCount), ...derivedContextMessages(request.context_data), ...request.messages.slice(systemCount)]
+    : request.messages;
   return {
     model,
     stream,
-    messages: request.messages.map<OpenAIMessage>((message) => ({
+    messages: messages.map<OpenAIMessage>((message) => ({
       role: message.role,
       content: message.content,
       ...(message.role === "tool" && message.tool_call_id ? { tool_call_id: message.tool_call_id } : {}),

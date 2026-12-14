@@ -2,13 +2,14 @@ import type {
   ApprovalMode,
   AuthContext,
   AuthService,
+  GatewayContextSummary,
   GatewayEngineRequest,
   GatewayMessage,
   StreamEvent,
   ToolDefinition,
   ToolExecutionResult
 } from "../contracts.js";
-import type { ModelAdapter } from "../adapters/base.js";
+import type { ModelAdapter, ModelCompletionRequest } from "../adapters/base.js";
 import { auditLog } from "../logger.js";
 import type { ModelCallAuditContext, PromptAuditRecorder } from "../memory/prompt-audit-store.js";
 import { buildToolContext } from "../tools.js";
@@ -17,7 +18,9 @@ import { classifyProviderError } from "./errors.js";
 import { ToolExecutor } from "./tool-executor.js";
 import { requiresToolApproval } from "../auth/authorize.js";
 import { validatePaaAuthContext } from "../auth/policy.js";
-import { contextBudgetError, estimateContextOverhead, estimateMessagesTokens, withBootstrapPrompt } from "../context-budget.js";
+import {
+  contextBudgetError, derivedContextData, derivedContextMessages, estimateContextOverhead, estimateMessagesTokens, withBootstrapPrompt,
+} from "../context-budget.js";
 import type { ContextWindowSettings } from "../context-budget.js";
 
 const EMPTY_COMPLETION_MAX_RETRIES = 1;
@@ -25,7 +28,10 @@ const EMPTY_COMPLETION_MAX_RETRIES = 1;
 type LoopOptions = {
   memoryRoot: string;
   contextBudget: ContextWindowSettings;
-  refreshWorkingContext?: (tools: readonly ToolDefinition[], liveMessageTokens: number) => GatewayMessage[] | undefined;
+  refreshWorkingContext?: (tools: readonly ToolDefinition[], liveMessageTokens: number) => {
+    messages: GatewayMessage[];
+    summary?: GatewayContextSummary;
+  } | undefined;
   bootstrapPrompt?: string;
   signal?: AbortSignal;
   approvalMode?: ApprovalMode;
@@ -62,6 +68,7 @@ export async function* runAgentLoop(
     throw new Error("Auth context correlation mismatch");
   }
   let workingContext = withBootstrapPrompt(request.messages, options.bootstrapPrompt);
+  let contextData = derivedContextData(request.context_summary);
   const liveMessages: GatewayMessage[] = [];
   const seenToolCallKeys = new Map<string, number>();
   const recentNonDestructiveMutationPaths: string[] = [];
@@ -75,7 +82,7 @@ export async function* runAgentLoop(
       yield {
         type: "error",
         code: "context_overflow",
-        message: "This session has gotten long. Start a new conversation to continue - all your work is saved.",
+        message: "BrainDrive reached the tool limit for this reply. Try the next part of the task here.",
       };
       return;
     }
@@ -105,20 +112,27 @@ export async function* runAgentLoop(
         const budget = options.contextBudget;
         const messageBudget = budget.contextWindowTokens - budget.responseHeadroomTokens - estimateContextOverhead(tools);
         const liveMessageTokens = estimateMessagesTokens(liveMessages);
-        let messageTokens = estimateMessagesTokens(workingContext) + liveMessageTokens;
+        let messageTokens = estimateMessagesTokens(workingContext) + liveMessageTokens
+          + estimateMessagesTokens(derivedContextMessages(contextData));
         if (messageTokens > messageBudget && liveMessages.length > 0) {
           // The caller owns history selection. Live exchanges belong to this turn.
           const refreshed = options.refreshWorkingContext?.(tools, liveMessageTokens);
           if (refreshed) {
-            workingContext = withBootstrapPrompt(refreshed, options.bootstrapPrompt);
-            messageTokens = estimateMessagesTokens(workingContext) + liveMessageTokens;
+            workingContext = withBootstrapPrompt(refreshed.messages, options.bootstrapPrompt);
+            contextData = derivedContextData(refreshed.summary);
+            messageTokens = estimateMessagesTokens(workingContext) + liveMessageTokens
+              + estimateMessagesTokens(derivedContextMessages(contextData));
           }
         }
         if (messageTokens > messageBudget) {
           yield contextBudgetError("context_overflow");
           return;
         }
-        const messages = [...workingContext, ...liveMessages];
+        const modelRequest: ModelCompletionRequest = {
+          messages: [...workingContext, ...liveMessages],
+          ...(contextData.length ? { context_data: contextData } : {}),
+          metadata: request.metadata,
+        };
         await options.promptAudit?.recorder.append(
           "prompt_audit.model_request",
           {
@@ -126,17 +140,15 @@ export async function* runAgentLoop(
             provider_profile: options.promptAudit.providerProfile ?? null,
             selected_model: options.promptAudit.model ?? null,
             metadata: request.metadata,
-            messages,
+            messages: modelRequest.messages,
+            ...(modelRequest.context_data ? { context_data: modelRequest.context_data } : {}),
             tools: tools.map((tool) => serializeToolDefinitionForAudit(tool)),
           },
           modelCall
         );
         if (adapter.completeStream) {
           for await (const chunk of adapter.completeStream(
-            {
-              messages,
-              metadata: request.metadata,
-            },
+            modelRequest,
             tools,
             options.promptAudit
               ? {
@@ -170,10 +182,7 @@ export async function* runAgentLoop(
           }
         } else {
           completion = await adapter.complete(
-            {
-              messages,
-              metadata: request.metadata,
-            },
+            modelRequest,
             tools,
             options.promptAudit
               ? {

@@ -79,7 +79,8 @@ test("backs out of a Settings file one level at a time and protects draft edits"
   await expect(page.getByRole("heading", { name: "Page Settings", exact: true })).toHaveCount(0);
 });
 
-test("restores the Expert chat reading position after opening files or switching pages", async ({ page, isMobile }) => {
+test("restores the Expert chat reading position and keeps Finance open after context compaction", async ({ page, isMobile }) => {
+  test.setTimeout(60_000);
   await loginAsLocalUser(page);
   const chat = page.locator(".overflow-y-auto.overscroll-contain");
 
@@ -144,6 +145,36 @@ test("restores the Expert chat reading position after opening files or switching
   await chat.evaluate((element) => { element.scrollTop = element.scrollHeight; });
   await visitGoals();
   await expectLatest();
+
+  let conversationId: string | undefined;
+  let summarized = false;
+  for (let turn = 1; turn <= 9 && !summarized; turn++) {
+    const sent = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/message" && response.request().method() === "POST");
+    const composer = visibleComposer(page);
+    await composer.fill("Synthetic Finance detail " + turn + ". " + "worksheet note ".repeat(900));
+    await composer.press("Enter");
+    const response = await sent;
+    const stream = await response.text();
+    const id = response.headers()["x-conversation-id"];
+    expect(id).toBeTruthy();
+    conversationId ??= id;
+    expect(id).toBe(conversationId);
+    expect(stream).toContain("event: done");
+    expect(stream).not.toContain("event: error");
+    expect(response.headers()["x-context-window-warning"]).toBeUndefined();
+    summarized = stream.includes('"action":"summarized"');
+  }
+
+  expect(summarized).toBe(true);
+  await expect(page.getByText(/Earlier messages were summarized/u)).toBeVisible();
+  await expect(page.getByText(/Start a new conversation|current prompt budget/u)).toHaveCount(0);
+  await expect(visibleComposer(page)).toBeEnabled();
+
+  await page.reload();
+  await openExpert("Finance");
+  await expect(page.getByText(/Synthetic Finance detail 1\./u).first()).toBeAttached();
+  await expect(visibleComposer(page)).toBeEnabled();
 });
 
 test("starts the Create interview from the first typed request", async ({ page, isMobile }) => {
