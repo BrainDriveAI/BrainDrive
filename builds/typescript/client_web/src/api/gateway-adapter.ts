@@ -62,7 +62,7 @@ type SendMessageOptions = {
 
 type ContextNotice = {
   type: "context_notice";
-  action: "omitted";
+  action: "omitted" | "summarized";
   omitted_turn_count: number;
   message: string;
 };
@@ -131,7 +131,7 @@ function isChatEvent(value: unknown): value is ChatEvent | ContextNotice {
 
   switch (value.type) {
     case "context_notice":
-      return value.action === "omitted" && typeof value.message === "string" &&
+      return (value.action === "omitted" || value.action === "summarized") && typeof value.message === "string" &&
         typeof value.omitted_turn_count === "number" &&
         Number.isSafeInteger(value.omitted_turn_count) && value.omitted_turn_count > 0;
     case "text-delta":
@@ -915,33 +915,49 @@ export async function importLibraryArchive(file: Blob): Promise<GatewayMigration
   return (await response.json()) as GatewayMigrationImportResult;
 }
 
-export async function getCreditsStatus(): Promise<GatewayCreditsStatus> {
-  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/credits/status`, {
-    headers: withLocalOwnerHeaders(),
+async function boundedCreditsRequest<T>(
+  timeoutMs: number, message: string, code: string, run: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new GatewayError(message, 504, code));
+      controller.abort();
+    }, timeoutMs);
   });
-
-  if (!response.ok) {
-    throw await toGatewayError(response);
+  try {
+    return await Promise.race([deadline, run(controller.signal)]);
+  } finally {
+    clearTimeout(timer);
   }
+}
 
-  return (await response.json()) as GatewayCreditsStatus;
+export async function getCreditsStatus(): Promise<GatewayCreditsStatus> {
+  return boundedCreditsRequest(15_000, "The credits status check timed out", "credits_status_timeout", async (signal) => {
+    const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/credits/status`, {
+      headers: withLocalOwnerHeaders(),
+      signal,
+    });
+    if (!response.ok) throw await toGatewayError(response);
+    return (await response.json()) as GatewayCreditsStatus;
+  });
 }
 
 export async function createCreditsCheckout(input: {
   amount: number;
   email: string;
 }): Promise<GatewayCreditsCheckoutResponse> {
-  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/credits/checkout`, {
-    method: "POST",
-    headers: withLocalOwnerHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(input),
+  return boundedCreditsRequest(35_000, "Checkout preparation timed out", "checkout_timeout", async (signal) => {
+    const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/credits/checkout`, {
+      method: "POST",
+      headers: withLocalOwnerHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(input),
+      signal,
+    });
+    if (!response.ok) throw await toGatewayError(response);
+    return (await response.json()) as GatewayCreditsCheckoutResponse;
   });
-
-  if (!response.ok) {
-    throw await toGatewayError(response);
-  }
-
-  return (await response.json()) as GatewayCreditsCheckoutResponse;
 }
 
 export async function getEmailCreditCapability(): Promise<GatewayEmailCreditCapability> {

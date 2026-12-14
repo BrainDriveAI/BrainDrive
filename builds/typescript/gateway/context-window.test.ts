@@ -59,9 +59,27 @@ describe("context window manager", () => {
     const messages = [system, ...older, ...retained, current];
     const prepared = prepareContextWindow({ messages, tools, settings: small });
     expect(prepared.messages).toEqual([system, ...retained, current]);
-    expect(prepared.warning).toMatchObject({ managed: true, message: expect.stringContaining("full conversation") });
+    expect(prepared.summary).toMatchObject({ method: "deterministic", omitted_turn_count: 1, text: expect.stringContaining("Read this document.") });
     expect(prepared.usage).toMatchObject({ droppedUnits: 1, droppedMessages: older.length });
     expect(messages[3]?.content).toBe(older[2]?.content);
+  });
+
+  it("keeps the newest exchanges intact and carries older corrections forward before overflow", () => {
+    const correction: GatewayMessage = { role: "user", content: "Use $4,250 as the corrected monthly take-home." };
+    const middle: GatewayMessage = { role: "user", content: "Recent detail. " + "y".repeat(4_800) };
+    const last: GatewayMessage = { role: "user", content: "Current request. " + "x".repeat(6_500) };
+    const messages = [system, correction, middle, last];
+    const prepared = prepareContextWindow({ messages, tools, settings: small });
+    expect(prepared.usage.ratioBefore).toBeGreaterThanOrEqual(0.8);
+    expect(prepared.usage.ratioBefore).toBeLessThan(1);
+    expect(prepared.messages).toEqual([system, last]);
+    expect(prepared.summary?.text).toContain(correction.content);
+    expect(prepared.usage.estimatedPromptTokensAfter).toBeLessThan(prepared.usage.budgetTokens);
+    expect(prepared.failure).toBeUndefined();
+    const requiredOnly = prepareContextWindow({ messages: [system, { ...last, content: "x".repeat(12_000) }], tools, settings: small });
+    expect(requiredOnly.usage.ratioBefore).toBeGreaterThanOrEqual(0.8);
+    expect(requiredOnly.usage.droppedUnits).toBe(0);
+    expect(requiredOnly.summary).toBeUndefined();
   });
 
   it("reports overflow without cutting the required instructions or current turn", () => {
@@ -69,7 +87,7 @@ describe("context window manager", () => {
     const prepared = prepareContextWindow({ messages, tools, settings: small });
     expect(prepared.failure).toBe("context_overflow");
     expect(prepared.messages).toEqual(messages);
-    expect(prepared.warning).toBeNull();
+    expect(prepared.summary).toBeUndefined();
   });
 
   it("reports an unknown limit before any model call can proceed", () => {

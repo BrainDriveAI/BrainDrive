@@ -530,19 +530,10 @@ export default function ChatPanel({
                   {approvalError ? <p role="alert">{approvalError}</p> : null}
                 </section>;
               })}
-              {contextWindowWarning && !visibleChatError && (
-                <div className="mx-auto w-full max-w-[780px] py-2">
-                  <div className="rounded-xl border border-bd-amber/40 bg-bd-amber/10 px-4 py-3 text-sm text-bd-text-primary">
-                    <p>
-                      {contextWindowWarning.message}
-                      {contextWindowWarning.ratio !== undefined && (
-                        <span className="text-bd-text-secondary">
-                          {" "}({Math.round(contextWindowWarning.ratio * 100)}% of current prompt budget)
-                        </span>
-                      )}
-                    </p>
-                  </div>
-                </div>
+              {contextWindowWarning?.managed && !visibleChatError && (
+                <p role="status" className="mx-auto w-full max-w-[780px] py-2 text-xs text-bd-text-secondary">
+                  {contextWindowWarning.message}
+                </p>
               )}
               {visibleChatError && (
                 <ErrorMessage
