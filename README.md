@@ -3,18 +3,19 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Status: Beta](https://img.shields.io/badge/Status-Beta-orange.svg)](https://community.braindrive.ai)
 
 > [!NOTE]
-> **BrainDrive is currently in beta.** We ship improvements near-daily — check the
-> [releases page](https://github.com/BrainDriveAI/BrainDrive/releases) for the version
-> you're running and what's changed. If something breaks or feels off, tell us in
-> [Issues](https://github.com/BrainDriveAI/BrainDrive/issues) or on the
-> [community forum](https://community.braindrive.ai).
+> **BrainDrive is in active development (beta).** Daily integration happens on
+> [`dev`](https://github.com/BrainDriveAI/BrainDrive/tree/dev). Published versions
+> are available on the [releases page](https://github.com/BrainDriveAI/BrainDrive/releases).
+> Report bugs in [Issues](https://github.com/BrainDriveAI/BrainDrive/issues),
+> discuss code and architecture in [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions),
+> or join BrainDrive owners at [community.braindrive.ai](https://community.braindrive.ai).
 
 BrainDrive is a personal AI system that helps you define, set, and reach your goals. Self-hosted and MIT licensed.
 
 ![BrainDrive — checking in on fitness goals](docs/images/braindrive-screenshot.png)
 
 <p align="center">
-  <a href="https://braindrive.ai">Website</a> · <a href="https://www.braindrive.ai/install">Install</a> · <a href="https://community.braindrive.ai">Community</a> · <a href="ROADMAP.md">Roadmap</a>
+  <a href="https://braindrive.ai">Website</a> · <a href="https://www.braindrive.ai/install">Install</a> · <a href="https://github.com/BrainDriveAI/BrainDrive/discussions">Discussions</a> · <a href="https://community.braindrive.ai">Community</a> · <a href="ROADMAP.md">Roadmap</a>
 </p>
 
 ## What Is BrainDrive?
@@ -48,7 +49,7 @@ Choose the installation that fits how you want to run BrainDrive:
 | **BrainDrive Desktop** | macOS (Apple silicon), Windows (x64) | No Docker required | Most people; includes Browser Access and Tailscale Remote Access controls |
 | **Docker local** | macOS, Windows, Linux, WSL | Docker Desktop, or Docker Engine + Compose on Linux | Browser-based local use and self-hosting |
 
-### BrainDrive Desktop
+### BrainDrive Desktop (Recommended)
 
 Download the current installer from the [BrainDrive install page](https://www.braindrive.ai/install) or the [GitHub Releases page](https://github.com/BrainDriveAI/BrainDrive/releases). The desktop installer includes the BrainDrive runtime; Docker is not required.
 
@@ -109,7 +110,8 @@ This README is the public product overview. Before planning, specifying, or impl
 | **Navigate BrainDrive source and tests** | [Developer documentation index](docs/developers/README.md) — persona, journey, component, repository, terminology, and architecture routes |
 | **Plan or specify a change** | [`AGENTS.md`](AGENTS.md), then the [developer documentation index](docs/developers/README.md) — establish constraints and existing system context before defining new behavior |
 | **Understand the architecture** | [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) — foundation spec, component contracts, conformance tests, zero lock-in by design |
-| **Build with AI assistance** | [Architecture Primer](https://github.com/Personal-AI-Architecture/the-architecture/tree/main/docs/ai) — token-optimized reference files designed to hand directly to your AI agent. Compliance matrix, component primers, audit playbooks, canonical examples. |
+| **Build with AI assistance** | [PAA AGENT.md](https://github.com/Personal-AI-Architecture/the-architecture/blob/main/AGENT.md) — entry point for AI coding agents working with the PAA specifications, contracts, conformance checks, and language templates |
+| **Discuss code and architecture** | [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions) — technical proposals, architecture questions, and builder threads |
 | **Hack on BrainDrive** | [CONTRIBUTING.md](CONTRIBUTING.md) — fork, build, run tests, submit a PR |
 | **Run the hot-reload stack** | [Docker developer mode](#docker-modes-and-lifecycle-commands) — build from source with backend watching and Vite hot module replacement |
 
@@ -234,7 +236,9 @@ The packages use `"private": true` intentionally: they are MIT-licensed applicat
 
 ## Contributing
 
-We welcome contributions. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to get started, or join the discussion at [community.braindrive.ai](https://community.braindrive.ai).
+- Start with the [contributing guide](CONTRIBUTING.md) for code and pull requests. Bring technical proposals to [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions).
+- Report bugs in [GitHub Issues](https://github.com/BrainDriveAI/BrainDrive/issues) with steps to reproduce and sanitized evidence.
+- Find owner guides, setup help, and Experts at [community.braindrive.ai](https://community.braindrive.ai).
 
 ## License
 
