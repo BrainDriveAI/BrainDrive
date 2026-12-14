@@ -29,8 +29,8 @@ Let’s build a future where the immense wealth created by the AI revolution flo
 
 ## What Works Today vs. What's Next
 
-- **Now (Stage 1 — Developer Beta):** Local personal AI runtime (Desktop + Docker), file-backed owner Memory with Git backup and archive migration, starter Experts moving onto Agent Plugins 1.0, independent local/cloud model profiles, and Browser / Tailscale remote access.
-- **Next ([ROADMAP.md](ROADMAP.md)):** Stage 2 interactive Apps (MCP Apps), Stage 3 owner-brokered External Connections, Stage 4 optional managed hosting + mobile, and Stages 5–7 Native Agents, Scheduled Tasks, and BrainDrive Code.
+- **Now (Developer Beta):** The core foundation is in place—local runtime, owner-controlled Memory, and **Agent Skills** packaged on the [Agent Plugins 1.0](https://agent-plugins.org/) standard.
+- **Next ([ROADMAP.md](ROADMAP.md)):** That open standard is the foundation we can layer any capability onto—starting with interactive Apps, owner-approved External Connections, optional managed hosting and mobile, Native Agents, Scheduled Tasks, and in-app building.
 
 ## Quick Start
 
