@@ -65,14 +65,14 @@
   },
   "devDependencies": {
     "@braindrive/typescript-native": "npm:typescript@7.0.2",
-    "@tauri-apps/cli": "^2.12.6",
-    "@types/node": "^26.6.6",
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/node": "^26.6.11",
     "@types/yauzl": "3.4.0",
     "@types/yazl": "3.3.1",
-    "eslint": "^10.15.0",
+    "eslint": "^10.16.0",
     "tsx": "^4.23.15",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "typescript-eslint": "^8.73.0",
-    "vitest": "^5.1.1"
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
   }
 }
