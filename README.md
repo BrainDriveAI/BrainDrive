@@ -34,12 +34,6 @@ Let’s build a future where the immense wealth created by the AI revolution flo
 
 ## Quick Start
 
-| Path | Platforms | How it runs | Best for |
-|---|---|---|---|
-| **Run from source (Dev)** | macOS, Windows, Linux, WSL | Native TypeScript (`npm run dev`) or Docker hot-reload stack | Contributors and Expert/plugin builders |
-| **Docker local (Prebuilt)** | macOS, Windows, Linux, WSL | Published container images (`compose` + Caddy) | Browser-based local use and self-hosting |
-| **BrainDrive Desktop** | macOS (Apple silicon), Windows (x64) | Native Tauri app with bundled runtime (no Docker) | Quickest desktop install; includes Browser & Tailscale access |
-
 ### Run from Source (Hot Reload)
 
 - **Native TypeScript + Vite:** Follow [Native TypeScript setup](docs/developers/setup/native.md) (`cd builds/typescript && npm run dev`).
@@ -77,7 +71,7 @@ irm https://raw.githubusercontent.com/BrainDriveAI/BrainDrive/<release-tag>/inst
 
 ### BrainDrive Desktop
 
-Download the current installer from the [GitHub Releases page](https://github.com/BrainDriveAI/BrainDrive/releases). Updates are manual during Developer Beta while Your Memory stays preserved on your machine.
+Download the native app for macOS (Apple silicon) or Windows (x64) from the [GitHub Releases page](https://github.com/BrainDriveAI/BrainDrive/releases) — no Docker required. Updates are manual during Developer Beta while Your Memory stays preserved on your machine.
 
 ## Architecture
 
