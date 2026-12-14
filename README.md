@@ -11,17 +11,7 @@ BrainDrive is fully extensible using the [Agent Plugins open standard](https://a
 Let’s build a future where the immense wealth created by the AI revolution flows far and wide, instead of being concentrated in the hands of a few Big Tech platforms.
 
 > [!NOTE]
-> **Developer Beta — building in public.** We ship frequent updates while polishing
-> the experience for everyday owners. Updates are manual during beta (check the
-> [releases page](https://github.com/BrainDriveAI/BrainDrive/releases) for the
-> latest build). Non-technical or looking for the polished consumer release? Join
-> the waitlist at [braindrive.ai/#waitlist](https://www.braindrive.ai/#waitlist).
->
-> Daily integration happens on [`dev`](https://github.com/BrainDriveAI/BrainDrive/tree/dev)
-> and active Experts work is on [`feature/experts`](https://github.com/BrainDriveAI/BrainDrive/tree/feature/experts).
-> Report bugs in [Issues](https://github.com/BrainDriveAI/BrainDrive/issues),
-> discuss code and architecture in [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions),
-> or join owners and builders at [community.braindrive.ai](https://community.braindrive.ai).
+> **Developer Beta — building in public.** We ship frequent releases with manual updates while polishing the experience for everyday owners. Looking for the polished consumer release? [Join the waitlist](https://www.braindrive.ai/#waitlist).
 
 ![BrainDrive — checking in on fitness goals](docs/images/braindrive-screenshot.png)
 
@@ -29,16 +19,17 @@ Let’s build a future where the immense wealth created by the AI revolution flo
   <a href="https://braindrive.ai">Website</a> · <a href="#quick-start">Quick Start</a> · <a href="docs/developers/agent-plugins.md">Agent Plugins</a> · <a href="#architecture">Architecture</a> · <a href="https://github.com/BrainDriveAI/BrainDrive/discussions">Discussions</a> · <a href="https://community.braindrive.ai">Community</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="https://personalaiarchitecture.org">PAA</a>
 </p>
 
-## Why BrainDrive?
+## What Developers Get
 
-- **Your Memory is the platform:** Conversations, skills, plans, and Expert state stay in plain, owner-controlled files on your hardware (with Git-backed snapshots and full archive export/import). Swap models, interfaces, or hosts without losing your data.
-- **Build portable Experts on Agent Plugins 1.0 + Agent Skills:** Package domain capabilities once (`plugin.json` + `skills/`) instead of forking a chat UI or locking into a proprietary plugin API. Run them in BrainDrive or any compatible host — see [Why build on BrainDrive & Agent Plugins](docs/developers/agent-plugins.md).
-- **Zero lock-in by architecture (PAA):** Implements the MIT-licensed [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) — content-agnostic Gateway, generic Agent Loop, owner-authorized tools via MCP, and swappable model adapters behind user-owned boundaries.
-- **Run any model, your way:** Local models via Ollama (and other local OpenAI-compatible endpoints such as LM Studio or llama.cpp), BYOK OpenRouter, or BrainDrive Models — completely independent of each other.
+- **A complete, MIT-licensed personal AI foundation** — Fastify gateway, generic agent loop, MCP tool runtime, encrypted secret vault, React/Vite web UI, Tauri desktop shell, and Docker stack. Inspect it, extend it, or fork it instead of wiring plumbing from scratch.
+- **Zero lock-in by architecture (PAA)** — Built on the [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture): Your Memory lives in plain owner-controlled files (with Git-backed snapshots and full export/import), and every component sits behind clean boundaries so your setup compounds instead of resetting when models or tools change.
+- **Build once, run everywhere (Agent Plugins 1.0)** — Package capabilities (**Experts**) on [Agent Plugins 1.0](https://agent-plugins.org/) and [Agent Skills](https://agentskills.io/) so what you build runs in BrainDrive and any compatible client (including ChatGPT, Codex, VS Code, Cursor, and OpenClaw) — see [Why build on BrainDrive & Agent Plugins](docs/developers/agent-plugins.md).
+- **Model freedom out of the box** — Run local models via Ollama (and other local OpenAI-compatible endpoints like LM Studio or llama.cpp), BYOK OpenRouter, or BrainDrive Models — all independent of each other.
+- **Commercial-friendly ownership** — MIT license means you own 100% of what you build: free or paid Experts, custom integrations, or your own user-owned AI system, with no platform tax or rug-pull risk.
 
 ## What Works Today vs. What's Next
 
-- **Now (Stage 1 — Developer Beta):** TypeScript runtime (Fastify Gateway + generic Agent Loop + MCP tool services + React/Vite web client + Tauri desktop shell), file-backed owner Memory with Git backup and machine migration archives, starter Experts moving onto Agent Plugins 1.0, local and cloud model profiles, and Browser / Tailscale remote access.
+- **Now (Stage 1 — Developer Beta):** Local personal AI runtime (Desktop + Docker), file-backed owner Memory with Git backup and archive migration, starter Experts moving onto Agent Plugins 1.0, independent local/cloud model profiles, and Browser / Tailscale remote access.
 - **Next ([ROADMAP.md](ROADMAP.md)):** Stage 2 interactive Apps (MCP Apps), Stage 3 owner-brokered External Connections, Stage 4 optional managed hosting + mobile, and Stages 5–7 Native Agents, Scheduled Tasks, and BrainDrive Code.
 
 ## Quick Start
