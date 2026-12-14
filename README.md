@@ -102,50 +102,18 @@ This README is the public product overview. Before planning, specifying, or impl
 
 | I want to... | Start here |
 |--------------|------------|
-| **Build or port an Expert (Agent Plugins 1.0)** | [Why build on BrainDrive & Agent Plugins](docs/developers/agent-plugins.md) — portable plugin packaging, PAA zero-lock-in architecture, and why build here instead of forking a chat wrapper |
-| **Navigate BrainDrive source and tests** | [Developer documentation index](docs/developers/README.md) — persona, journey, component, repository, terminology, and architecture routes |
-| **Plan or specify a change** | [`AGENTS.md`](AGENTS.md), then the [developer documentation index](docs/developers/README.md) — establish constraints and existing system context before defining new behavior |
-| **Understand the architecture** | [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) — foundation spec, component contracts, conformance tests, zero lock-in by design |
-| **Build with AI assistance** | [PAA AGENT.md](https://github.com/Personal-AI-Architecture/the-architecture/blob/main/AGENT.md) — entry point for AI coding agents working with the PAA specifications, contracts, conformance checks, and language templates |
+| **Build or port an Expert (Agent Plugins 1.0)** | [Why build on BrainDrive & Agent Plugins](docs/developers/agent-plugins.md) — portable plugin packaging and PAA zero-lock-in architecture |
+| **Navigate source, setup, and tests** | [Developer documentation index](docs/developers/README.md) — setup guides, architecture, verification, and repository map |
+| **Understand the architecture (PAA)** | [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) — open blueprint, component contracts, and conformance tests |
 | **Discuss code and architecture** | [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions) — technical proposals, architecture questions, and builder threads |
-| **Hack on BrainDrive** | [CONTRIBUTING.md](CONTRIBUTING.md) — fork, build, run tests, submit a PR |
-| **Run the hot-reload stack** | [Docker development guide](docs/developers/setup/docker-development.md) — build from source with backend watching and Vite hot module replacement |
+| **Contribute code or PRs** | [CONTRIBUTING.md](CONTRIBUTING.md) — fork, build, run tests, and submit a PR |
 
-## Project Structure
+## How to Get Involved
 
-```
-braindrive/
-├── builds/typescript/          # Core: gateway, engine, auth, memory, web client
-├── builds/typescript/src-tauri/# Desktop shell and native installer configuration
-├── builds/mcp_release/         # MCP tool services
-├── installer/docker/           # Docker compose, Dockerfiles, Caddy config
-├── installer/docker/scripts/   # Canonical lifecycle and release scripts
-└── docs/                       # Documentation
-```
-
-The packages use `"private": true` intentionally: they are MIT-licensed application components distributed with BrainDrive, not packages published to npm.
-
-## Operations & Reference
-
-- **Docker lifecycle & production self-hosting:** [`installer/docker/README.md`](installer/docker/README.md) and [`installer/docker/scripts/README.md`](installer/docker/scripts/README.md)
-- **Memory backup, Git snapshots & machine migration:** [Memory and secrets lifecycle](docs/developers/architecture/memory-and-secrets.md)
-- **Home Wi-Fi & Tailscale remote access:** [Tailscale Remote Access guide](docs/tailscale-remote-access.md)
-- **OpenRouter Docker test walkthrough:** [`docs/onboarding/getting-started-testing-openrouter-docker.md`](docs/onboarding/getting-started-testing-openrouter-docker.md)
-
-## Built With
-
-- [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) — the open foundation spec
-- [Agent Plugins 1.0](https://agent-plugins.org/) and [Agent Skills](https://agentskills.io/) — portable capability packaging
-- TypeScript, Fastify, React, Tailwind CSS
-- Tauri for the Windows and macOS desktop apps
-- Docker and Caddy for deployment
-- [MCP](https://modelcontextprotocol.io/) for tool integration
-
-## Contributing
-
-- Start with the [contributing guide](CONTRIBUTING.md) for code and pull requests. Bring technical proposals to [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions).
-- Report bugs in [GitHub Issues](https://github.com/BrainDriveAI/BrainDrive/issues) with steps to reproduce and sanitized evidence.
-- Find owner guides, setup help, and Experts at [community.braindrive.ai](https://community.braindrive.ai).
+- **Try a Developer Beta build** and report bugs or rough edges in [GitHub Issues](https://github.com/BrainDriveAI/BrainDrive/issues).
+- **Build or port a skill-based Agent Plugin** and share it in [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions) or [community.braindrive.ai](https://community.braindrive.ai).
+- **Challenge the architecture or roadmap** — point your AI at [PAA](https://github.com/Personal-AI-Architecture/the-architecture) and [ROADMAP.md](ROADMAP.md) and tell us what we can make stronger.
+- **Follow along** — star or watch the repo for frequent beta releases, or [join the waitlist](https://www.braindrive.ai/#waitlist) for the polished release.
 
 ## License
 
