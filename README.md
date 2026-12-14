@@ -19,13 +19,13 @@ Let’s build a future where the immense wealth created by the AI revolution flo
   <a href="https://braindrive.ai">Website</a> · <a href="#quick-start">Quick Start</a> · <a href="docs/developers/agent-plugins.md">Agent Plugins</a> · <a href="#architecture">Architecture</a> · <a href="https://github.com/BrainDriveAI/BrainDrive/discussions">Discussions</a> · <a href="https://community.braindrive.ai">Community</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="https://personalaiarchitecture.org">PAA</a>
 </p>
 
-## What Developers Get
+## What You Get
 
-- **A complete, MIT-licensed personal AI foundation** — Fastify gateway, generic agent loop, MCP tool runtime, encrypted secret vault, React/Vite web UI, Tauri desktop shell, and Docker stack. Inspect it, extend it, or fork it instead of wiring plumbing from scratch.
-- **Zero lock-in by architecture (PAA)** — Built on the [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture): Your Memory lives in plain owner-controlled files (with Git-backed snapshots and full export/import), and every component sits behind clean boundaries so your setup compounds instead of resetting when models or tools change.
-- **Build once, run everywhere (Agent Plugins 1.0)** — Package capabilities (**Experts**) on [Agent Plugins 1.0](https://agent-plugins.org/) and [Agent Skills](https://agentskills.io/) so what you build runs in BrainDrive and any compatible client (including ChatGPT, Codex, VS Code, Cursor, and OpenClaw) — see [Why build on BrainDrive & Agent Plugins](docs/developers/agent-plugins.md).
+- **A complete, MIT-licensed personal AI foundation** — Fastify gateway, generic agent loop, MCP tool runtime, encrypted secret vault, React/Vite web UI, Tauri desktop shell, and Docker stack.
+- **Zero lock-in by architecture (PAA)** — Built on the [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture).
+- **Build once, run everywhere (Agent Plugins 1.0)** — Package capabilities on [Agent Plugins 1.0](https://agent-plugins.org/) and [Agent Skills](https://agentskills.io/) so what you build runs in BrainDrive and any compatible client (including ChatGPT, Codex, VS Code, Cursor, and OpenClaw) — see [Why build on BrainDrive & Agent Plugins](docs/developers/agent-plugins.md).
 - **Model freedom out of the box** — Run local models via Ollama (and other local OpenAI-compatible endpoints like LM Studio or llama.cpp), BYOK OpenRouter, or BrainDrive Models — all independent of each other.
-- **Commercial-friendly ownership** — MIT license means you own 100% of what you build: free or paid Experts, custom integrations, or your own user-owned AI system, with no platform tax or rug-pull risk.
+- **Commercial-friendly ownership** — MIT license means you own 100% of what you build.
 
 ## What Works Today vs. What's Next
 
