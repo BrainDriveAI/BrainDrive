@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Status: Developer Beta](https://img.shields.io/badge/Status-Developer%20Beta-orange.svg)](https://github.com/BrainDriveAI/BrainDrive/releases)
 
-An open-source, self-hosted personal AI system built on the [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) (PAA) and [Agent Plugins 1.0](https://agent-plugins.org/) — where Your Memory is the platform, every component is swappable, and there is zero lock-in.
+BrainDrive is an MIT-licensed personal AI system built to help break us free of Big Tech platforms, by making it easy for the average person to own, control, and build on their own AI system.
 
 > [!NOTE]
 > **Developer Beta — building in public.** We ship frequent updates while polishing
