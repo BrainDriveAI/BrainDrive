@@ -63,6 +63,7 @@ import { ensureGitReady, withWorkFileLock, WorkFileConflictError } from "../git.
 import { auditLog, auditLogRequired, configureAuditFileSink, disableAuditFileSink } from "../logger.js";
 import { ensureAuthState, saveAuthState } from "../memory/auth-state.js";
 import type { ConversationRepository } from "../memory/conversation-repository.js";
+import { createConversationRecallTool } from "../memory-tools/conversation-recall.js";
 import { MarkdownConversationStore } from "../memory/conversation-store-markdown.js";
 import { exportMemoryDownload } from "../memory/export.js";
 import { readYourPages } from "../memory/your-pages.js";
@@ -503,7 +504,8 @@ export async function buildServer(rootDir = process.cwd()) {
   });
   const approvalStore = new ApprovalStore();
   let discoveredContextLimit: { selection: string; expires: number; limit: Promise<number | undefined> } | undefined;
-  const conversations = new GatewayConversationService(createConversationRepository(runtimeConfig));
+  const conversationRepository = createConversationRepository(runtimeConfig);
+  const conversations = new GatewayConversationService(conversationRepository);
   const projects = new GatewayProjectService(runtimeConfig.memory_root, {
     rootDir,
     rememberConversationPage: (conversationId, pageId) => conversations.rememberPage(conversationId, pageId),
@@ -954,12 +956,15 @@ export async function buildServer(rootDir = process.cwd()) {
     const contextTool = scopedExpertId && expertContext
       ? createExpertContextTool(scopedExpertId, expertContext, () => experts.sharedGuidance())
       : undefined;
+    const recallTool = createConversationRecallTool(conversationId, currentUserMessage.id,
+      () => conversationRepository.getConversation(conversationId)?.messages ?? []);
     const skillSaveContext = expertContext;
     const chatTools = isStarterTurn
       ? [createExpertBuilderContextTool(listBuilderExperts, body.metadata?.expert_creation), expertDraftTool(experts, activePage.id)]
       : [
           ...tools.filter((tool) => !scopedExpertId || !tool.userReplacement),
           ...(contextTool ? [contextTool] : []),
+          recallTool,
           ...(scopedExpertId && skillSaveContext && request.paaAuthContext?.actor.type === "owner"
             ? createExpertSkillSaveTool(body.metadata?.expert_skill_action, scopedExpertId,
                 (draft) => experts.addChatSkill(scopedExpertId, draft, skillSaveContext.packageRevision))
@@ -970,7 +975,7 @@ export async function buildServer(rootDir = process.cwd()) {
         ];
     const livePreferences = await loadLivePreferences();
     const alwaysSend = contextTool
-      ? [contextTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
+      ? [contextTool.name, recallTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
       : undefined;
     const turnExecutor = new ToolExecutor(chatTools, { authService, requireDurableAudit: true, alwaysSend });
     const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);
@@ -1039,9 +1044,10 @@ export async function buildServer(rootDir = process.cwd()) {
       modelContextLimit = await discoveredContextLimit.limit;
     }
     const contextBudget = resolveContextWindowSettings(modelContextLimit);
+    const fullContext = conversations.buildConversationMessages(conversationId, finalPrompt);
     const contextWindow = prepareContextWindow({
       settings: contextBudget,
-      messages: conversations.buildConversationMessages(conversationId, finalPrompt),
+      messages: fullContext,
       bootstrapPrompt,
       tools: turnExecutor.listTools(request.authContext),
     });
@@ -1066,6 +1072,7 @@ export async function buildServer(rootDir = process.cwd()) {
       ...(body.metadata ? { clientMetadata: body.metadata } : {}),
     });
     engineRequest.auth_context = request.paaAuthContext;
+    if (contextWindow.summary) engineRequest.context_summary = contextWindow.summary;
 
     const promptAuditRecorder = createPromptAuditRecorder({
       memoryRoot: runtimeConfig.memory_root,
@@ -1105,16 +1112,6 @@ export async function buildServer(rootDir = process.cwd()) {
       connection: "keep-alive",
       "x-conversation-id": conversationId,
     };
-    if (contextWindow.warning) {
-      streamHeaders["x-context-window-warning"] = "1";
-      streamHeaders["x-context-window-estimated-tokens"] = String(contextWindow.warning.estimated_tokens);
-      streamHeaders["x-context-window-budget-tokens"] = String(contextWindow.warning.budget_tokens);
-      streamHeaders["x-context-window-ratio"] = String(contextWindow.warning.ratio);
-      streamHeaders["x-context-window-threshold"] = String(contextWindow.warning.threshold);
-      streamHeaders["x-context-window-managed"] = contextWindow.warning.managed ? "1" : "0";
-      streamHeaders["x-context-window-message"] = contextWindow.warning.message;
-    }
-
     if (chatTimingEnabled) {
       auditLog("chat_timing.gateway_pre_stream", {
         correlation_id: correlationId,
@@ -1145,15 +1142,17 @@ export async function buildServer(rootDir = process.cwd()) {
     let toolRequested = false;
     let gatewayFirstDeltaTimed = false;
     let gatewayFirstSseWriteTimed = false;
-    let workingContext = contextWindow.messages;
-    let omittedTurns = 0;
-
+    let reportedOmissions = 0;
     const publishContextNotice = (prepared: PreparedContextWindow) => {
-      if (!prepared.warning?.managed || reply.raw.destroyed) return;
-      omittedTurns += prepared.usage.droppedUnits;
+      if (prepared.usage.droppedUnits <= reportedOmissions || reply.raw.destroyed) return;
+      reportedOmissions = prepared.usage.droppedUnits;
       reply.raw.write(formatSseEvent({
-        type: "context_notice", action: "omitted", omitted_turn_count: omittedTurns,
-        message: prepared.warning.message,
+        type: "context_notice",
+        action: prepared.summary ? "summarized" : "omitted",
+        omitted_turn_count: reportedOmissions,
+        message: prepared.summary
+          ? "Earlier messages were summarized. Your full conversation is still available."
+          : "Some earlier messages are outside the model’s current context. Your full conversation is still available.",
       }));
     };
 
@@ -1174,10 +1173,9 @@ export async function buildServer(rootDir = process.cwd()) {
           contextBudget,
           refreshWorkingContext(tools, liveMessageTokens) {
             const prepared = prepareContextWindow({
-              settings: contextBudget, messages: workingContext, bootstrapPrompt, tools, liveMessageTokens,
+              settings: contextBudget, messages: fullContext, bootstrapPrompt, tools, liveMessageTokens,
             });
-            if (!prepared.warning?.managed) return undefined;
-            workingContext = prepared.messages;
+            if (prepared.failure) return undefined;
             auditLog("context.window.continuation", {
               conversation_id: conversationId,
               dropped_units: prepared.usage.droppedUnits,
@@ -1185,7 +1183,7 @@ export async function buildServer(rootDir = process.cwd()) {
               budget_tokens: prepared.usage.budgetTokens,
             });
             publishContextNotice(prepared);
-            return workingContext;
+            return { messages: prepared.messages, summary: prepared.summary };
           },
           signal: streamClosed.signal,
           approvalMode: isStarterTurn ? "ask-on-write" : livePreferences.approval_mode,
@@ -4955,9 +4953,8 @@ async function buildPromptAuditAssembly(input: {
       budget_tokens: input.contextWindow.usage.budgetTokens,
       dropped_units: input.contextWindow.usage.droppedUnits,
       dropped_message_count: input.contextWindow.usage.droppedMessages,
-      summary_applied: false,
+      summary_applied: Boolean(input.contextWindow.summary),
       failure: input.contextWindow.failure,
-      warning: input.contextWindow.warning,
     },
     current_user_message: {
       message_id: input.currentUserMessage.id,

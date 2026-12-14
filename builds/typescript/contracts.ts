@@ -162,8 +162,16 @@ export type GatewayMessage = {
   tool_calls?: GatewayToolCall[];
 };
 
+export type GatewayContextSummary = {
+  source: "gateway";
+  method: "deterministic";
+  omitted_turn_count: number;
+  text: string;
+};
+
 export type GatewayEngineRequest = {
   messages: GatewayMessage[];
+  context_summary?: GatewayContextSummary;
   auth_context?: PaaAuthContext;
   metadata: {
     correlation_id: string;
@@ -176,7 +184,7 @@ export type GatewayEngineRequest = {
 export type StreamErrorCode = "provider_error" | "tool_error" | "context_overflow" | "context_limit_unknown";
 
 export type StreamEvent =
-  | { type: "context_notice"; action: "omitted"; omitted_turn_count: number; message: string }
+  | { type: "context_notice"; action: "omitted" | "summarized"; omitted_turn_count: number; message: string }
   | { type: "text-delta"; delta: string }
   | { type: "tool-call"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool-result"; id: string; status: "ok" | "denied" | "error"; output: unknown }

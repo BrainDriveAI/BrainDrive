@@ -123,7 +123,7 @@ export function createExpertContextTool(pageId: string, expert: {
   let pendingGuidance: Promise<string> | undefined;
   return {
     name: "memory_read_expert_context",
-    description: "Load the Expert's instructions, skill inventory, and BrainDrive host guidance on the first context read of your turn. Request only the current files needed to answer. To start or resume an interview, select root, page_overlay, profile, goals, and plan as needed. For follow-up with Journal history, select recent_journal for the five newest complete entries. Reuse current results and follow the host guidance for tools and owner files. Use tool_discover by exact name for a tool that is not listed.",
+    description: "Load the Expert's instructions, skill inventory, and BrainDrive host guidance on the first context read of your turn. Request only the current files needed to answer. To start or resume an interview, select root, page_overlay, profile, goals, and plan as needed. For follow-up with Journal history, select recent_journal for a bounded read of the latest entries. Use memory_read_page_journal with the returned next_page fields when you need more. Reuse current results and follow the host guidance for tools and owner files. Use tool_discover by exact name for a tool that is not listed.",
     readOnly: true,
     requiresApproval: false,
     inputSchema: {
@@ -142,7 +142,7 @@ export function createExpertContextTool(pageId: string, expert: {
         if (kind === "instructions") return { kind, ...primaryInstructions };
         const target = path.join(root, relative);
         if (kind === "recent_journal") {
-          const journal = await readActivePageJournal(root, target, 5);
+          const journal = await readActivePageJournal(root, target);
           return { ...journal, kind, path: relative };
         }
         try {

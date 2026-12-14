@@ -143,7 +143,7 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(screen.getByText("Thinking...")).toBeInTheDocument();
   });
 
-  it("shows context warning banner when near limit", () => {
+  it("suppresses the older advisory banner for nearing the context limit", () => {
     useGatewayChatMock.mockReturnValue(
       makeHookState({
         contextWindowWarning: {
@@ -159,7 +159,21 @@ describe("ChatPanel typing indicator behavior", () => {
 
     render(<ChatPanel activeConversationId={null} isEmpty={false} />);
 
-    expect(screen.getByText("This session is getting long.")).toBeInTheDocument();
+    expect(screen.queryByText("This session is getting long.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start New Conversation" })).not.toBeInTheDocument();
+  });
+
+  it("shows the required context disclosure without a budget warning or restart action", () => {
+    const message = "Earlier messages were summarized. Your full conversation is still available.";
+    useGatewayChatMock.mockReturnValue(makeHookState({
+      contextWindowWarning: {
+        estimated_tokens: 80_000, budget_tokens: 100_000, ratio: 0.8,
+        threshold: 0.8, managed: true, message,
+      },
+    }));
+    render(<ChatPanel activeConversationId={null} isEmpty={false} />);
+    expect(screen.getByText(message)).toHaveAttribute("role", "status");
+    expect(screen.queryByText(/current prompt budget/u)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Start New Conversation" })).not.toBeInTheDocument();
   });
 
