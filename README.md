@@ -92,9 +92,12 @@ flowchart LR
     A -.->|Authorizes tool actions by actor policy| TR
 ```
 
-BrainDrive Desktop packages the web client and local runtime into a native app. The Docker deployment runs as two containers: an app server (Gateway + tools) and an edge proxy (web client + Caddy). In both local installation paths, Your Memory stays on your hardware.
+<details>
+<summary>Diagram text alternative</summary>
 
-Text alternative: clients call the Gateway; the Gateway applies authentication and invokes the agent loop for chat; the agent loop calls model providers and approved tools; conversation and tool operations reach user-owned memory, while external tools may reach external services. See the [developer architecture relationship overview](docs/developers/architecture/README.md#relationship-overview) for boundaries, variants, and source links.
+Text alternative: Clients call the Gateway, which checks Auth and invokes the Agent Loop; the Agent Loop calls model providers and authorized tools while Your Memory stays on your hardware. See the [developer architecture overview](docs/developers/architecture/README.md#relationship-overview) for details.
+
+</details>
 
 ## For Developers
 
