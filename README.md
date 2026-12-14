@@ -4,7 +4,11 @@
 
 BrainDrive is an MIT-licensed personal AI system built to help break us free of Big Tech platforms, by making it easy for the average person to own, control, and build on their own AI system.
 
-Under the hood, BrainDrive implements the **[Personal AI Architecture (PAA)](https://github.com/Personal-AI-Architecture/the-architecture)**—an open blueprint that prevents lock-in by keeping Your Memory in plain files you own and every component swappable. Capabilities (which we call **Experts**) are packaged on the **[Agent Plugins 1.0](https://agent-plugins.org/)** open standard, so what you use or build stays portable across BrainDrive and any compatible AI system.
+Built on the [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) (PAA), the system is designed to keep everything that makes an AI system personal to you under your complete ownership and control.
+
+BrainDrive is fully extensible using the [Agent Plugins open standard](https://agent-plugins.org/). That makes capabilities you build for BrainDrive automatically compatible with any system that supports the standard, including ChatGPT.
+
+Let’s build a future where the immense wealth created by the AI revolution flows far and wide, instead of being concentrated in the hands of a few Big Tech platforms.
 
 > [!NOTE]
 > **Developer Beta — building in public.** We ship frequent updates while polishing
