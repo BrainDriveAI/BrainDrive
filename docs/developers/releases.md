@@ -23,6 +23,8 @@ Repository evidence defines separate domains; matching them without source autho
 
 Date tags may use `YY.M.D`; same-day corrections may use `YY.M.D.N`. Tags with a `v0.1.x` shape also exist in Git history and must be evaluated in their own artifact context rather than normalized into the app date domain.
 
+During the build-in-public beta, BrainDrive publishes desktop betas as full GitHub releases. The release title and tag identify the beta, and the app displays its numeric build version. For example, [desktop beta `26.12.14-beta.1`](https://github.com/BrainDriveAI/BrainDrive/releases/tag/26.12.14-beta.1) displays `26.12.14`. Docker displays the version of its installed build. Its default GitHub Latest download URLs continue to serve the signed metadata for the published Docker build.
+
 ## Branch and tag comparison
 
 From a full repository clone, these Tier A read-only commands compare representative tracked sources without executing a release:

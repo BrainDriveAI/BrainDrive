@@ -1,3 +1,17 @@
+## [26.12.14] - 2026-12-14
+
+This [desktop beta](https://github.com/BrainDriveAI/BrainDrive/releases/tag/26.12.14-beta.1) is available for Windows x64 and macOS on Apple silicon.
+
+### Added
+
+- Five built-in Experts for Career, Finance, Fitness, Relationships, and Start a Business.
+- Guided Expert creation with editable draft review and checks for portability before sharing.
+
+### Fixed
+
+- Long conversations can continue in the same chat using compacted context while keeping the saved transcript.
+- BrainDrive Models opens checkout from an explicit link once Stripe is ready. A stalled request shows a retry message.
+
 ## [26.7.23] - 2026-07-23
 
 ### Added
