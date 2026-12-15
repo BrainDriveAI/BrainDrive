@@ -398,11 +398,15 @@ export async function writeExpertArchive(files: ExpertFile[]): Promise<Buffer> {
   zip.on("error", (error) => {
     zip.outputStream.emit("error", error);
   });
+  // yazl writes local calendar fields to the DOS header. Use the same fields in
+  // every time zone and omit the extra field that would encode a UTC instant.
+  const mtime = new Date(2000, 0, 1, 12);
   for (const file of expert.files) {
     zip.addBuffer(Buffer.from(file.content, "utf8"), file.path, {
       compress: false,
       mode: 0o100644,
-      mtime: new Date("2000-01-01T12:00:00.000Z"),
+      mtime,
+      forceDosTimestamp: true,
     });
   }
   zip.end();

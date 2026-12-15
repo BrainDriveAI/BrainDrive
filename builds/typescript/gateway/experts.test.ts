@@ -1,6 +1,9 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -198,6 +201,37 @@ describe("Phase 1 Expert package workflow", () => {
     const pages = (await experts.listProjectsWithWelcome()).projects;
     expect(pages.find((page) => page.id === second.id)).toMatchObject({ name: "Seed Test 2", expert_welcome: welcome });
   });
+
+  it("exports byte-identical Expert ZIPs in UTC and New York time", async () => {
+    const page = await projects.createBlankExpertPage();
+    await experts.create(page.id, "Puzzle Swap", "Organize a neighborhood exchange.", "Match puzzles by difficulty.");
+    const exportScript = `
+      import { GatewayExpertService } from "./gateway/experts.ts";
+      import { GatewayProjectService } from "./gateway/projects.ts";
+
+      const [memoryRoot, pageId] = process.argv.slice(1);
+      const experts = new GatewayExpertService(memoryRoot, new GatewayProjectService(memoryRoot));
+      const review = await experts.reviewExport(pageId);
+      const { archive } = await experts.export(pageId, review.review_token);
+      process.stdout.write(archive);
+    `;
+    const run = promisify(execFile);
+    const args = ["--import", "tsx", "--input-type=module", "--eval", exportScript, memoryRoot, page.id];
+    const [utc, newYork] = await Promise.all(["UTC", "America/New_York"].map(async (timezone) => {
+      const result = await run(process.execPath, args, {
+        cwd: new URL("../", import.meta.url),
+        encoding: "buffer",
+        env: { ...process.env, TZ: timezone },
+        timeout: 5_000,
+      });
+      return result.stdout;
+    }));
+
+    const checksum = (archive: Buffer) => createHash("sha256").update(archive).digest("hex");
+    expect(checksum(utc)).toBe(checksum(newYork));
+    expect(utc.equals(newYork)).toBe(true);
+    expect((await readExpertArchive(utc)).manifest.name).toBe("puzzle-swap");
+  }, 10_000);
 
   it("reviews and saves the named skills together with the Expert and its first page work", async () => {
     const blank = await projects.createBlankExpertPage();
