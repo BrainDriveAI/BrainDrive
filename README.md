@@ -3,8 +3,6 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Status: Beta](https://img.shields.io/badge/Status-Beta-orange.svg)](https://community.braindrive.ai)
 
 > [!NOTE]
-> **[Download BrainDrive Desktop Beta 26.12.14](https://github.com/BrainDriveAI/BrainDrive/releases/tag/26.12.14-beta.1)** for Windows x64 or macOS on Apple silicon.
->
 > **BrainDrive is currently in beta.** We ship improvements near-daily — check the
 > [releases page](https://github.com/BrainDriveAI/BrainDrive/releases) for the version
 > you're running and what's changed. If something breaks or feels off, tell us in
