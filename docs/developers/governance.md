@@ -42,6 +42,8 @@ reviewed catalog and verification-policy change.
 
 ## Same-PR truth and documentation impact
 
+The [contribution guide](../../CONTRIBUTING.md) and issue form direct early architecture and Agent Plugins discussions to [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions). The [BrainDrive community forum](https://community.braindrive.ai) also welcomes feature discussions and provides setup help and support.
+
 Behavior, contracts, configuration, compatibility, migration, security, provider, and release processes change with their canonical documentation in the same pull request. The catalog's `sourceMappings` identifies the minimum mapped authority. Contributors must also inspect adjacent effects instead of assuming one mapping is exhaustive.
 
 The pull request declares either:
