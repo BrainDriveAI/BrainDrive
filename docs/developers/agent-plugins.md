@@ -11,10 +11,15 @@
 
 ```text
 my-expert/
-├── plugin.json               # Standard Agent Plugins 1.0 manifest
-└── skills/
-    └── my-workflow/
-        └── SKILL.md          # Agent Skills instructions and workflow
+├── plugin.json                   # Required Agent Plugins 1.0 manifest
+├── skills/
+│   └── my-workflow/
+│       ├── SKILL.md              # Agent Skills instructions and workflow
+│       ├── scripts/              # Optional helper scripts
+│       ├── references/           # Optional reference docs loaded on demand
+│       └── assets/               # Optional templates and static resources
+├── mcp.json                      # Optional MCP tools, external connections, and MCP Apps
+└── <client-extension-namespace>/ # Optional reverse-domain host extensions (without breaking portability)
 ```
 
 Minimal `plugin.json`:
@@ -35,7 +40,7 @@ Because the format is open and client-neutral, compatible plugins can run across
 BrainDrive is built on the **[Personal AI Architecture (PAA)](https://github.com/Personal-AI-Architecture/the-architecture)** so every individual can own, control, and build on their AI system without lock-in. We chose Agent Plugins 1.0 instead of inventing a BrainDrive-only plugin format for four reasons:
 
 - **Personal capabilities belong in Your Memory:** What makes an AI system personal to you isn't just chat history—it's the workflows, instructions, and expertise you accumulate. Keeping plugins as plain, inspectable files in owner-controlled Memory means they stay under your control and compound with the rest of your context.
-- **Swappable foundation across our roadmap:** BrainDrive keeps its Gateway content-agnostic, its Agent Loop generic, and external standards behind user-owned adapters—so we can layer Stages 1–7 (Skills → interactive Apps → External Connections → Native Agents → Scheduled Tasks) onto one portable unit while staying free to evolve if standards change.
+- **Swappable foundation across our roadmap:** BrainDrive keeps its Gateway content-agnostic, its Agent Loop generic, and external standards behind user-owned adapters—so we can layer each stage of our [roadmap](../../ROADMAP.md) (Skills → interactive Apps → External Connections → Native Agents → Scheduled Tasks) onto one portable unit while staying free to evolve if standards change.
 - **A small standard that leaves safety and UX to the host:** Agent Plugins 1.0 deliberately standardizes only the portable package (`plugin.json`, `skills/`, optional `mcp.json`) while leaving permissions, secrets, sandboxing, and user experience to the host. That lets BrainDrive deliver a safe, easy experience for everyday owners without breaking portability.
 - **Building the open network by building on open standards:** Instead of inventing another proprietary plugin format, we build on open standards so compatibility works in both directions—owners can leave BrainDrive and take their capabilities with them, capabilities built for BrainDrive work in other compatible systems, and capabilities built for other systems work in BrainDrive too. Every plugin built anywhere makes the entire open network stronger.
 
