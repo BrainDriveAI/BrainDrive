@@ -1,11 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Technical, architecture, and Agent Plugins discussion
+  - name: BrainDrive GitHub Discussions
     url: https://github.com/BrainDriveAI/BrainDrive/discussions
-    about: Discuss architecture, roadmap ideas, and Agent Plugins with builders on GitHub.
-  - name: Community support and feature discussion
-    url: https://community.braindrive.ai
-    about: Ask setup questions, get support, and discuss feature ideas with the community.
+    about: Ask setup questions, share Experts, or discuss architecture, ideas, and roadmap feedback on GitHub.
   - name: Report a security vulnerability
     url: https://github.com/BrainDriveAI/BrainDrive/security/advisories/new
     about: Report suspected vulnerabilities privately. Do not open a public issue.

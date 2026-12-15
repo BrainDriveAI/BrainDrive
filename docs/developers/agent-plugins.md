@@ -55,4 +55,4 @@ BrainDrive is built on the **[Personal AI Architecture (PAA)](https://github.com
 - **Open standards:** [Agent Plugins 1.0 specification](https://agent-plugins.org/specification) · [Compatible clients](https://agent-plugins.org/compatible-clients) · [Agent Skills](https://agentskills.io/)
 - **BrainDrive overview & roadmap:** [README.md](../../README.md) · [ROADMAP.md](../../ROADMAP.md) · [Native TypeScript setup](setup/native.md)
 - **Architecture & memory boundaries:** [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) · [Architecture overview](architecture/README.md) · [Memory and secrets lifecycle](architecture/memory-and-secrets.md)
-- **Discuss & share plugins:** [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions) · [BrainDrive Community Forum](https://community.braindrive.ai)
+- **Discuss & share plugins:** [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions)

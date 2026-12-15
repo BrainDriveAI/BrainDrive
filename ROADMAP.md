@@ -47,5 +47,5 @@ BrainDrive is MIT-licensed and built in public. Whether you want to contribute t
 
 - **[Try the Developer Beta](README.md#quick-start)**
 - **Contribute code or file issues:** [GitHub Issues](https://github.com/BrainDriveAI/BrainDrive/issues) · [Contributing Guide](CONTRIBUTING.md)
-- **Discuss the roadmap & open standards:** [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions) · [BrainDrive Community Forum](https://community.braindrive.ai)
+- **Discuss the roadmap & open standards:** [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions)
 - **Point your AI at [PAA](https://github.com/Personal-AI-Architecture/the-architecture) and this roadmap** and tell us where we're wrong, what's missing, or what order you'd change.
