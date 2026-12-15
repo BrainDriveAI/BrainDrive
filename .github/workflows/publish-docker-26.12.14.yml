@@ -1,4 +1,4 @@
-name: Publish Docker 26.12.14 images
+name: Promote verified Docker 26.12.14 images
 
 on:
   push:
@@ -14,71 +14,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  promote:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
+    env:
+      APP_REF: 'ghcr.io/braindriveai/braindrive-app@sha256:da5163887d319ca9d4f53584152c78a4167a2f9377fa588023c544bfce383a65'
+      EDGE_REF: 'ghcr.io/braindriveai/braindrive-edge@sha256:658ee71c3002e63325534475710a48ef46e68665594ea4aea7cf24b5a35d075d'
+      PREVIOUS_APP: 'sha256:458281ddb78993a3a9e326613544aa09c7586e5c6daa19497ef04f801aea5429'
+      PREVIOUS_EDGE: 'sha256:f193772f0f8bb275ac5e9c1f225657694006a30beec8bd03ec53996a6fff4b61'
+      RELEASE_MANIFEST_SHA: '7c2708b22fea271f0971eed0faf700205f3d24078f0f344d0413c40f61cc07f5'
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: d841d3e7828585264be7083f816e4db30383b21b
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          package-manager-cache: false
-      - name: Validate release source
-        run: |
-          test "$(git rev-parse HEAD)" = d841d3e7828585264be7083f816e4db30383b21b
-          bash installer/docker/scripts/release-production.sh --dry-run --skip-git-sync --package-version 26.12.14 --skip-latest-tag
-      - name: Build immutable images
-        run: bash installer/docker/scripts/build-release-images.sh 26.12.14
-      - name: Smoke-test the app and edge images
-        shell: bash
-        run: |
-          set -euo pipefail
-          net=bd-release-smoke
-          app=bd-release-smoke-app
-          edge=bd-release-smoke-edge
-          cleanup() {
-            docker rm -f -v "$edge" "$app" >/dev/null 2>&1 || true
-            docker network rm "$net" >/dev/null 2>&1 || true
-          }
-          trap cleanup EXIT
-          docker network create "$net" >/dev/null
-          export PAA_SECRETS_MASTER_KEY_B64="$(openssl rand -base64 32)"
-          docker run -d --name "$app" --network "$net" --network-alias app \
-            -e PAA_SECRETS_MASTER_KEY_B64 -e BRAINDRIVE_INSTALL_MODE=local \
-            --tmpfs /data/memory:uid=10001,gid=10001,mode=0700 \
-            --tmpfs /run/paa-secrets:uid=10001,gid=10001,mode=0700 \
-            ghcr.io/braindriveai/braindrive-app:26.12.14 >/dev/null
-          unset PAA_SECRETS_MASTER_KEY_B64
-          docker run -d --name "$edge" --network "$net" --publish 127.0.0.1::80 \
-            --mount "type=bind,src=$PWD/installer/docker/Caddyfile.local,dst=/etc/caddy/Caddyfile,readonly" \
-            ghcr.io/braindriveai/braindrive-edge:26.12.14 >/dev/null
-          base="http://$(docker port "$edge" 80/tcp)"
-          curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 2 \
-            --max-time 5 "$base/api/config" -o "$RUNNER_TEMP/braindrive-config.json"
-          node -e 'const c=require(process.argv[1]); if(c.app_version!=="26.12.14") throw Error("Unexpected app version "+c.app_version); console.log(c.app_version)' "$RUNNER_TEMP/braindrive-config.json"
-          curl --fail --silent --show-error "$base/api/health" -o /dev/null
-          curl --fail --silent --show-error "$base/" -o /dev/null
-          curl --fail --silent --show-error "$base/api/auth/bootstrap-status" -o /dev/null
-      - name: Publish the verified versioned images
+      - name: Advance the Docker latest tags to the public release
         shell: bash
         env:
           GHCR_TOKEN: ${{ github.token }}
           GHCR_ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
+          release_base=https://github.com/BrainDriveAI/BrainDrive/releases/latest/download
+          curl --fail --silent --show-error --location --retry 4 "$release_base/releases.json" --output "$RUNNER_TEMP/releases.json"
+          printf '%s  %s\n' "$RELEASE_MANIFEST_SHA" "$RUNNER_TEMP/releases.json" | sha256sum --check -
+          current_digest() {
+            docker buildx imagetools inspect "$1" | awk '$1 == "Digest:" && !seen {print $2; seen=1}'
+          }
+          check_refs() {
+            local ref=$1 previous=$2 image=${1%@*} digest=${1#*@} current
+            test "$(current_digest "$image:26.12.14")" = "$digest"
+            current=$(current_digest "$image:latest")
+            if [[ "$current" != "$previous" && "$current" != "$digest" ]]; then
+              echo "The $image:latest alias changed to $current" >&2
+              exit 1
+            fi
+            docker buildx imagetools create --prefer-index=false --dry-run --tag "$image:latest" "$ref" >/dev/null
+          }
+          promote_ref() {
+            local ref=$1 image=${1%@*} digest=${1#*@}
+            if [[ "$(current_digest "$image:latest")" != "$digest" ]]; then
+              docker buildx imagetools create --prefer-index=false --tag "$image:latest" "$ref"
+            fi
+            test "$(current_digest "$image:latest")" = "$digest"
+          }
+          check_refs "$APP_REF" "$PREVIOUS_APP"
+          check_refs "$EDGE_REF" "$PREVIOUS_EDGE"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_ACTOR" --password-stdin
-          for ref in ghcr.io/braindriveai/braindrive-{app,edge}:26.12.14; do
-            if output=$(docker manifest inspect "$ref" 2>&1); then
-              echo "Versioned image already exists: $ref" >&2
-              exit 1
-            fi
-            if ! printf '%s\n' "$output" | grep -qiE 'manifest unknown|no such manifest|not found'; then
-              printf 'Could not prove tag absence for %s\n%s\n' "$ref" "$output" >&2
-              exit 1
-            fi
-          done
-          bash installer/docker/scripts/publish-release-images.sh 26.12.14 | tee "$RUNNER_TEMP/braindrive-docker-refs.txt"
-          grep -E '^(APP|EDGE)_REF=' "$RUNNER_TEMP/braindrive-docker-refs.txt" >> "$GITHUB_STEP_SUMMARY"
+          promote_ref "$APP_REF"
+          promote_ref "$EDGE_REF"
