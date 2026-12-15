@@ -3,6 +3,7 @@ import { diagnostic } from '../diagnostics.mjs';
 import { readContainedText } from '../paths.mjs';
 
 const ISSUE_FIELDS = ['report-type', 'page-path', 'branch-tag', 'journey', 'expected', 'actual', 'proposed-correction', 'sanitized-evidence'];
+const SUPPORT_URL = 'https://github.com/BrainDriveAI/BrainDrive/discussions';
 const PR_FIELDS = [
   'documentation impact',
   'no-impact reason',
@@ -21,7 +22,7 @@ function validateContract(contract, path = 'contract.json') {
   const diagnostics = [];
   for (const field of ISSUE_FIELDS) if (!(contract.issueFields || []).includes(field)) diagnostics.push(diagnostic('DA-12', path, `documentation issue form is missing ${field}`));
   for (const field of PR_FIELDS) if (!(contract.prFields || []).includes(field)) diagnostics.push(diagnostic('DA-12', path, `pull request contract is missing ${field}`));
-  if (!String(contract.routes?.support || '').toLowerCase().includes('community')) diagnostics.push(diagnostic('DA-12', path, 'support requests must route to the BrainDrive community forum'));
+  if (contract.routes?.support !== SUPPORT_URL) diagnostics.push(diagnostic('DA-12', path, 'support requests must route to BrainDrive GitHub Discussions'));
   if (!String(contract.routes?.security || '').includes('Private Vulnerability Reporting')) diagnostics.push(diagnostic('DA-12', path, 'suspected vulnerabilities must route to GitHub Private Vulnerability Reporting'));
   if (!contract.ownerRole) diagnostics.push(diagnostic('DA-12', path, 'canonical documentation contract is missing an owner role'));
   if (contract.ci?.job !== 'Documentation' || Number(contract.ci?.node) !== 22) diagnostics.push(diagnostic('DA-12', path, 'Documentation CI contract must use Node 22'));
@@ -165,7 +166,7 @@ export async function validateGitHubContracts(root) {
   const contract = {
     issueFields: ISSUE_FIELDS.filter((field) => issueBody.some(({ id }) => id === field)),
     prFields: PR_FIELDS.filter((field) => pr.toLowerCase().includes(field)),
-    routes: { support: issue.includes('community.braindrive.ai') ? 'BrainDrive community forum' : '', security: issue.includes('security/advisories/new') ? 'GitHub Private Vulnerability Reporting' : '' },
+    routes: { support: issue.includes(SUPPORT_URL) ? SUPPORT_URL : '', security: issue.includes('security/advisories/new') ? 'GitHub Private Vulnerability Reporting' : '' },
     ownerRole: catalog.ownerRoles?.find(({ id }) => id === 'documentation-maintainers')?.id,
     ci: { job: /\n\s*documentation:\s*\n[\s\S]*?name:\s*Documentation/.test(ci) ? 'Documentation' : '', node: /documentation:[\s\S]*?node-version:\s*22/.test(ci) ? 22 : 0 },
   };

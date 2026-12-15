@@ -9,7 +9,7 @@ body:
       value: |
         Thanks for helping improve BrainDrive.
 
-        Use this form for reproducible bugs. For setup help, questions, and feature ideas, use the [BrainDrive community forum](https://community.braindrive.ai). Report security vulnerabilities privately through [GitHub Private Vulnerability Reporting](https://github.com/BrainDriveAI/BrainDrive/security/advisories/new).
+        Use this form for reproducible bugs. For setup help, questions, and feature ideas, use [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions). Report security vulnerabilities privately through [GitHub Private Vulnerability Reporting](https://github.com/BrainDriveAI/BrainDrive/security/advisories/new).
 
   - type: checkboxes
     id: preflight

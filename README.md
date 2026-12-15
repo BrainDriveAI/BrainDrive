@@ -16,7 +16,7 @@ Let’s build a future where the immense wealth created by the AI revolution flo
 ![BrainDrive home screen showing Your Agent and starter Experts](docs/images/braindrive-screenshot.png)
 
 <p align="center">
-  <a href="https://braindrive.ai">Website</a> · <a href="#quick-start">Quick Start</a> · <a href="docs/developers/agent-plugins.md">Agent Plugins</a> · <a href="#architecture">Architecture</a> · <a href="https://github.com/BrainDriveAI/BrainDrive/discussions">Discussions</a> · <a href="https://community.braindrive.ai">Community</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="https://personalaiarchitecture.org">PAA</a>
+  <a href="https://braindrive.ai">Website</a> · <a href="#quick-start">Quick Start</a> · <a href="docs/developers/agent-plugins.md">Agent Plugins</a> · <a href="#architecture">Architecture</a> · <a href="https://github.com/BrainDriveAI/BrainDrive/discussions">Discussions</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="https://personalaiarchitecture.org">PAA</a>
 </p>
 
 ## What You Get
@@ -114,7 +114,7 @@ This README is the public product overview. Before planning, specifying, or impl
 ## How to Get Involved
 
 - **Try a Developer Beta build** and report bugs or rough edges in [GitHub Issues](https://github.com/BrainDriveAI/BrainDrive/issues).
-- **Build or port a skill-based Agent Plugin** and share it in [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions) or [community.braindrive.ai](https://community.braindrive.ai).
+- **Build or port a skill-based Agent Plugin** and share it in [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions).
 - **Challenge the architecture or roadmap** — point your AI at [PAA](https://github.com/Personal-AI-Architecture/the-architecture) and [ROADMAP.md](ROADMAP.md) and tell us what we can make stronger.
 - **Follow along** — star or watch the repo for frequent beta releases, or [join the waitlist](https://www.braindrive.ai/#waitlist) for the polished release.
 

@@ -12,6 +12,8 @@ npm run docs:verify
 
 Run `node tools/docs/sync-generated.mjs --check` from the repository root to verify declared visible catalog projections. `--write` changes only declared generated blocks and is never part of ordinary verification.
 
+The GitHub collaboration check verifies the issue form's Discussions support link and private vulnerability reporting route. The [governance guide](../../docs/developers/governance.md) describes where contributors should go.
+
 `tools/docs/test/developer-journeys.test.mjs` checks the source-backed Docker development guide, including its `npm ci` and read-only source-mount contract. The [Docker development guide](../../docs/developers/setup/docker-development.md) owns the lane setup details.
 
 `tools/docs/test/agent-contract.test.mjs` protects the repository context-discovery contract. It verifies that root instructions route specification, planning, and implementation work through applicable `AGENTS.md` files, `agentContract.taskRoutes`, task-relevant canonical context, and explicit conflict handling; it also verifies that the public README remains a discovery aid rather than independent working authority.
