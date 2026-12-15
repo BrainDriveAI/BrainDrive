@@ -63,6 +63,7 @@ import { ensureGitReady, withWorkFileLock, WorkFileConflictError } from "../git.
 import { auditLog, auditLogRequired, configureAuditFileSink, disableAuditFileSink } from "../logger.js";
 import { ensureAuthState, saveAuthState } from "../memory/auth-state.js";
 import type { ConversationRepository } from "../memory/conversation-repository.js";
+import { createConversationRecallTool } from "../memory-tools/conversation-recall.js";
 import { MarkdownConversationStore } from "../memory/conversation-store-markdown.js";
 import { exportMemoryDownload } from "../memory/export.js";
 import { readYourPages } from "../memory/your-pages.js";
@@ -125,6 +126,7 @@ const fileContentWriteSchema = z.object({
 const RETIRED_DOCUMENT_PROCESSING_MESSAGE =
   "Document processing has been retired in this build while BrainDrive redesigns file handling. No file was saved or processed.";
 const CREDITS_STATUS_TIMEOUT_MS = 10_000;
+const CREDITS_CHECKOUT_TIMEOUT_MS = 25_000;
 const BRAINDRIVE_MODELS_DEFAULT_ALIAS = "braindrive-models-default";
 const GATEWAY_PROCESS_STARTED_AT = new Date().toISOString();
 
@@ -503,7 +505,8 @@ export async function buildServer(rootDir = process.cwd()) {
   });
   const approvalStore = new ApprovalStore();
   let discoveredContextLimit: { selection: string; expires: number; limit: Promise<number | undefined> } | undefined;
-  const conversations = new GatewayConversationService(createConversationRepository(runtimeConfig));
+  const conversationRepository = createConversationRepository(runtimeConfig);
+  const conversations = new GatewayConversationService(conversationRepository);
   const projects = new GatewayProjectService(runtimeConfig.memory_root, {
     rootDir,
     rememberConversationPage: (conversationId, pageId) => conversations.rememberPage(conversationId, pageId),
@@ -954,12 +957,15 @@ export async function buildServer(rootDir = process.cwd()) {
     const contextTool = scopedExpertId && expertContext
       ? createExpertContextTool(scopedExpertId, expertContext, () => experts.sharedGuidance())
       : undefined;
+    const recallTool = createConversationRecallTool(conversationId, currentUserMessage.id,
+      () => conversationRepository.getConversation(conversationId)?.messages ?? []);
     const skillSaveContext = expertContext;
     const chatTools = isStarterTurn
       ? [createExpertBuilderContextTool(listBuilderExperts, body.metadata?.expert_creation), expertDraftTool(experts, activePage.id)]
       : [
           ...tools.filter((tool) => !scopedExpertId || !tool.userReplacement),
           ...(contextTool ? [contextTool] : []),
+          recallTool,
           ...(scopedExpertId && skillSaveContext && request.paaAuthContext?.actor.type === "owner"
             ? createExpertSkillSaveTool(body.metadata?.expert_skill_action, scopedExpertId,
                 (draft) => experts.addChatSkill(scopedExpertId, draft, skillSaveContext.packageRevision))
@@ -970,7 +976,7 @@ export async function buildServer(rootDir = process.cwd()) {
         ];
     const livePreferences = await loadLivePreferences();
     const alwaysSend = contextTool
-      ? [contextTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
+      ? [contextTool.name, recallTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
       : undefined;
     const turnExecutor = new ToolExecutor(chatTools, { authService, requireDurableAudit: true, alwaysSend });
     const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);
@@ -1039,9 +1045,10 @@ export async function buildServer(rootDir = process.cwd()) {
       modelContextLimit = await discoveredContextLimit.limit;
     }
     const contextBudget = resolveContextWindowSettings(modelContextLimit);
+    const fullContext = conversations.buildConversationMessages(conversationId, finalPrompt);
     const contextWindow = prepareContextWindow({
       settings: contextBudget,
-      messages: conversations.buildConversationMessages(conversationId, finalPrompt),
+      messages: fullContext,
       bootstrapPrompt,
       tools: turnExecutor.listTools(request.authContext),
     });
@@ -1066,6 +1073,7 @@ export async function buildServer(rootDir = process.cwd()) {
       ...(body.metadata ? { clientMetadata: body.metadata } : {}),
     });
     engineRequest.auth_context = request.paaAuthContext;
+    if (contextWindow.summary) engineRequest.context_summary = contextWindow.summary;
 
     const promptAuditRecorder = createPromptAuditRecorder({
       memoryRoot: runtimeConfig.memory_root,
@@ -1105,16 +1113,6 @@ export async function buildServer(rootDir = process.cwd()) {
       connection: "keep-alive",
       "x-conversation-id": conversationId,
     };
-    if (contextWindow.warning) {
-      streamHeaders["x-context-window-warning"] = "1";
-      streamHeaders["x-context-window-estimated-tokens"] = String(contextWindow.warning.estimated_tokens);
-      streamHeaders["x-context-window-budget-tokens"] = String(contextWindow.warning.budget_tokens);
-      streamHeaders["x-context-window-ratio"] = String(contextWindow.warning.ratio);
-      streamHeaders["x-context-window-threshold"] = String(contextWindow.warning.threshold);
-      streamHeaders["x-context-window-managed"] = contextWindow.warning.managed ? "1" : "0";
-      streamHeaders["x-context-window-message"] = contextWindow.warning.message;
-    }
-
     if (chatTimingEnabled) {
       auditLog("chat_timing.gateway_pre_stream", {
         correlation_id: correlationId,
@@ -1145,15 +1143,17 @@ export async function buildServer(rootDir = process.cwd()) {
     let toolRequested = false;
     let gatewayFirstDeltaTimed = false;
     let gatewayFirstSseWriteTimed = false;
-    let workingContext = contextWindow.messages;
-    let omittedTurns = 0;
-
+    let reportedOmissions = 0;
     const publishContextNotice = (prepared: PreparedContextWindow) => {
-      if (!prepared.warning?.managed || reply.raw.destroyed) return;
-      omittedTurns += prepared.usage.droppedUnits;
+      if (prepared.usage.droppedUnits <= reportedOmissions || reply.raw.destroyed) return;
+      reportedOmissions = prepared.usage.droppedUnits;
       reply.raw.write(formatSseEvent({
-        type: "context_notice", action: "omitted", omitted_turn_count: omittedTurns,
-        message: prepared.warning.message,
+        type: "context_notice",
+        action: prepared.summary ? "summarized" : "omitted",
+        omitted_turn_count: reportedOmissions,
+        message: prepared.summary
+          ? "Earlier messages were summarized. Your full conversation is still available."
+          : "Some earlier messages are outside the model’s current context. Your full conversation is still available.",
       }));
     };
 
@@ -1174,10 +1174,9 @@ export async function buildServer(rootDir = process.cwd()) {
           contextBudget,
           refreshWorkingContext(tools, liveMessageTokens) {
             const prepared = prepareContextWindow({
-              settings: contextBudget, messages: workingContext, bootstrapPrompt, tools, liveMessageTokens,
+              settings: contextBudget, messages: fullContext, bootstrapPrompt, tools, liveMessageTokens,
             });
-            if (!prepared.warning?.managed) return undefined;
-            workingContext = prepared.messages;
+            if (prepared.failure) return undefined;
             auditLog("context.window.continuation", {
               conversation_id: conversationId,
               dropped_units: prepared.usage.droppedUnits,
@@ -1185,7 +1184,7 @@ export async function buildServer(rootDir = process.cwd()) {
               budget_tokens: prepared.usage.budgetTokens,
             });
             publishContextNotice(prepared);
-            return workingContext;
+            return { messages: prepared.messages, summary: prepared.summary };
           },
           signal: streamClosed.signal,
           approvalMode: isStarterTurn ? "ask-on-write" : livePreferences.approval_mode,
@@ -2600,16 +2599,22 @@ export async function buildServer(rootDir = process.cwd()) {
       reply.code(400).send({ error: "Invalid request: a deliverable checkout email is required" });
       return;
     }
+    const deadline = AbortSignal.timeout(CREDITS_CHECKOUT_TIMEOUT_MS);
+    let stage: "prepare_key" | "create_session" = "prepare_key";
+    const startedAt = performance.now();
     try {
       const checkoutKey = await ensureBrainDriveModelsCheckoutKey({
         creditsApiBase,
+        signal: deadline,
         preferences: await loadLivePreferences(),
         loadVaultSecret: loadGatewayVaultSecret,
         saveVaultSecret: saveGatewayVaultSecret,
         savePreferences: saveBrainDriveModelsProvisioningPreferences,
       });
+      stage = "create_session";
       const resp = await fetch(`${creditsApiBase}/credits/checkout`, {
         method: "POST",
+        signal: deadline,
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${checkoutKey.apiKey}`,
@@ -2617,17 +2622,47 @@ export async function buildServer(rootDir = process.cwd()) {
         body: JSON.stringify({ amount: parsed.data.amount, email: parsed.data.email }),
       });
       if (!resp.ok) {
-        reply.code(resp.status).send({ error: "Checkout service unavailable" });
+        const failure = await readHostedCheckoutFailure(resp);
+        deadline.throwIfAborted();
+        auditLog("credits.checkout", { stage, status: resp.status, code: failure.code, elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(failure.status).send({ error: failure.message, code: failure.code });
         return;
       }
       const data = (await resp.json()) as Record<string, unknown>;
       const checkoutUrl = typeof data.checkout_url === "string" ? data.checkout_url : "";
-      if (!checkoutUrl) {
-        reply.code(502).send({ error: "Checkout service unavailable" });
+      if (!isHostedCheckoutUrl(checkoutUrl)) {
+        auditLog("credits.checkout", { stage, status: 502, code: "checkout_invalid_link", elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(502).send({ error: "Checkout returned an unexpected payment link", code: "checkout_invalid_link" });
         return;
       }
+      const keyStillCurrent = await withProviderIntentMutation(async () => {
+        const latestPreferences = await loadLivePreferences();
+        const secretRef = resolveBrainDriveModelsSecretRef(latestPreferences);
+        const currentKey = await loadGatewayVaultSecret(secretRef);
+        if (currentKey?.trim() !== checkoutKey.apiKey) return false;
+        await saveLivePreferences({
+          ...latestPreferences,
+          braindrive_models_key: {
+            ...latestPreferences.braindrive_models_key,
+            checkout_pending: true,
+            last_attempt_at: new Date().toISOString(),
+          },
+        }).catch(() => auditLog("credits.checkout_metadata_unavailable", { stage }));
+        return true;
+      });
+      if (!keyStillCurrent) {
+        auditLog("credits.checkout", { stage, status: 409, code: "checkout_key_changed", elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(409).send({ error: "The BrainDrive Models key changed during checkout preparation", code: "checkout_key_changed" });
+        return;
+      }
+      auditLog("credits.checkout", { stage, status: 200, elapsed_ms: Math.round(performance.now() - startedAt) });
       return { checkout_url: checkoutUrl, purchase_status: "activating" };
     } catch (error) {
+      if (deadline.aborted) {
+        auditLog("credits.checkout", { stage, status: 504, code: "checkout_timeout", elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(504).send({ error: "Checkout preparation timed out", code: "checkout_timeout" });
+        return;
+      }
       if (error instanceof BrainDriveModelsProvisioningError) {
         auditLog("credits.checkout_key_unavailable", {
           code: error.code,
@@ -2646,7 +2681,8 @@ export async function buildServer(rootDir = process.cwd()) {
         });
         return;
       }
-      reply.code(502).send({ error: "Checkout service unreachable" });
+      auditLog("credits.checkout", { stage, status: 502, code: "checkout_unavailable", elapsed_ms: Math.round(performance.now() - startedAt) });
+      reply.code(502).send({ error: "Checkout service unreachable", code: "checkout_unavailable" });
     }
   });
 
@@ -4955,9 +4991,8 @@ async function buildPromptAuditAssembly(input: {
       budget_tokens: input.contextWindow.usage.budgetTokens,
       dropped_units: input.contextWindow.usage.droppedUnits,
       dropped_message_count: input.contextWindow.usage.droppedMessages,
-      summary_applied: false,
+      summary_applied: Boolean(input.contextWindow.summary),
       failure: input.contextWindow.failure,
-      warning: input.contextWindow.warning,
     },
     current_user_message: {
       message_id: input.currentUserMessage.id,
@@ -5208,6 +5243,35 @@ function hasPriorBrainDriveModelsLocalState(preferences: Preferences): boolean {
         metadata.status === "zero_balance" ||
         metadata.status === "repair_required")
   );
+}
+
+function isHostedCheckoutUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password
+      && (url.hostname === "stripe.com" || url.hostname.endsWith(".stripe.com"));
+  } catch {
+    return false;
+  }
+}
+
+async function readHostedCheckoutFailure(response: Response): Promise<{ status: number; code: string; message: string }> {
+  if (response.status === 401) {
+    return { status: 409, code: "braindrive_models_key_repair_required", message: "BrainDrive Models key needs repair" };
+  }
+  if (response.status === 429) {
+    return { status: 429, code: "checkout_rate_limited", message: "Too many checkout attempts. Try again later." };
+  }
+  if (response.status === 403) {
+    // Only the documented suspension reason can cross this boundary, never the upstream payload.
+    const payload: unknown = await response.json().catch(() => null);
+    const detail = typeof payload === "object" && payload !== null && "detail" in payload ? payload.detail : null;
+    const code = typeof detail === "object" && detail !== null && "code" in detail ? detail.code : null;
+    if (code === "payment_revoked" || code === "account_suspended") {
+      return { status: 403, code, message: "BrainDrive Models checkout is suspended. Contact support." };
+    }
+  }
+  return { status: response.status, code: "checkout_unavailable", message: "Checkout service unavailable" };
 }
 
 async function fetchCreditsStatus(url: string, init: RequestInit): Promise<Response> {

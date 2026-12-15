@@ -36,6 +36,7 @@ export async function ensureBrainDriveModelsCheckoutKey(input: {
   creditsApiBase: string;
   preferences: Preferences;
   fetchImpl?: FetchLike;
+  signal?: AbortSignal;
   now?: () => Date;
   loadVaultSecret: (secretRef: string) => Promise<string | undefined>;
   saveVaultSecret: (secretRef: string, plaintext: string) => Promise<void>;
@@ -67,6 +68,7 @@ async function ensureBrainDriveModelsKey(input: {
   creditsApiBase: string;
   preferences: Preferences;
   fetchImpl?: FetchLike;
+  signal?: AbortSignal;
   now?: () => Date;
   loadVaultSecret: (secretRef: string) => Promise<string | undefined>;
   saveVaultSecret: (secretRef: string, plaintext: string) => Promise<void>;
@@ -82,6 +84,7 @@ async function ensureBrainDriveModelsKey(input: {
     const trimmedKey = existingKey.trim();
     const statusResp = await fetchImpl(`${input.creditsApiBase}/credits/status`, {
       headers: { Authorization: `Bearer ${trimmedKey}` },
+      ...(input.signal ? { signal: input.signal } : {}),
     });
 
     if (statusResp.status === 401 || statusResp.status === 403) {
@@ -114,8 +117,7 @@ async function ensureBrainDriveModelsKey(input: {
       {
         install_public_id: installPublicId,
         masked_key: maskApiKey(trimmedKey),
-        status: input.purpose === "checkout" ? "checkout_pending" : "ready",
-        checkout_pending: input.purpose === "checkout",
+        ...(input.purpose === "claim" ? { status: "ready", checkout_pending: false } : {}),
         last_attempt_at: now().toISOString(),
         last_error: null,
       }
@@ -148,6 +150,7 @@ async function ensureBrainDriveModelsKey(input: {
   const provisionResp = await fetchImpl(`${input.creditsApiBase}/credits/key/provision`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    ...(input.signal ? { signal: input.signal } : {}),
     body: JSON.stringify({
       install_public_id: installPublicId,
     }),
@@ -194,7 +197,7 @@ async function ensureBrainDriveModelsKey(input: {
     {
       ...baseMetadata,
       status: "provisioned",
-      checkout_pending: input.purpose === "checkout",
+      checkout_pending: false,
       last_error: null,
     }
   );

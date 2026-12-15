@@ -7,7 +7,7 @@ import type { ToolContext, ToolDefinition } from "../../contracts.js";
 import { commitMemoryPathWithNewFiles, withWorkFileLock, WorkFileConflictError } from "../../git.js";
 import { auditLogRequired } from "../../logger.js";
 import { writeMemoryFileAtomically } from "../../memory/expert-setup.js";
-import { correctJournalEntry, extendJournalEntry, PAGE_JOURNAL_ANCHOR, prependJournalEntry, readPageJournal, recentJournalContent, repairReadableJournal } from "../../memory/page-journal.js";
+import { correctJournalEntry, extendJournalEntry, PAGE_JOURNAL_ANCHOR, prependJournalEntry, readJournalPage, readPageJournal, repairReadableJournal, type JournalPageOptions } from "../../memory/page-journal.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../../memory/paths.js";
 import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../../memory/work-file-history.js";
 import { activePageFile, activePageWorkFile, findActiveExpertPages, PAGE_WORK_FILES, refreshYourPages } from "../../memory/your-pages.js";
@@ -49,6 +49,8 @@ const maxRecentJournalEntries = 20;
 const journalRead = z.object({
   path: z.string().min(1),
   recent_entries: z.number().int().min(1).max(maxRecentJournalEntries).optional(),
+  entry_offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  text_offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
 }).strict();
 const journalRepair = z.object({ path: z.string().min(1), pending_entry: journalEntryBody.optional() }).strict();
 const profileFact = z.object({ fact: sentence }).strict();
@@ -407,13 +409,11 @@ async function savePageChanges(memoryRoot: string, message: string, changes: Cha
   }
 }
 
-export async function readActivePageJournal(memoryRoot: string, file: string, recentEntries?: number) {
+export async function readActivePageJournal(memoryRoot: string, file: string, options: JournalPageOptions = {}) {
   const relative = toMemoryRelativePath(memoryRoot, file);
   const journal = await readPageJournal(path.join(await realpath(memoryRoot), relative));
   if (journal.status === "ok" && "content" in journal) {
-    if (recentEntries === undefined) return { path: file, content: journal.content };
-    const content = recentJournalContent(journal.content, recentEntries);
-    return { path: file, content, older_entries_omitted: content.length < journal.content.length };
+    return { path: file, ...readJournalPage(journal.content, options) };
   }
   return { path: relative, journal_status: journal.status,
     message: "This journal needs attention. Use memory_repair_page_journal before using it to summarize the page." };
@@ -515,7 +515,7 @@ export function pageWorkTools(): ToolDefinition[] {
     },
     {
       name: "memory_read_page_journal",
-      description: "Read an active Expert page's journal for advice or a summary. Optionally return only the newest complete entries. Returns a repair status in place of malformed content.",
+      description: "Read a bounded portion of an active Expert page's Journal. Start with the newest entries. If needed for this task, pass the returned next_page fields with the same path for more. Returns a repair status in place of malformed content.",
       requiresApproval: false,
       readOnly: true,
       inputSchema: {
@@ -524,8 +524,10 @@ export function pageWorkTools(): ToolDefinition[] {
           path: { type: "string" },
           recent_entries: {
             type: "integer", minimum: 1, maximum: maxRecentJournalEntries,
-            description: "Number of newest entries to return. Omit to read all entries.",
+            description: "Number of entries to read per group. Defaults to the five newest entries on the first read.",
           },
+          entry_offset: { type: "integer", minimum: 0, description: "Use the value returned in next_page." },
+          text_offset: { type: "integer", minimum: 0, description: "Use the value returned in next_page to continue a large entry." },
         },
         required: ["path"],
       },
@@ -538,7 +540,7 @@ export function pageWorkTools(): ToolDefinition[] {
         if (path.basename(file) !== "journal.md" || !await activePageFile(context.memoryRoot, file)) {
           throw new ToolExecutionFailure("invalid_input", "Choose the journal of an active Expert page.");
         }
-        return readActivePageJournal(context.memoryRoot, file, parsed.data.recent_entries);
+        return readActivePageJournal(context.memoryRoot, file, parsed.data);
       },
     },
     {

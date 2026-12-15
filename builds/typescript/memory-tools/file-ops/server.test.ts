@@ -377,8 +377,20 @@ describe("Expert page work", () => {
         content: prefix + newest + older, older_entries_omitted: false,
       });
       await expect(read.execute(toolContext(root), { path: journal })).resolves.toEqual({
-        path: path.join(root, journal), content: prefix + newest + older,
+        path: path.join(root, journal), content: prefix + newest + older, older_entries_omitted: false,
       });
+      const wide = prefix + newest.replace("Two walks.", "details 🧾 ".repeat(750)) + older;
+      await writeFile(path.join(root, journal), wide);
+      const firstPage = await read.execute(toolContext(root), { path: journal }) as {
+        content: string; next_page: Record<string, number>;
+      };
+      expect(Buffer.byteLength(firstPage.content, "utf8")).toBeLessThanOrEqual(6_000);
+      expect(firstPage.content).not.toContain("�");
+      expect(firstPage.next_page.text_offset).toBeGreaterThan(0);
+      const next = await read.execute(toolContext(root), { path: journal, ...firstPage.next_page }) as { content: string };
+      expect(wide.startsWith(firstPage.content + next.content)).toBe(true);
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(wide);
+      await writeFile(path.join(root, journal), prefix + newest + older);
       await expect(read.execute(toolContext(root), { path: journal, recent_entries: 0 })).rejects.toMatchObject({
         code: "invalid_input",
       });

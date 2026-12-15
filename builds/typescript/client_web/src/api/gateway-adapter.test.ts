@@ -4,6 +4,7 @@ vi.mock("./auth-adapter", () => ({
 
 import {
   claimEmailCredit,
+  createCreditsCheckout,
   getEmailCreditCapability,
   getOnboardingStatus,
   getProviderModels,
@@ -17,6 +18,26 @@ import {
   updateProviderCredential,
   type ChatEvent,
 } from "./gateway-adapter";
+
+it("bounds checkout preparation even when the request stalls", async () => {
+  const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+    () => new Promise<Response>(() => {})
+  );
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const result = expect(createCreditsCheckout({ amount: 5, email: "owner@example.test" }))
+      .rejects.toMatchObject({ status: 504, code: "checkout_timeout" });
+
+    await vi.advanceTimersByTimeAsync(35_000);
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[1].signal?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("gateway-adapter email credit calls", () => {
   beforeEach(() => {

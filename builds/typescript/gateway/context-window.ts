@@ -1,15 +1,11 @@
-import type { GatewayMessage, ToolDefinition } from "../contracts.js";
-import { estimateContextOverhead, estimateMessagesTokens, withBootstrapPrompt } from "../context-budget.js";
+import type { GatewayContextSummary, GatewayMessage, ToolDefinition } from "../contracts.js";
+import {
+  derivedContextData, derivedContextMessages, estimateContextOverhead, estimateMessagesTokens, withBootstrapPrompt,
+} from "../context-budget.js";
 import type { ContextBudgetError, ContextWindowSettings } from "../context-budget.js";
 
-export type ContextWindowWarning = {
-  estimated_tokens: number;
-  budget_tokens: number;
-  ratio: number;
-  threshold: number;
-  managed: boolean;
-  message: string;
-};
+const SUMMARY_TOKEN_LIMIT = 800;
+const EXCERPT_CHARACTER_LIMIT = 320;
 
 export type ContextWindowUsage = {
   estimatedPromptTokensBefore: number;
@@ -24,8 +20,8 @@ export type ContextWindowUsage = {
 
 export type PreparedContextWindow = {
   messages: GatewayMessage[];
+  summary?: GatewayContextSummary;
   usage: ContextWindowUsage;
-  warning: ContextWindowWarning | null;
   failure?: ContextBudgetError;
 };
 
@@ -45,9 +41,10 @@ export function prepareContextWindow(input: PrepareContextWindowInput): Prepared
   const threshold = settings?.warningThreshold ?? 0.8;
   const ratio = (tokens: number) => budget > 0 ? tokens / budget : 0;
 
-  const result = (selected: GatewayMessage[], after: number, droppedTurns: number, droppedMessages: number,
-    failure?: ContextBudgetError): PreparedContextWindow => ({
+  const result = (selected: GatewayMessage[], after: number, droppedTurns: number,
+    summary?: GatewayContextSummary, failure?: ContextBudgetError): PreparedContextWindow => ({
     messages: selected,
+    ...(summary ? { summary } : {}),
     usage: {
       estimatedPromptTokensBefore: before,
       estimatedPromptTokensAfter: after,
@@ -56,24 +53,13 @@ export function prepareContextWindow(input: PrepareContextWindowInput): Prepared
       ratioAfter: ratio(after),
       threshold,
       droppedUnits: droppedTurns,
-      droppedMessages,
+      droppedMessages: messages.length - selected.length,
     },
-    warning: !failure && (droppedTurns > 0 || ratio(before) >= threshold)
-      ? {
-        estimated_tokens: before,
-        budget_tokens: budget,
-        ratio: Math.round(ratio(before) * 1_000) / 1_000,
-        threshold,
-        managed: droppedTurns > 0,
-        message: droppedTurns > 0
-          ? "Earlier turns were left out of the model request. The full conversation is still available in Your Memory."
-          : "This session is getting long. Consider starting a new conversation soon.",
-      }
-      : null,
     ...(failure ? { failure } : {}),
   });
 
-  if (!settings) return result(messages, before, 0, 0, "context_limit_unknown");
+  if (!settings) return result(messages, before, 0, undefined, "context_limit_unknown");
+  if (before < budget * threshold) return result(messages, before, 0);
 
   const systemCount = messages[0]?.role === "system" ? 1 : 0;
   const systemMessages = messages.slice(0, systemCount);
@@ -83,18 +69,57 @@ export function prepareContextWindow(input: PrepareContextWindowInput): Prepared
     turns[turns.length - 1]!.push(message);
   }
 
-  // Preserve the current turn in full, including any messages already attached to it.
+  // Keep the active turn and its tool exchanges whole, even beyond the target.
   const current = turns.pop() ?? [];
   let used = overhead + estimateMessagesTokens(withBootstrapPrompt(systemMessages, input.bootstrapPrompt))
     + estimateMessagesTokens(current);
-  if (used > budget) return result(messages, before, 0, 0, "context_overflow");
+  if (used > budget) return result(messages, before, 0, undefined, "context_overflow");
+
+  const target = input.liveMessageTokens ? budget : Math.floor(budget * threshold);
+  const summaryReserve = Math.min(SUMMARY_TOKEN_LIMIT, Math.floor(budget / 10));
   let firstIncluded = turns.length;
   while (firstIncluded > 0) {
     const turnTokens = estimateMessagesTokens(turns[firstIncluded - 1]!);
-    if (used + turnTokens > budget) break;
+    if (used + turnTokens > target - summaryReserve) break;
     used += turnTokens;
     firstIncluded -= 1;
   }
+  const summary = summarizeTurns(turns.slice(0, firstIncluded), Math.min(summaryReserve, budget - used));
   const selected = [...systemMessages, ...turns.slice(firstIncluded).flat(), ...current];
-  return result(selected, used, firstIncluded, messages.length - selected.length);
+  return result(selected, used + summaryTokens(summary), firstIncluded, summary);
+}
+
+function summaryTokens(summary?: GatewayContextSummary): number {
+  return estimateMessagesTokens(derivedContextMessages(derivedContextData(summary)));
+}
+
+function summarizeTurns(turns: GatewayMessage[][], tokenLimit: number): GatewayContextSummary | undefined {
+  if (!turns.length || tokenLimit <= 0) return undefined;
+  const candidates = turns.slice().reverse().flatMap((turn) => {
+    // Preserve the owner's wording before the assistant's wording from the same turn.
+    const owner = turn.find(({ role }) => role === "user");
+    const assistant = turn.slice().reverse().find(({ role, content }) => role === "assistant" && content.trim());
+    return [owner, assistant].flatMap((message) => {
+      const content = message?.content.trim();
+      if (!message || !content) return [];
+      const label = message.role === "user" ? "Owner" : "Assistant";
+      if (content.length <= EXCERPT_CHARACTER_LIMIT) return [label + ": " + JSON.stringify(content)];
+      const half = EXCERPT_CHARACTER_LIMIT / 2;
+      return [label + ": " + JSON.stringify(content.slice(0, half)) + " … " + JSON.stringify(content.slice(-half))];
+    });
+  });
+
+  const summary: GatewayContextSummary = {
+    source: "gateway", method: "deterministic", omitted_turn_count: turns.length, text: "Excerpts are grouped by turn, newest turn first.\n",
+  };
+  const selected: string[] = [];
+  let used = summaryTokens(summary);
+  for (const excerpt of candidates) {
+    const tokens = Math.ceil(Buffer.byteLength(excerpt + "\n", "utf8") / 4);
+    if (used + tokens > tokenLimit) continue;
+    selected.push(excerpt);
+    used += tokens;
+  }
+  if (!selected.length) return undefined;
+  return { ...summary, text: summary.text + selected.join("\n") };
 }
