@@ -32,11 +32,12 @@ Because the format is open and client-neutral, compatible plugins can run across
 
 ## Why BrainDrive is building on it
 
-BrainDrive is built on the **[Personal AI Architecture (PAA)](https://github.com/Personal-AI-Architecture/the-architecture)** so every individual can own, control, and build on their AI system without lock-in. Agent Plugins 1.0 fits that architecture directly:
+BrainDrive is built on the **[Personal AI Architecture (PAA)](https://github.com/Personal-AI-Architecture/the-architecture)** so every individual can own, control, and build on their AI system without lock-in. We chose Agent Plugins 1.0 instead of inventing a BrainDrive-only plugin format for four reasons:
 
-- **Zero lock-in by design:** Your Memory and installed plugins stay in plain, owner-controlled files on your hardware—not trapped inside a proprietary database or vendor platform.
-- **Generic core, swappable standards:** BrainDrive keeps its Gateway content-agnostic and its Agent Loop generic, placing external open standards behind user-owned adapters so the system survives technological change.
-- **One portable unit across our roadmap:** Every stage on the [BrainDrive Roadmap](../../ROADMAP.md)—starting with skill-based Experts in Stage 1 and layering on interactive apps (MCP Apps), owner-brokered external connections, native agents, and scheduled tasks—builds onto the same open plugin foundation.
+- **Personal capabilities belong in Your Memory:** What makes an AI system personal to you isn't just chat history—it's the workflows, instructions, and expertise you accumulate. Keeping plugins as plain, inspectable files in owner-controlled Memory means they stay under your control and compound with the rest of your context.
+- **Swappable foundation across our roadmap:** BrainDrive keeps its Gateway content-agnostic, its Agent Loop generic, and external standards behind user-owned adapters—so we can layer Stages 1–7 (Skills → interactive Apps → External Connections → Native Agents → Scheduled Tasks) onto one portable unit while staying free to evolve if standards change.
+- **A small standard that leaves safety and UX to the host:** Agent Plugins 1.0 deliberately standardizes only the portable package (`plugin.json`, `skills/`, optional `mcp.json`) while leaving permissions, secrets, sandboxing, and user experience to the host. That lets BrainDrive deliver a safe, easy experience for everyday owners without breaking portability.
+- **Building the open network by building on open standards:** Instead of inventing another proprietary plugin format, we build on open standards so compatibility works in both directions—owners can leave BrainDrive and take their capabilities with them, capabilities built for BrainDrive work in other compatible systems, and capabilities built for other systems work in BrainDrive too. Every plugin built anywhere makes the entire open network stronger.
 
 ## Why you should build on it too
 
