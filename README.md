@@ -78,6 +78,8 @@ irm https://raw.githubusercontent.com/BrainDriveAI/BrainDrive/main/installer/boo
 
 ## For Developers
 
+This README is the public product overview. Before planning, specifying, or implementing a change, read [`AGENTS.md`](AGENTS.md) for repository working rules and use the [developer documentation index](docs/developers/README.md) to find the relevant system context. AI tools and other automation can use [`docs/developers/catalog.json`](docs/developers/catalog.json) as the machine-readable route to governing documentation, source, tests, and verification. Select the routes relevant to the change instead of loading the entire documentation tree.
+
 BrainDrive is built on the [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) (PAA) — an open, MIT-licensed standard for user-owned AI systems. Think of PAA as the spec and BrainDrive as the implementation. Anyone can build on the architecture; BrainDrive is our take on it.
 
 | I want to... | Start here |
@@ -104,6 +106,13 @@ flowchart LR
 
     A -.->|Authorizes tool actions by actor policy| TR
 ```
+
+<details>
+<summary>Diagram text alternative</summary>
+
+Text alternative: Clients call the Gateway, which checks Auth and invokes the Agent Loop. The Agent Loop calls model providers and authorized tools while Your Memory stays on your hardware. See the [developer architecture overview](docs/developers/architecture/README.md#relationship-overview) for details.
+
+</details>
 
 The system runs as two Docker containers: an app server (Gateway + tools) and an edge proxy (web client + Caddy). Your Memory is stored as plain files in a Docker volume — fully portable, fully yours.
 
