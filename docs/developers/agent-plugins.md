@@ -1,43 +1,52 @@
-# Building Experts with Agent Plugins 1.0
+# Agent Plugins 1.0 & BrainDrive
 
-**Maturity: Developer Beta (Stage 1 in progress).** BrainDrive is actively moving its Stage 1 skill-based **Experts** onto the **[Agent Plugins 1.0](https://agent-plugins.org/)** open standard as we build and polish in public. Interactive apps (Stage 2), owner-brokered external connections (Stage 3), native agents (Stage 5), scheduled tasks (Stage 6), and in-app building (Stage 7) are tracked on the [public roadmap](../../ROADMAP.md) and are not yet part of the current Stage 1 surface.
+**Maturity: Developer Beta (Stage 1 in progress).** BrainDrive is actively moving its Stage 1 skill-based **Experts** onto the **[Agent Plugins 1.0](https://agent-plugins.org/)** open standard. Later capability layers (interactive apps, external connections, native agents, scheduled tasks) are tracked on the [BrainDrive Roadmap](../../ROADMAP.md).
 
 **Parent:** [Developer documentation](README.md)  
 **Related:** [Architecture overview](architecture/README.md), [Memory and secrets lifecycle](architecture/memory-and-secrets.md), [Integration inventory](integrations/README.md)
 
-## Why build on BrainDrive instead of forking a chat wrapper
+## What is the Agent Plugins standard?
 
-If you are building personal AI workflows, domain assistants, or local-first tools, there are two common traps:
+**[Agent Plugins 1.0](https://agent-plugins.org/specification)** is a published, vendor-neutral open format for packaging portable AI capabilities—combining **[Agent Skills](https://agentskills.io/)** (Markdown instructions, workflows, templates) and optional MCP tool declarations into a single standard directory:
 
-1. **Forking a chat UI or runtime** (such as a generic web wrapper or desktop client) leaves you maintaining auth, gateway plumbing, provider adapters, settings screens, backups, and security updates yourself.
-2. **Building against a proprietary extension API** traps your work and your users inside a single vendor platform.
+```text
+my-expert/
+├── plugin.json               # Standard Agent Plugins 1.0 manifest
+└── skills/
+    └── my-workflow/
+        └── SKILL.md          # Agent Skills instructions and workflow
+```
 
-BrainDrive implements the **[Personal AI Architecture (PAA)](https://github.com/Personal-AI-Architecture/the-architecture)** so builders do not have to accept either trade-off:
+Minimal `plugin.json`:
 
-- **Your Memory is the platform:** Conversations, skills, plans, and Expert state stay in plain, owner-controlled files on disk—not locked inside a closed database.
-- **Keep core plumbing generic:** The Gateway stays content-agnostic and the Agent Loop stays generic; intelligence and domain specialization live in owner-controlled Memory and portable packages rather than forks of core runtime code.
-- **No vendor or platform lock-in:** Both BrainDrive and PAA are MIT-licensed. External open standards and model providers sit behind user-owned adapters so owners and builders can switch tools or models without losing their work.
+```json
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "my-expert",
+  "version": "1.0.0",
+  "description": "Portable personal AI workflow packaged on Agent Plugins 1.0."
+}
+```
 
-## What an Expert is (Agent Plugins 1.0 + Agent Skills)
+Because the format is open and client-neutral, compatible plugins can run across any supporting host—including **ChatGPT, Codex, VS Code, Cursor, GitHub Copilot, OpenClaw, Hermes**, and **BrainDrive** (see the official [compatible-clients list](https://agent-plugins.org/compatible-clients)). Inside BrainDrive, we call user-facing capability plugins **Experts**.
 
-Inside BrainDrive, an **Expert** is a user-facing capability domain (such as Finance, Fitness, Career, Relationships, or a custom workflow you build) packaged on open standards:
+## Why BrainDrive is building on it
 
-- **[Agent Plugins 1.0](https://agent-plugins.org/specification):** Standard plugin folder and `plugin.json` manifest packaging skills, instructions, templates, and future capabilities into a single portable unit.
-- **[Agent Skills](https://agentskills.io/):** Markdown skill and instruction files kept right inside owner Memory so models and humans can inspect, customize, export, and share them.
-- **Portable across models and clients:** Run Experts with BrainDrive Models, BYOK OpenRouter, or local OpenAI-compatible endpoints (such as Ollama), and carry the same open plugin package across any compatible host.
+BrainDrive is built on the **[Personal AI Architecture (PAA)](https://github.com/Personal-AI-Architecture/the-architecture)** so every individual can own, control, and build on their AI system without lock-in. Agent Plugins 1.0 fits that architecture directly:
 
-## Where Experts go next
+- **Zero lock-in by design:** Your Memory and installed plugins stay in plain, owner-controlled files on your hardware—not trapped inside a proprietary database or vendor platform.
+- **Generic core, swappable standards:** BrainDrive keeps its Gateway content-agnostic and its Agent Loop generic, placing external open standards behind user-owned adapters so the system survives technological change.
+- **One portable unit across our roadmap:** Every stage on the [BrainDrive Roadmap](../../ROADMAP.md)—starting with skill-based Experts in Stage 1 and layering on interactive apps (MCP Apps), owner-brokered external connections, native agents, and scheduled tasks—builds onto the same open plugin foundation.
 
-Every stage on the [BrainDrive Roadmap](../../ROADMAP.md) layers capabilities into the same portable Expert package format rather than asking owners to learn new abstractions:
+## Why you should build on it too
 
-- **Stage 1 *(In Beta — Developer Preview)*:** Skill-based Experts on Agent Plugins 1.0 — interview, structured spec, action plan, and ongoing memory-backed partnership.
-- **Stage 2 *(Next)*:** Interactive visual **Apps** bundled with Experts via MCP and MCP Apps inside an isolated sandbox.
-- **Stage 3+ *(Planned)*:** Owner-brokered external connections, native agents, scheduled tasks with spending caps, and building Experts from inside BrainDrive itself.
+- **Build once, run everywhere (no platform risk):** Package a capability on Agent Plugins 1.0 and it works in BrainDrive *and* in ChatGPT, Codex, VS Code, Cursor, OpenClaw, and any other compatible client—no proprietary plugin API to get rug-pulled by later.
+- **Skip the chat-wrapper treadmill:** Instead of forking and maintaining auth, gateway plumbing, model adapters, encrypted secrets, memory backup, and desktop/Docker packaging, build directly on BrainDrive’s MIT-licensed runtime and focus on the capability itself.
+- **Own 100% of what you build:** MIT-licensed BrainDrive plus an open plugin standard means you can ship free or paid Experts, workflows, and commercial products with zero platform tax and zero dependency on BrainDrive.ai.
 
 ## Where to start
 
-- **Overview & local setup:** [README.md](../../README.md) and [Native TypeScript setup](setup/native.md)
-- **Developer routes & architecture:** [Developer documentation index](README.md) and [Architecture overview](architecture/README.md)
-- **Memory & starter templates:** [Memory and secrets lifecycle](architecture/memory-and-secrets.md)
-- **External specifications:** [Agent Plugins 1.0 specification](https://agent-plugins.org/specification) · [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture)
-- **Join builders & propose ideas:** [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions) · [Community forum](https://community.braindrive.ai)
+- **Open standards:** [Agent Plugins 1.0 specification](https://agent-plugins.org/specification) · [Compatible clients](https://agent-plugins.org/compatible-clients) · [Agent Skills](https://agentskills.io/)
+- **BrainDrive overview & roadmap:** [README.md](../../README.md) · [ROADMAP.md](../../ROADMAP.md) · [Native TypeScript setup](setup/native.md)
+- **Architecture & memory boundaries:** [Personal AI Architecture](https://github.com/Personal-AI-Architecture/the-architecture) · [Architecture overview](architecture/README.md) · [Memory and secrets lifecycle](architecture/memory-and-secrets.md)
+- **Discuss & share plugins:** [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions) · [BrainDrive Community Forum](https://community.braindrive.ai)
