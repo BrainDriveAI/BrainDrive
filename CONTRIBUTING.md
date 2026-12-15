@@ -9,7 +9,7 @@ BrainDrive accepts focused code, documentation, test, and repository-workflow co
 | Reproducible product bug | Use the [bug report form](https://github.com/BrainDriveAI/BrainDrive/issues/new/choose) with a minimal public-safe reproduction. |
 | Documentation defect or focused improvement | Use the [documentation report form](https://github.com/BrainDriveAI/BrainDrive/issues/new/choose) with the exact page, revision, expected result, and actual result. |
 | Setup help, troubleshooting, or question | Use the [BrainDrive community forum](https://community.braindrive.ai). |
-| Early feature or architecture proposal | Discuss it on the [community forum](https://community.braindrive.ai) before implementation. |
+| Early feature or architecture proposal | Discuss it in [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions) or on the [community forum](https://community.braindrive.ai) before implementation. |
 | Accepted implementation work | Link the actionable issue or recorded maintainer decision in the pull request. |
 | Suspected vulnerability | Stop public discussion and follow [SECURITY.md](SECURITY.md) for GitHub Private Vulnerability Reporting. Never place sensitive evidence in an issue, pull request, forum post, or log. |
 

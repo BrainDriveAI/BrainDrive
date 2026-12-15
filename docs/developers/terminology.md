@@ -52,6 +52,8 @@ Use these terms consistently in developer pages, issues, reviews, and AI-agent i
 - **secrets**: protected credential material under `builds/typescript/secrets/`; secrets are not part of ordinary memory backup semantics.
 - **providers**: model adapter profiles. Current configured choices include BrainDrive Models, BYOK OpenRouter, and Ollama; BrainDrive-owned provider keys must not enter client configuration.
 - **MCP**: Model Context Protocol services registered as tool sources. Under the resolved OPEN-02 decision, the shipped package is an internal-beta same-release component, custom MCP is experimental, and neither is a public SDK.
+- **Expert**: a user-facing BrainDrive capability domain (such as Finance, Fitness, Career, Relationships, or a custom workflow) packaged as a portable plugin stored in owner-controlled memory.
+- **Agent Plugins 1.0**: the published, vendor-neutral plugin packaging format (`plugin.json`, `skills/`, optional `mcp.json`, and reverse-domain client extensions) adopted behind user-owned adapters for portable BrainDrive Experts; see [Agent Plugins 1.0 & BrainDrive](agent-plugins.md).
 
 ## Governance terms
 
