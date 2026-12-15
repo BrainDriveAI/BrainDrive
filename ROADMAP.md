@@ -1,10 +1,8 @@
 # BrainDrive Roadmap
 
-We are currently working to add capabilities to BrainDrive (which we call **Experts**) using the **Agent Plugins open standard**. Each stage brings a new capability to BrainDrive starting with skill-based Experts. Each stage also brings the ability to build and share Experts with other BrainDrive owners, as well as any system that supports the Agent Plugins open standard.
+BrainDrive is being built in five phases toward a future where the power of AI belongs to the people: **Own → Benefit → Connect → Earn → Decentralize.** **Phase 1: Own** is live in Developer Beta today; we are now focused on **Phase 2: Benefit**—layering capabilities (which we call **Experts**) onto BrainDrive using the **[Agent Plugins 1.0](https://agent-plugins.org/)** open standard.
 
-When this near-term roadmap is complete, BrainDrive owners will be able to **use, customize, build, and share full-featured personal AI Experts—combining skills, interactive apps, safe external connections, autonomous agents, and scheduled tasks—inside an AI system they completely own and control** (self-hosted or optionally hosted).
-
-From there, we move into our implementation of **Phase 3: Connect** of our Big-Picture vision—connecting BrainDrive owners safely to other personal AI systems and external agents across the open network.
+When this near-term roadmap (Stages 1–7) is complete, BrainDrive owners will be able to **use, customize, build, and share full-featured personal AI Experts—combining skills, interactive apps, safe external connections, autonomous agents, and scheduled tasks—inside an AI system they completely own and control** (self-hosted or optionally hosted). From there, we move into **Phase 3: Connect** across the open network.
 
 ### Near-Term Roadmap Snapshot
 
@@ -20,15 +18,17 @@ From there, we move into our implementation of **Phase 3: Connect** of our Big-P
 
 ---
 
-## How This Fits the Bigger Picture
+## The Big-Picture Vision (5 Phases)
 
-This is the near-term implementation of our **[5-Phase Big-Picture Vision](https://davewaring.com/roadmap/)**: *Own → Benefit → Connect → Earn → Decentralize*. Everything we build at BrainDrive is based on the **[Personal AI Architecture (PAA)](https://github.com/Personal-AI-Architecture/the-architecture)**, an open blueprint for building personal AI systems without lock-in (see the **[PAA Blueprint Roadmap](https://github.com/Personal-AI-Architecture/the-architecture/blob/main/ROADMAP.md)**).
+Everything we build at BrainDrive follows our **[5-Phase Big-Picture Vision](https://davewaring.com/roadmap/)** and implements the **[Personal AI Architecture (PAA)](https://github.com/Personal-AI-Architecture/the-architecture)** ([PAA Blueprint Roadmap](https://github.com/Personal-AI-Architecture/the-architecture/blob/main/ROADMAP.md)):
 
-**Phase 1: Own is live today** with the current MIT-licensed version of BrainDrive—including native Mac and Windows installers plus Docker for Linux, local or cloud models, Git-backed memory backup and export, and full ownership and control of Your Memory in open formats with zero dependencies.
-
-We are currently focused on **Phase 2: Benefit**, which involves layering useful capabilities into BrainDrive—skills, interactive apps, external connections, autonomous agents, scheduled tasks, and in-app building—and packaging them in the **Agent Plugins open standard** (behind user-owned adapters) so they live right in Your Memory and remain portable across compatible AI systems.
-
-Phase 3 extends those capabilities into outbound actions initiated by the owner. Phase 4 adds ongoing cross-owner and cross-system relationships, including inbound connections and deliberately shared state.
+| Phase | Goal | Status |
+|---|---|---|
+| **1. Own** | Make it easy for anyone to own, run, and control their own personal AI system—zero lock-in, local or cloud models, Git-backed backups, and Your Memory in plain files | **Live (Developer Beta)** |
+| **2. Benefit** | Layer high-value capabilities (Experts, interactive apps, external connections, native agents, scheduled tasks, in-app building) on open standards behind user-owned adapters | **In Progress (Stages 1–7 above)** |
+| **3. Connect** | Connect your BrainDrive safely to other people, personal AI systems, and external agents across the open network | **Planned** |
+| **4. Earn** | Create an open free market where owners and builders capture the value they create—free and paid Experts, apps, and services with no Big Tech middleman | **Vision** |
+| **5. Decentralize** | Build a self-sustaining, user-owned AI ecosystem that does not depend on BrainDrive.ai or any single company | **Vision** |
 
 ---
 
@@ -63,7 +63,7 @@ Every stage follows six non-negotiable rules:
 - **2b (Owner-built & shared):** Making it easy for owners and builders to create and share their own portable apps inside Experts.
 - **Open standards foundation:** MCP, MCP Apps, and an isolated Docker sandbox.
 
-Resume Builder is the first BrainDrive-built proof for the Shared App Contract. The app platform’s rollout starts with BrainDrive-built apps, adds reviewed external submissions, and then broadens to open and federated participation.
+Rollout starts with BrainDrive-built apps (such as Resume Builder), expands to reviewed community apps, and then opens to full owner-built and federated distribution.
 
 ### 3. External Connections
 
@@ -98,7 +98,7 @@ Resume Builder is the first BrainDrive-built proof for the Shared App Contract. 
 BrainDrive is MIT-licensed and built in public. Whether you want to contribute to BrainDrive or take our code and build your own user-owned AI project, we want your feedback:
 
 - **Point your AI at PAA and this roadmap** and tell us where we're wrong, what's missing, or what order you'd change.
-- **Discuss the roadmap & open standards:** [BrainDrive Community Forum](https://community.braindrive.ai) · [PAA Community](https://github.com/Personal-AI-Architecture/the-architecture/discussions)
+- **Discuss the roadmap & open standards:** [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions) · [BrainDrive Community Forum](https://community.braindrive.ai) · [PAA Community](https://github.com/Personal-AI-Architecture/the-architecture/discussions)
 - **Try BrainDrive today:** [Try the Developer Beta](README.md#quick-start) · [Join the Waitlist](https://www.braindrive.ai/#waitlist)
 - **Contribute code or file issues:** [GitHub Issues](https://github.com/BrainDriveAI/BrainDrive/issues) · [Contributing Guide](CONTRIBUTING.md)
 
