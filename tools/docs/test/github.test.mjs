@@ -80,7 +80,7 @@ test('issue form structure rejects a checkbox stranded beneath validations', () 
 test('missing docs impact fails', async () => {
   const diagnostics = await validateGitHubContracts(new URL('missing-docs-impact/', root));
   assert.ok(diagnostics.some((item) => item.rule === 'DA-12' && item.message.includes('documentation impact')));
-  assert.ok(diagnostics.some((item) => item.rule === 'DA-12' && item.message.includes('community forum')));
+  assert.ok(diagnostics.some((item) => item.rule === 'DA-12' && item.message.includes('GitHub Discussions')));
 });
 
 test('unsafe public security route fails without echoing sample evidence', async () => {

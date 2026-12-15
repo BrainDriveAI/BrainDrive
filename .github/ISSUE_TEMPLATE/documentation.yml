@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Use this form for public-safe documentation defects and improvements. For setup help or product questions, use the [BrainDrive community forum](https://community.braindrive.ai). Report suspected vulnerabilities only through [GitHub Private Vulnerability Reporting](https://github.com/BrainDriveAI/BrainDrive/security/advisories/new); never place sensitive security evidence in this form.
+        Use this form for public-safe documentation defects and improvements. For setup help or product questions, use [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions). Report suspected vulnerabilities only through [GitHub Private Vulnerability Reporting](https://github.com/BrainDriveAI/BrainDrive/security/advisories/new); never place sensitive security evidence in this form.
 
   - type: checkboxes
     id: preflight
