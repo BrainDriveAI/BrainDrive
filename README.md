@@ -13,7 +13,7 @@ Let’s build a future where the immense wealth created by the AI revolution flo
 > [!NOTE]
 > **Developer Beta — building in public.** We ship frequent releases with manual updates while polishing the experience for everyday owners. Looking for the polished consumer release? [Join the waitlist](https://www.braindrive.ai/#waitlist).
 
-![BrainDrive — checking in on fitness goals](docs/images/braindrive-screenshot.png)
+![BrainDrive home screen showing Your Agent and starter Experts](docs/images/braindrive-screenshot.png)
 
 <p align="center">
   <a href="https://braindrive.ai">Website</a> · <a href="#quick-start">Quick Start</a> · <a href="docs/developers/agent-plugins.md">Agent Plugins</a> · <a href="#architecture">Architecture</a> · <a href="https://github.com/BrainDriveAI/BrainDrive/discussions">Discussions</a> · <a href="https://community.braindrive.ai">Community</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="https://personalaiarchitecture.org">PAA</a>
