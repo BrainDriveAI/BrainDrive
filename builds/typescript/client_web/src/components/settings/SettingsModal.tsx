@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Bot,
   ChevronDown,
@@ -27,7 +27,7 @@ import {
 
 import MarkdownContent from "@/components/markdown/MarkdownContent";
 import TailscaleAccessSection from "@/components/settings/TailscaleAccessSection";
-import { openTrustedBillingUrl } from "@/utils/billing-url";
+import { isTrustedBillingUrl, openTrustedBillingUrl } from "@/utils/billing-url";
 import { openExternalUrl } from "@/utils/external-url";
 import { renderSVG } from "uqr";
 
@@ -45,17 +45,20 @@ import {
   downloadLibraryExport,
   importLibraryArchive,
   createCreditsCheckout,
+  claimEmailCredit,
+  getEmailCreditCapability,
   getRootAgent,
   getOwnerProfile,
   getCreditsStatus,
+  refreshEmailCreditStatus,
   getProviderModels,
   getSettings as getGatewaySettings,
+  removeProviderCredential as removeGatewayProviderCredential,
   restoreMemoryBackup as restoreGatewayMemoryBackup,
   runMemoryBackupNow,
   pullProviderModel,
   updateMemoryBackupSettings as updateGatewayMemoryBackupSettings,
   updateOwnerProfile,
-  updateRootAgentOverlay,
   updateProviderCredential as updateGatewayProviderCredential,
   updateSettings as updateGatewaySettings,
   getAccount,
@@ -72,6 +75,7 @@ import type {
   GatewayBrainDriveModelsKeyState,
   GatewayCredentialUpdateRequest,
   GatewayCreditsStatus,
+  GatewayEmailCreditResult,
   GatewayMemoryBackupFrequency,
   GatewayMemoryBackupRestoreRequest,
   GatewayMemoryBackupRestoreResult,
@@ -97,6 +101,20 @@ type SettingsModalProps = {
   appVersion?: string;
   onClose: () => void;
 };
+
+type EmailCreditClaimAttempt = {
+  promise: Promise<GatewayEmailCreditResult>;
+  providerIntentEpoch: number;
+};
+
+type EmailCreditClaimAttempts = Map<string, EmailCreditClaimAttempt>;
+
+function providerActivationRevision(settings: GatewaySettings | null): number | undefined {
+  const revision = settings?.provider_activation_revision;
+  return typeof revision === "number" && Number.isSafeInteger(revision) && revision >= 0
+    ? revision
+    : undefined;
+}
 
 type SettingsTab = "provider" | "profile" | "your-agent" | "account" | "export" | "memory-backup" | "browser-access" | "remote-access";
 
@@ -145,6 +163,49 @@ export default function SettingsModal({
   const [importResult, setImportResult] = useState<GatewayMigrationImportResult | null>(null);
   const [catalogRefreshKey, setCatalogRefreshKey] = useState(0);
   const overlayRef = useRef<HTMLDivElement>(null);
+  const emailCreditClaimAttempts = useRef<EmailCreditClaimAttempts>(new Map()).current;
+  const settingsRef = useRef<GatewaySettings | null>(null);
+  const providerIntentEpochRef = useRef(0);
+  const appliedLegacyClaimSettings = useRef(new Set<string>());
+
+  const commitSettings = useCallback((nextSettings: GatewaySettings) => {
+    settingsRef.current = nextSettings;
+    setSettings(nextSettings);
+    setSettingsError(null);
+  }, []);
+
+  const getProviderIntentEpoch = useCallback(
+    () => providerIntentEpochRef.current,
+    []
+  );
+
+  const applyClaimSettings = useCallback(
+    (nextSettings: GatewaySettings, providerIntentEpochAtStart: number) => {
+      if (providerIntentEpochAtStart !== providerIntentEpochRef.current) {
+        return;
+      }
+
+      const currentSettings = settingsRef.current;
+      const currentRevision = providerActivationRevision(currentSettings);
+      const nextRevision = providerActivationRevision(nextSettings);
+      if (
+        currentRevision !== undefined &&
+        nextRevision !== undefined &&
+        nextRevision <= currentRevision
+      ) {
+        return;
+      }
+      if (nextRevision === undefined) {
+        const legacyKey = `${providerIntentEpochAtStart}:${nextSettings.active_provider_profile ?? ""}`;
+        if (appliedLegacyClaimSettings.current.has(legacyKey)) {
+          return;
+        }
+        appliedLegacyClaimSettings.current.add(legacyKey);
+      }
+      commitSettings(nextSettings);
+    },
+    [commitSettings]
+  );
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -160,7 +221,7 @@ export default function SettingsModal({
     };
   }, [onClose]);
 
-  function handleOverlayClick(event: React.MouseEvent) {
+  function handleOverlayMouseDown(event: React.MouseEvent) {
     if (event.target === overlayRef.current) {
       onClose();
     }
@@ -184,7 +245,7 @@ export default function SettingsModal({
         if (cancelled) {
           return;
         }
-        setSettings(payload);
+        commitSettings(payload);
       })
       .catch((loadError) => {
         if (cancelled) {
@@ -201,7 +262,7 @@ export default function SettingsModal({
     return () => {
       cancelled = true;
     };
-  }, [mode]);
+  }, [commitSettings, mode]);
 
   useEffect(() => {
     if (mode !== "local" || isLoadingSettings || settingsError || !settings) {
@@ -270,25 +331,89 @@ export default function SettingsModal({
   async function saveSettings(
     patch: SettingsPatch
   ): Promise<GatewaySettings> {
-    const updated = await updateGatewaySettings(patch);
-    setSettings(updated);
-    setSettingsError(null);
-    return updated;
+    const changesProviderIntent = patch.active_provider_profile !== undefined;
+    const requestEpoch = changesProviderIntent
+      ? ++providerIntentEpochRef.current
+      : providerIntentEpochRef.current;
+    try {
+      const updated = await updateGatewaySettings(patch);
+      if (changesProviderIntent && requestEpoch !== providerIntentEpochRef.current) {
+        return settingsRef.current ?? updated;
+      }
+      const currentRevision = providerActivationRevision(settingsRef.current);
+      const updatedRevision = providerActivationRevision(updated);
+      if (
+        currentRevision !== undefined &&
+        updatedRevision !== undefined &&
+        updatedRevision < currentRevision
+      ) {
+        return settingsRef.current ?? updated;
+      }
+      commitSettings(updated);
+      return updated;
+    } catch (error) {
+      if (changesProviderIntent && requestEpoch !== providerIntentEpochRef.current) {
+        const currentSettings = settingsRef.current;
+        if (currentSettings) {
+          return currentSettings;
+        }
+      }
+      throw error;
+    }
   }
 
   async function saveCredential(patch: GatewayCredentialUpdateRequest): Promise<void> {
-    const updated = await updateGatewayProviderCredential(patch);
-    setSettings(updated.settings);
-    setSettingsError(null);
-    resetGatewayChatRuntime();
+    const changesProviderIntent = patch.set_active_provider === true;
+    const requestEpoch = changesProviderIntent
+      ? ++providerIntentEpochRef.current
+      : providerIntentEpochRef.current;
+    try {
+      const updated = await updateGatewayProviderCredential(patch);
+      if (changesProviderIntent && requestEpoch !== providerIntentEpochRef.current) {
+        return;
+      }
+      const currentRevision = providerActivationRevision(settingsRef.current);
+      const updatedRevision = providerActivationRevision(updated.settings);
+      if (
+        currentRevision !== undefined &&
+        updatedRevision !== undefined &&
+        updatedRevision < currentRevision
+      ) {
+        return;
+      }
+      commitSettings(updated.settings);
+    } catch (error) {
+      if (changesProviderIntent && requestEpoch !== providerIntentEpochRef.current) {
+        return;
+      }
+      throw error;
+    }
+  }
+
+  async function removeCredential(providerProfile: string): Promise<void> {
+    const changesProviderIntent = settingsRef.current?.active_provider_profile === providerProfile;
+    const requestEpoch = changesProviderIntent
+      ? ++providerIntentEpochRef.current
+      : providerIntentEpochRef.current;
+    try {
+      const updated = await removeGatewayProviderCredential(providerProfile);
+      if (changesProviderIntent && requestEpoch !== providerIntentEpochRef.current) {
+        return;
+      }
+      commitSettings(updated.settings);
+    } catch (error) {
+      if (changesProviderIntent && requestEpoch !== providerIntentEpochRef.current) {
+        return;
+      }
+      throw error;
+    }
   }
 
   async function saveMemoryBackupSettings(
     payload: GatewayMemoryBackupSettingsUpdateRequest
   ): Promise<GatewaySettings> {
     const updated = await updateGatewayMemoryBackupSettings(payload);
-    setSettings(updated);
-    setSettingsError(null);
+    commitSettings(updated);
     return updated;
   }
 
@@ -296,8 +421,7 @@ export default function SettingsModal({
     payload: GatewayMemoryBackupRunRequest = {}
   ): Promise<GatewayMemoryBackupRunResult> {
     const updated = await runMemoryBackupNow(payload);
-    setSettings(updated.settings);
-    setSettingsError(null);
+    commitSettings(updated.settings);
     return updated.result;
   }
 
@@ -305,10 +429,12 @@ export default function SettingsModal({
     payload?: GatewayMemoryBackupRestoreRequest
   ): Promise<GatewayMemoryBackupRestoreResult> {
     const updated = await restoreGatewayMemoryBackup(payload ?? {});
-    setSettings(updated.settings);
-    setSettingsError(null);
+    commitSettings(updated.settings);
     resetGatewayChatRuntime();
     if (updated.logout_required) {
+      if (updated.result.warnings.length) {
+        window.alert(`Restored from backup.\n\n${updated.result.warnings.join("\n")}`);
+      }
       await logout();
       window.location.reload();
     }
@@ -344,10 +470,13 @@ export default function SettingsModal({
       const result = await importLibraryArchive(file);
       setImportResult(result);
       if (mode === "local") {
-        setSettings(result.settings);
+        commitSettings(result.settings);
         resetGatewayChatRuntime();
         setCatalogRefreshKey((current) => current + 1);
         if (result.logout_required) {
+          if (result.warnings.length) {
+            window.alert(`Import complete.\n\n${result.warnings.join("\n")}`);
+          }
           await logout();
           window.location.reload();
         }
@@ -359,10 +488,24 @@ export default function SettingsModal({
     }
   }
 
+  const brainDriveModelsKeyState = settings?.braindrive_models_key ?? null;
+  const hasConfiguredBrainDriveModelsCredential = Boolean(
+    settings?.provider_profiles.some(
+      (profile) =>
+        profile.provider_id?.toLowerCase() === "braindrive-models" &&
+        profile.credential_mode !== "unset"
+    )
+  );
+  const brainDriveModelsCreditsController = useBrainDriveModelsCreditsController({
+    keyState: brainDriveModelsKeyState,
+    hasConfiguredCredential: hasConfiguredBrainDriveModelsCredential,
+  });
+
   return (
     <div
       ref={overlayRef}
-      onClick={handleOverlayClick}
+      role="presentation"
+      onMouseDown={handleOverlayMouseDown}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
     >
       {/* Desktop modal */}
@@ -418,6 +561,7 @@ export default function SettingsModal({
               modelCatalogError={modelCatalogError}
               onSaveSettings={saveSettings}
               onSaveCredential={saveCredential}
+              onRemoveCredential={removeCredential}
               onSaveMemoryBackupSettings={saveMemoryBackupSettings}
               onRunMemoryBackupNow={triggerMemoryBackupNow}
               onRestoreMemoryBackup={triggerMemoryBackupRestore}
@@ -432,7 +576,11 @@ export default function SettingsModal({
               installLocation={installLocation}
               appVersion={appVersion}
               onRefreshCatalog={() => setCatalogRefreshKey((k) => k + 1)}
-              />
+              emailCreditClaimAttempts={emailCreditClaimAttempts}
+              getProviderIntentEpoch={getProviderIntentEpoch}
+              onApplyClaimSettings={applyClaimSettings}
+              brainDriveModelsCreditsController={brainDriveModelsCreditsController}
+            />
           </div>
         </div>
       </div>
@@ -488,6 +636,7 @@ export default function SettingsModal({
             onSaveSettings={saveSettings}
             onRefreshCatalog={() => setCatalogRefreshKey((k) => k + 1)}
             onSaveCredential={saveCredential}
+            onRemoveCredential={removeCredential}
             onSaveMemoryBackupSettings={saveMemoryBackupSettings}
             onRunMemoryBackupNow={triggerMemoryBackupNow}
             onRestoreMemoryBackup={triggerMemoryBackupRestore}
@@ -501,6 +650,10 @@ export default function SettingsModal({
             installMode={installMode}
             installLocation={installLocation}
             appVersion={appVersion}
+            emailCreditClaimAttempts={emailCreditClaimAttempts}
+            getProviderIntentEpoch={getProviderIntentEpoch}
+            onApplyClaimSettings={applyClaimSettings}
+            brainDriveModelsCreditsController={brainDriveModelsCreditsController}
           />
         </div>
       </div>
@@ -523,6 +676,49 @@ function normalizeBillingEmail(email: string): string {
 function isSyntheticLocalEmail(email: string): boolean {
   const normalized = normalizeBillingEmail(email).toLowerCase();
   return SYNTHETIC_LOCAL_EMAIL_DOMAINS.some((domain) => normalized.endsWith(domain));
+}
+
+function isDeliverableEmail(email: string): boolean {
+  return email.length <= 320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && !isSyntheticLocalEmail(email);
+}
+
+function checkoutPurchaseErrorMessage(code: string): string {
+  switch (code) {
+    case "checkout_timeout":
+      return "Preparing checkout took too long. Check your connection and try again.";
+    case "checkout_rate_limited":
+      return "There were too many checkout attempts. Wait a few minutes and try again.";
+    case "checkout_invalid_link":
+      return "Received an unexpected checkout link. Please try again.";
+    case "checkout_key_changed":
+      return "Your BrainDrive Models key changed while checkout was being prepared. Please try again.";
+    case "payment_revoked":
+    case "account_suspended":
+      return "BrainDrive Models checkout is suspended. Contact support.";
+    case "braindrive_models_key_repair_required":
+      return "BrainDrive Models needs the key from your purchase email or a migration from the original computer before checkout can continue.";
+    default:
+      return "Unable to prepare checkout. Please try again.";
+  }
+}
+
+function emailCreditErrorMessage(code: string): string {
+  switch (code) {
+    case "invalid_email":
+      return "Enter a valid email address.";
+    case "key_repair_required":
+      return "BrainDrive Models needs its existing key repaired before credit can be applied.";
+    case "key_preparation_failed":
+      return "BrainDrive Models could not be prepared. Try again.";
+    case "no_available_credit":
+      return "No available email credit was found.";
+    case "throttled":
+      return "Please wait before trying again.";
+    case "campaign_unavailable":
+      return "Available email credit is temporarily unavailable. Try again later.";
+    default:
+      return "Available email credit could not be checked. Try again.";
+  }
 }
 
 function getSavedBillingEmail(): string {
@@ -582,6 +778,7 @@ type SettingsDataProps = {
     patch: SettingsPatch
   ) => Promise<GatewaySettings>;
   onSaveCredential: (patch: GatewayCredentialUpdateRequest) => Promise<void>;
+  onRemoveCredential: (providerProfile: string) => Promise<void>;
 };
 
 function TabContent({
@@ -595,6 +792,7 @@ function TabContent({
   modelCatalogError,
   onSaveSettings,
   onSaveCredential,
+  onRemoveCredential,
   onSaveMemoryBackupSettings,
   onRunMemoryBackupNow,
   onRestoreMemoryBackup,
@@ -609,6 +807,10 @@ function TabContent({
   installLocation,
   appVersion,
   onRefreshCatalog,
+  emailCreditClaimAttempts,
+  getProviderIntentEpoch,
+  onApplyClaimSettings,
+  brainDriveModelsCreditsController,
 }: {
   tab: SettingsTab;
   mode: "local" | "managed";
@@ -622,6 +824,7 @@ function TabContent({
     patch: SettingsPatch
   ) => Promise<GatewaySettings>;
   onSaveCredential: (patch: GatewayCredentialUpdateRequest) => Promise<void>;
+  onRemoveCredential: (providerProfile: string) => Promise<void>;
   onSaveMemoryBackupSettings: (
     payload: GatewayMemoryBackupSettingsUpdateRequest
   ) => Promise<GatewaySettings>;
@@ -640,6 +843,13 @@ function TabContent({
   installLocation: "local" | "managed" | "unknown";
   appVersion: string;
   onRefreshCatalog: () => void;
+  emailCreditClaimAttempts: EmailCreditClaimAttempts;
+  getProviderIntentEpoch: () => number;
+  onApplyClaimSettings: (
+    settings: GatewaySettings,
+    providerIntentEpochAtStart: number
+  ) => void;
+  brainDriveModelsCreditsController: BrainDriveModelsCreditsController;
 }) {
   switch (tab) {
     case "provider":
@@ -654,7 +864,12 @@ function TabContent({
           modelCatalogError={modelCatalogError}
           onSaveSettings={onSaveSettings}
           onSaveCredential={onSaveCredential}
+          onRemoveCredential={onRemoveCredential}
           onRefreshCatalog={onRefreshCatalog}
+          emailCreditClaimAttempts={emailCreditClaimAttempts}
+          getProviderIntentEpoch={getProviderIntentEpoch}
+          onApplyClaimSettings={onApplyClaimSettings}
+          brainDriveModelsCreditsController={brainDriveModelsCreditsController}
         />
       );
     case "memory-backup":
@@ -1397,8 +1612,8 @@ function MemoryBackupSection({
     setRestoreError(null);
     setRestoreMessage(null);
     void onRestoreMemoryBackup()
-      .then(() => {
-        setRestoreMessage("Restored from backup successfully.");
+      .then((result) => {
+        setRestoreMessage(["Restored from backup successfully.", ...result.warnings].join("\n"));
       })
       .catch((error) => {
         setRestoreError(error instanceof Error ? error.message : String(error));
@@ -1499,10 +1714,10 @@ function MemoryBackupSection({
                   className="mt-1 h-10 w-full rounded-lg border border-bd-border bg-bd-bg-secondary px-3 text-sm text-bd-text-primary outline-none focus:border-bd-amber"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-bd-text-secondary">
+              <fieldset>
+                <legend className="block text-xs font-medium text-bd-text-secondary">
                   Backup frequency
-                </label>
+                </legend>
                 <div className="mt-1 flex flex-wrap gap-2">
                   {frequencyOptions.map((option) => (
                     <button
@@ -1524,7 +1739,7 @@ function MemoryBackupSection({
                     </button>
                   ))}
                 </div>
-              </div>
+              </fieldset>
             </div>
           </div>
         </div>
@@ -1535,6 +1750,9 @@ function MemoryBackupSection({
           <div className="text-sm font-medium text-bd-text-heading">Choose what to do</div>
           <p className="mt-1 text-xs text-bd-text-muted">
             We found a BrainDrive backup in this GitHub repo. Pick which copy should be kept.
+          </p>
+          <p className="mt-2 text-xs text-bd-text-muted">
+            On a new machine, sign in with the username from the backup and this machine's password.
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <button
@@ -1673,6 +1891,7 @@ function MemoryBackupSection({
           <div className="text-sm font-medium text-bd-text-heading">Restore</div>
           <p className="mt-1 text-xs text-bd-text-muted">
             Replace your current BrainDrive with a previous backup. Your API keys will need to be re-entered after restoring.
+            {" "}On a new machine, sign in with the username from the backup and this machine's password.
             {!backupSettings?.repository_url && !backupSettings?.token_configured && (
               <> GitHub tokens can&apos;t be transferred between machines — create a new one in step 2 above, enter your backup repo URL and token in step 3, save, then click the &quot;Restore from Backup&quot; button below.</>
             )}
@@ -1702,30 +1921,356 @@ function MemoryBackupSection({
 }
 
 const CREDIT_AMOUNTS = [5, 10, 25];
+const EMAIL_CREDIT_CLAIM_DEBOUNCE_MS = 300;
+const ACTIVATION_POLL_INTERVAL_MS = 3000;
+const ACTIVATION_DEADLINE_MS = 120000;
+
+type BrainDriveModelsPurchaseState =
+  | "idle"
+  | "activating"
+  | "ready"
+  | "zero_balance"
+  | "repair_required"
+  | "unavailable";
+
+function timestampToMs(value: string | undefined): number | null {
+  if (!value) {
+    return null;
+  }
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+type ModelsCheckoutSession = { url: string; opened: boolean };
+
+type BrainDriveModelsCreditsController = {
+  balance: GatewayCreditsStatus | null;
+  keyInvalid: boolean;
+  purchaseState: BrainDriveModelsPurchaseState;
+  isRetryingActivation: boolean;
+  hasConfiguredKey: boolean;
+  isUnavailable: boolean;
+  isActivating: boolean;
+  isReady: boolean;
+  refreshCreditsStatus: () => Promise<GatewayCreditsStatus | null>;
+  applyClaimBalance: (balance: GatewayCreditsStatus) => void;
+  checkout: ModelsCheckoutSession | null;
+  isPreparingCheckout: boolean;
+  purchaseError: string | null;
+  prepareCheckout: (amount: number, email: string) => Promise<void>;
+  noteCheckoutOpened: () => void;
+  setPurchaseError: (error: string | null) => void;
+  resetAfterRepairKey: () => void;
+  retryActivation: () => Promise<void>;
+  startOverActivation: () => void;
+};
+
+function useBrainDriveModelsCreditsController({
+  keyState,
+  hasConfiguredCredential,
+}: {
+  keyState: GatewayBrainDriveModelsKeyState | null;
+  hasConfiguredCredential: boolean;
+}): BrainDriveModelsCreditsController {
+  const [balance, setBalance] = useState<GatewayCreditsStatus | null>(null);
+  const [keyInvalid, setKeyInvalid] = useState(false);
+  const [purchaseState, setPurchaseState] = useState<BrainDriveModelsPurchaseState>("idle");
+  const [isRetryingActivation, setIsRetryingActivation] = useState(false);
+  const [activationDismissed, setActivationDismissed] = useState(false);
+  const [checkout, setCheckout] = useState<ModelsCheckoutSession | null>(null);
+  const [isPreparingCheckout, setIsPreparingCheckout] = useState(false);
+  const [purchaseError, setPurchaseError] = useState<string | null>(null);
+  const checkoutInFlight = useRef(false);
+  const statusGeneration = useRef(0);
+  const activationStartedAtMs = useRef<number | null>(null);
+  const initialRefreshKey = useRef<string | null>(null);
+
+  const hasSettledPurchaseState =
+    purchaseState === "ready" ||
+    purchaseState === "zero_balance" ||
+    purchaseState === "repair_required";
+  const hasPendingActivationContext =
+    !hasSettledPurchaseState &&
+    !activationDismissed &&
+    (purchaseState === "activating" || Boolean(keyState?.checkout_pending));
+  const isPastActivationDeadline = useCallback(() => {
+    const startedAt = activationStartedAtMs.current ?? timestampToMs(keyState?.last_attempt_at);
+    return startedAt !== null && Date.now() >= startedAt + ACTIVATION_DEADLINE_MS;
+  }, [keyState?.last_attempt_at]);
+  const isUnavailable =
+    purchaseState === "unavailable" ||
+    (!activationDismissed && !hasPendingActivationContext && balance?.purchase_status === "unavailable");
+  const isActivating =
+    !isUnavailable &&
+    hasPendingActivationContext;
+  const isReady = !isUnavailable && (purchaseState === "ready" || (balance?.remaining_usd ?? 0) > 0);
+  const hasConfiguredKey =
+    hasConfiguredCredential ||
+    purchaseState === "activating" ||
+    purchaseState === "ready" ||
+    purchaseState === "unavailable" ||
+    Boolean(keyState);
+
+  const refreshCreditsStatus = useCallback(async (): Promise<GatewayCreditsStatus | null> => {
+    const generation = statusGeneration.current;
+    try {
+      const nextBalance = await getCreditsStatus();
+      if (generation !== statusGeneration.current) return null;
+      setBalance(nextBalance);
+      const needsRepair = nextBalance.key_valid === false || nextBalance.purchase_status === "repair_required";
+      setKeyInvalid(needsRepair);
+      if (needsRepair) {
+        setPurchaseState("repair_required");
+        activationStartedAtMs.current = null;
+        return nextBalance;
+      }
+      if (nextBalance.purchase_status === "activating") {
+        if (activationDismissed) return nextBalance;
+        activationStartedAtMs.current ??= timestampToMs(keyState?.last_attempt_at) ?? Date.now();
+        if (isPastActivationDeadline()) {
+          setPurchaseState("unavailable");
+          return nextBalance;
+        }
+        setActivationDismissed(false);
+        setPurchaseState("activating");
+      } else if (nextBalance.purchase_status === "unavailable") {
+        if (hasPendingActivationContext && !isPastActivationDeadline()) {
+          activationStartedAtMs.current ??= timestampToMs(keyState?.last_attempt_at) ?? Date.now();
+          setActivationDismissed(false);
+          setPurchaseState("activating");
+        } else {
+          setPurchaseState("unavailable");
+        }
+      } else if ((nextBalance.remaining_usd ?? 0) > 0 || nextBalance.purchase_status === "ready") {
+        activationStartedAtMs.current = null;
+        setPurchaseState("ready");
+      } else if (nextBalance.purchase_status === "zero_balance") {
+        activationStartedAtMs.current = null;
+        setPurchaseState("zero_balance");
+      }
+      return nextBalance;
+    } catch {
+      if (generation !== statusGeneration.current) return null;
+      if (hasPendingActivationContext && !isPastActivationDeadline()) {
+        activationStartedAtMs.current ??= timestampToMs(keyState?.last_attempt_at) ?? Date.now();
+        setActivationDismissed(false);
+        setPurchaseState("activating");
+      } else {
+        setPurchaseState("unavailable");
+      }
+      return null;
+    }
+  }, [activationDismissed, hasPendingActivationContext, isPastActivationDeadline, keyState?.last_attempt_at]);
+
+  useEffect(() => {
+    if (!hasConfiguredKey) {
+      initialRefreshKey.current = null;
+      return;
+    }
+    const refreshKey = [
+      keyState?.masked_key ?? "",
+      keyState?.last_attempt_at ?? "",
+      keyState?.checkout_pending ? "pending" : "settled",
+      hasConfiguredCredential ? "configured" : "unconfigured",
+    ].join(":");
+    if (initialRefreshKey.current === refreshKey) {
+      return;
+    }
+    initialRefreshKey.current = refreshKey;
+    void refreshCreditsStatus();
+  }, [
+    hasConfiguredCredential,
+    hasConfiguredKey,
+    keyState?.checkout_pending,
+    keyState?.last_attempt_at,
+    keyState?.masked_key,
+    refreshCreditsStatus,
+  ]);
+
+  useEffect(() => {
+    if (!isActivating || (checkout && !checkout.opened)) return;
+    activationStartedAtMs.current ??= timestampToMs(keyState?.last_attempt_at) ?? Date.now();
+    const deadlineAt = activationStartedAtMs.current + ACTIVATION_DEADLINE_MS;
+    const remainingDeadlineMs = Math.max(0, deadlineAt - Date.now());
+    if (remainingDeadlineMs <= 0) {
+      setPurchaseState("unavailable");
+      return;
+    }
+    const intervalId = window.setInterval(() => {
+      if (Date.now() >= deadlineAt) {
+        setPurchaseState("unavailable");
+        return;
+      }
+      void refreshCreditsStatus();
+    }, ACTIVATION_POLL_INTERVAL_MS);
+    const timeoutId = window.setTimeout(() => {
+      setPurchaseState("unavailable");
+    }, remainingDeadlineMs);
+    return () => {
+      window.clearInterval(intervalId);
+      window.clearTimeout(timeoutId);
+    };
+  }, [checkout, isActivating, keyState?.last_attempt_at, refreshCreditsStatus]);
+
+  const applyClaimBalance = useCallback((nextBalance: GatewayCreditsStatus) => {
+    statusGeneration.current += 1;
+    setBalance(nextBalance);
+    setPurchaseState(nextBalance.purchase_status === "ready" ? "ready" : "zero_balance");
+    activationStartedAtMs.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (checkout?.opened && hasSettledPurchaseState) setCheckout(null);
+  }, [checkout, hasSettledPurchaseState]);
+
+  async function prepareCheckout(amount: number, email: string) {
+    if (checkoutInFlight.current || checkout || !isDeliverableEmail(email)) return;
+    checkoutInFlight.current = true;
+    setPurchaseError(null);
+    setIsPreparingCheckout(true);
+    try {
+      const data = await createCreditsCheckout({ amount, email });
+      if (!isTrustedBillingUrl(data.checkout_url)) {
+        setPurchaseError("Received an unexpected checkout link. Please try again.");
+        return;
+      }
+      setCheckout({ url: data.checkout_url, opened: false });
+    } catch (error) {
+      const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
+      if (code === "braindrive_models_key_repair_required") {
+        statusGeneration.current += 1;
+        setKeyInvalid(true);
+        setPurchaseState("repair_required");
+        activationStartedAtMs.current = null;
+      }
+      setPurchaseError(checkoutPurchaseErrorMessage(code));
+    } finally {
+      checkoutInFlight.current = false;
+      setIsPreparingCheckout(false);
+    }
+  }
+
+  function noteCheckoutOpened() {
+    if (!checkout) return;
+    statusGeneration.current += 1;
+    activationStartedAtMs.current = Date.now();
+    setPurchaseError(null);
+    setCheckout({ ...checkout, opened: true });
+    setActivationDismissed(false);
+    setPurchaseState("activating");
+  }
+
+  const resetAfterRepairKey = useCallback(() => {
+    statusGeneration.current += 1;
+    setKeyInvalid(false);
+    setActivationDismissed(false);
+    setPurchaseState("idle");
+    activationStartedAtMs.current = null;
+  }, []);
+
+  const retryActivation = useCallback(async () => {
+    activationStartedAtMs.current = Date.now();
+    setActivationDismissed(false);
+    setIsRetryingActivation(true);
+    setPurchaseError(null);
+    try {
+      await refreshCreditsStatus();
+    } finally {
+      setIsRetryingActivation(false);
+    }
+  }, [refreshCreditsStatus]);
+
+  const startOverActivation = useCallback(() => {
+    statusGeneration.current += 1;
+    activationStartedAtMs.current = null;
+    setActivationDismissed(true);
+    setCheckout(null);
+    setPurchaseError(null);
+    setPurchaseState("idle");
+  }, []);
+
+  return {
+    balance,
+    keyInvalid,
+    purchaseState,
+    isRetryingActivation,
+    hasConfiguredKey,
+    isUnavailable,
+    isActivating,
+    isReady,
+    refreshCreditsStatus,
+    applyClaimBalance,
+    checkout,
+    isPreparingCheckout,
+    purchaseError,
+    prepareCheckout,
+    noteCheckoutOpened,
+    setPurchaseError,
+    resetAfterRepairKey,
+    retryActivation,
+    startOverActivation,
+  };
+}
 
 function BrainDriveModelsPanel({
   profile,
-  keyState,
+  creditsController,
   onSaveCredential,
+  emailCreditClaimAttempts,
+  getProviderIntentEpoch,
+  onApplyClaimSettings,
 }: {
   profile: GatewayProviderProfile;
-  keyState: GatewayBrainDriveModelsKeyState | null;
+  creditsController: BrainDriveModelsCreditsController;
   onSaveCredential: (patch: GatewayCredentialUpdateRequest) => Promise<void>;
+  emailCreditClaimAttempts: EmailCreditClaimAttempts;
+  getProviderIntentEpoch: () => number;
+  onApplyClaimSettings: (
+    settings: GatewaySettings,
+    providerIntentEpochAtStart: number
+  ) => void;
 }) {
   const user = useSettingsUser();
   const [apiKey, setApiKey] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [showRepairKey, setShowRepairKey] = useState(false);
-  const [balance, setBalance] = useState<GatewayCreditsStatus | null>(null);
-  const [keyInvalid, setKeyInvalid] = useState(false);
-  const [purchaseLoading, setPurchaseLoading] = useState<number | null>(null);
-  const [purchaseError, setPurchaseError] = useState<string | null>(null);
-  const [purchaseState, setPurchaseState] = useState<"idle" | "activating" | "ready" | "zero_balance" | "repair_required">("idle");
   const [billingEmail, setBillingEmail] = useState(() => getSavedBillingEmail());
   const [isEditingEmail, setIsEditingEmail] = useState(false);
   const [selectedAmount, setSelectedAmount] = useState<number>(CREDIT_AMOUNTS[0]!);
   const [showTopUp, setShowTopUp] = useState(false);
+  const [emailCreditAvailable, setEmailCreditAvailable] = useState(false);
+  const [claimStatusChecked, setClaimStatusChecked] = useState(false);
+  const [claimLoading, setClaimLoading] = useState(false);
+  const [claimResult, setClaimResult] = useState<GatewayEmailCreditResult | null>(null);
+  const [claimMessage, setClaimMessage] = useState<string | null>(null);
+  const [claimNeedsRepair, setClaimNeedsRepair] = useState(false);
+  const claimRequestId = useRef(0);
+  const observedClaimEmails = useRef(new Set<string>());
+  const {
+    balance,
+    keyInvalid,
+    isRetryingActivation,
+    hasConfiguredKey,
+    isUnavailable,
+    isActivating,
+    isReady,
+    refreshCreditsStatus,
+    applyClaimBalance,
+    checkout,
+    isPreparingCheckout,
+    purchaseError,
+    prepareCheckout,
+    noteCheckoutOpened,
+    setPurchaseError,
+    resetAfterRepairKey,
+    retryActivation,
+    startOverActivation,
+  } = creditsController;
+
+  useEffect(() => {
+    if (checkout?.opened) setShowTopUp(false);
+  }, [checkout?.opened]);
 
   useEffect(() => {
     if (!billingEmail && user.email && user.email.includes("@") && !isSyntheticLocalEmail(user.email)) {
@@ -1734,8 +2279,173 @@ function BrainDriveModelsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user.email]);
 
+  const applyClaimResult = useCallback((
+    result: GatewayEmailCreditResult,
+    providerIntentEpochAtStart: number
+  ) => {
+    setClaimResult(result);
+    setClaimNeedsRepair(false);
+    if (keyInvalid) {
+      resetAfterRepairKey();
+    }
+    setShowRepairKey(false);
+    if (result.balance) {
+      applyClaimBalance(result.balance);
+    }
+    if (result.state === "pending") {
+      setClaimMessage("Your email credit is being reconciled. This will refresh the same claim.");
+    } else if (result.state === "partial_success") {
+      setClaimMessage("Credit applied; balance refresh unavailable.");
+    } else {
+      setClaimMessage(null);
+    }
+    if (
+      result.settings &&
+      (result.state === "completed" || result.state === "partial_success")
+    ) {
+      onApplyClaimSettings(result.settings, providerIntentEpochAtStart);
+    }
+  }, [applyClaimBalance, keyInvalid, onApplyClaimSettings, resetAfterRepairKey]);
+
+  async function refreshClaimResult() {
+    const requestId = ++claimRequestId.current;
+    const providerIntentEpochAtStart = getProviderIntentEpoch();
+    setClaimLoading(true);
+    try {
+      const result = await refreshEmailCreditStatus();
+      if (requestId === claimRequestId.current) {
+        applyClaimResult(result, providerIntentEpochAtStart);
+      }
+    } catch (error) {
+      const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
+      if (
+        requestId === claimRequestId.current &&
+        code !== "no_claim_operation" &&
+        code !== "no_available_credit"
+      ) {
+        setClaimNeedsRepair(code === "key_repair_required");
+        setClaimMessage(emailCreditErrorMessage(code));
+      }
+    } finally {
+      if (requestId === claimRequestId.current) {
+        setClaimLoading(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const capability = await getEmailCreditCapability();
+        if (!active || !capability.available) {
+          return;
+        }
+        setEmailCreditAvailable(true);
+        await refreshClaimResult();
+        if (active) {
+          setClaimStatusChecked(true);
+        }
+      } catch {
+        if (active) {
+          setEmailCreditAvailable(false);
+        }
+      }
+    })();
+    return () => {
+      active = false;
+      claimRequestId.current += 1;
+    };
+    // Capability is intentionally checked only when this provider panel mounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (claimResult?.state !== "pending") {
+      return;
+    }
+    const intervalId = window.setInterval(() => {
+      void refreshClaimResult();
+    }, 3000);
+    return () => window.clearInterval(intervalId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [claimResult?.state]);
+
+  useEffect(() => {
+    const normalizedEmail = normalizeBillingEmail(billingEmail);
+    const emailKey = normalizedEmail.toLowerCase();
+    if (
+      !emailCreditAvailable ||
+      !claimStatusChecked ||
+      claimLoading ||
+      claimResult?.state === "pending" ||
+      !isDeliverableEmail(normalizedEmail) ||
+      observedClaimEmails.current.has(emailKey)
+    ) {
+      return;
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      observedClaimEmails.current.add(emailKey);
+      const requestId = ++claimRequestId.current;
+      setClaimLoading(true);
+      setClaimMessage(null);
+      setClaimNeedsRepair(false);
+      let claimAttempt = emailCreditClaimAttempts.get(emailKey);
+      if (!claimAttempt) {
+        claimAttempt = {
+          promise: claimEmailCredit({ email: normalizedEmail }),
+          providerIntentEpoch: getProviderIntentEpoch(),
+        };
+        emailCreditClaimAttempts.set(emailKey, claimAttempt);
+      }
+      void claimAttempt.promise
+        .then((result) => {
+          if (requestId === claimRequestId.current) {
+            applyClaimResult(result, claimAttempt.providerIntentEpoch);
+          }
+        })
+        .catch((error) => {
+          const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
+          if (requestId !== claimRequestId.current) {
+            return;
+          }
+          if (code === "no_available_credit") {
+            setClaimResult(null);
+            setClaimMessage("No credit was added.");
+            setClaimNeedsRepair(false);
+            return;
+          }
+          setClaimNeedsRepair(code === "key_repair_required");
+          setClaimMessage(emailCreditErrorMessage(code));
+        })
+        .finally(() => {
+          if (requestId === claimRequestId.current) {
+            setClaimLoading(false);
+          }
+        });
+    }, EMAIL_CREDIT_CLAIM_DEBOUNCE_MS);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [
+    billingEmail,
+    emailCreditAvailable,
+    claimStatusChecked,
+    claimLoading,
+    claimResult?.state,
+    emailCreditClaimAttempts,
+    applyClaimResult,
+    getProviderIntentEpoch,
+  ]);
+
   function handleEmailChange(value: string) {
+    setIsEditingEmail(true);
     setBillingEmail(value);
+    if (claimResult?.state !== "pending") {
+      setClaimResult(null);
+      setClaimMessage(null);
+      setClaimNeedsRepair(false);
+    }
     const normalized = normalizeBillingEmail(value);
     if (normalized.includes("@") && !isSyntheticLocalEmail(normalized)) {
       localStorage.setItem("bd_billing_email", normalized);
@@ -1751,74 +2461,11 @@ function BrainDriveModelsPanel({
     localStorage.getItem("bd_billing_email") === normalizedBillingEmail
   );
 
-  const isFirstTime = profile.credential_mode === "unset";
-  const hasConfiguredKey = !isFirstTime || purchaseState === "activating" || purchaseState === "ready" || Boolean(keyState);
-  const isActivating = purchaseState === "activating" || Boolean(keyState?.checkout_pending);
-  const isReady = purchaseState === "ready" || (balance?.remaining_usd ?? 0) > 0;
-
-  async function refreshCreditsStatus(): Promise<GatewayCreditsStatus | null> {
-    try {
-      const nextBalance = await getCreditsStatus();
-      setBalance(nextBalance);
-      const needsRepair = nextBalance.key_valid === false || nextBalance.purchase_status === "repair_required";
-      setKeyInvalid(needsRepair);
-      if (needsRepair) {
-        setPurchaseState("repair_required");
-        return nextBalance;
-      }
-      if (nextBalance.purchase_status === "activating") {
-        setPurchaseState("activating");
-      } else if ((nextBalance.remaining_usd ?? 0) > 0 || nextBalance.purchase_status === "ready") {
-        setPurchaseState("ready");
-      } else if (nextBalance.purchase_status === "zero_balance") {
-        setPurchaseState("zero_balance");
-      }
-      return nextBalance;
-    } catch {
-      return null;
-    }
-  }
-
-  useEffect(() => {
-    if (!hasConfiguredKey) {
-      return;
-    }
-    void refreshCreditsStatus();
-  }, [hasConfiguredKey]);
-
-  useEffect(() => {
-    if (!isActivating) {
-      return;
-    }
-    const intervalId = window.setInterval(() => {
-      void refreshCreditsStatus();
-    }, 3000);
-    return () => window.clearInterval(intervalId);
-  }, [isActivating]);
-
-  async function handlePurchase(amount: number) {
-    if (!normalizedBillingEmail || !normalizedBillingEmail.includes("@") || isSyntheticLocalEmail(normalizedBillingEmail)) return;
-    setPurchaseError(null);
-    setPurchaseLoading(amount);
-    try {
-      const data = await createCreditsCheckout({ amount, email: normalizedBillingEmail });
-      setPurchaseState(data.purchase_status === "activating" ? "activating" : "idle");
-      if (!openTrustedBillingUrl(data.checkout_url)) {
-        setPurchaseError("Received an unexpected checkout link. Please try again.");
-      }
-      void refreshCreditsStatus();
-    } catch (error) {
-      const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
-      if (code === "braindrive_models_key_repair_required") {
-        setKeyInvalid(true);
-        setShowRepairKey(true);
-        setPurchaseState("repair_required");
-        setPurchaseError("BrainDrive Models needs the key from your purchase email, or a migration from the original computer, before checkout can continue.");
-      } else {
-        setPurchaseError("Failed to open checkout. Please try again.");
-      }
-    } finally {
-      setPurchaseLoading(null);
+  async function openDesktopCheckout(url: string) {
+    if (await openExternalUrl(url)) {
+      noteCheckoutOpened();
+    } else {
+      setPurchaseError("BrainDrive couldn’t open Stripe. Try again or copy the checkout link below.");
     }
   }
 
@@ -1841,16 +2488,19 @@ function BrainDriveModelsPanel({
       .then(() => {
         setApiKey("");
         setShowRepairKey(false);
-        setKeyInvalid(false);
-        setPurchaseState("idle");
+        resetAfterRepairKey();
         void refreshCreditsStatus();
       })
       .catch((err) => { setSaveError(err instanceof Error ? err.message : String(err)); })
       .finally(() => { setIsSaving(false); });
   }
 
-  const emailValid = normalizedBillingEmail.includes("@") && !isSyntheticLocalEmail(normalizedBillingEmail);
-  const isOpeningCheckout = purchaseLoading !== null;
+  const emailValid = isDeliverableEmail(normalizedBillingEmail);
+  const appliedCreditMessage =
+    claimResult?.applied_cents !== undefined &&
+    (claimResult.state === "completed" || claimResult.state === "partial_success")
+      ? `$${(claimResult.applied_cents / 100).toFixed(2)} email credit applied.`
+      : null;
 
   const repairKeyForm = (
     <div className="space-y-2">
@@ -1894,23 +2544,114 @@ function BrainDriveModelsPanel({
 
   return (
     <div className="space-y-3 pt-1">
+      {(appliedCreditMessage || claimMessage) && (
+        <div
+          aria-live="polite"
+          aria-atomic="true"
+          role="status"
+          className="text-xs leading-5 text-bd-text-secondary"
+        >
+          {appliedCreditMessage && <p>{appliedCreditMessage}</p>}
+          {claimMessage && <p>{claimMessage}</p>}
+        </div>
+      )}
+      {claimNeedsRepair && (
+        <button
+          type="button"
+          onClick={() => setShowRepairKey(true)}
+          className="text-xs font-medium text-bd-amber transition-colors hover:underline"
+        >
+          Repair BrainDrive Models key
+        </button>
+      )}
       {keyInvalid ? (
         <div className="space-y-2">
-          <div className="flex items-start gap-1.5 text-xs leading-5 text-red-400">
+          <div role="alert" className="flex items-start gap-1.5 text-xs leading-5 text-red-400">
             <AlertCircle size={12} className="mt-1 shrink-0" />
             BrainDrive Models can&apos;t use its key on this computer. Restore it with the backup key from your purchase email.
           </div>
           {repairKeyForm}
         </div>
+      ) : checkout ? (
+        <div className="space-y-2">
+          <p role="status" className="text-sm text-bd-text-secondary">
+            {!checkout.opened
+              ? "Checkout is ready. Open Stripe to pay securely."
+              : isUnavailable
+                ? "Credits status is temporarily unavailable. If you already paid, check your status again."
+                : "Waiting for checkout to finish. Your credits will appear here automatically."}
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            {isTauriRuntime() ? (
+              <button type="button" onClick={() => void openDesktopCheckout(checkout.url)}
+                className="rounded-lg bg-bd-amber px-3 py-2 text-sm font-semibold text-bd-bg-primary">
+                {checkout.opened ? "Reopen Stripe checkout" : "Open Stripe checkout"}
+              </button>
+            ) : (
+              <a href={checkout.url} target="_blank" rel="noopener noreferrer" onClick={noteCheckoutOpened}
+                onAuxClick={(event) => {
+                  if (event.button === 1) noteCheckoutOpened();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-bd-amber px-3 py-2 text-sm font-semibold text-bd-bg-primary">
+                {checkout.opened ? "Reopen Stripe checkout" : "Open Stripe checkout"}
+                <ExternalLink size={14} aria-hidden="true" />
+              </a>
+            )}
+            {checkout.opened && isUnavailable && (
+              <button type="button" disabled={isRetryingActivation} onClick={() => void retryActivation()}
+                className="text-sm text-bd-text-secondary underline disabled:opacity-60">
+                {isRetryingActivation ? "Checking..." : "Retry status check"}
+              </button>
+            )}
+            <button type="button" onClick={startOverActivation} className="text-sm text-bd-text-secondary underline">
+              {checkout.opened ? "Start over" : "Cancel"}
+            </button>
+          </div>
+          {isTauriRuntime() && purchaseError && (
+            <input readOnly aria-label="Stripe checkout link" value={checkout.url}
+              onFocus={(event) => event.target.select()}
+              className="w-full rounded-lg border border-bd-border bg-bd-bg-secondary px-3 py-2 text-xs text-bd-text-primary" />
+          )}
+        </div>
+      ) : isUnavailable ? (
+        <div className="space-y-2">
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="flex items-start gap-2 text-sm leading-5 text-bd-text-secondary"
+          >
+            <AlertCircle size={16} className="mt-0.5 shrink-0 text-bd-amber" />
+            BrainDrive Models status is temporarily unavailable. Your existing key and pending checkout state were preserved.
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void retryActivation()}
+              disabled={isRetryingActivation}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-bd-border px-3 py-1.5 text-xs font-medium text-bd-text-secondary transition-colors hover:bg-bd-bg-hover hover:text-bd-text-primary disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <RotateCcw size={13} strokeWidth={1.5} />
+              {isRetryingActivation ? "Checking..." : "Retry status check"}
+            </button>
+            <button
+              type="button"
+              onClick={startOverActivation}
+              className="text-xs text-bd-text-muted transition-colors hover:text-bd-text-secondary hover:underline"
+            >
+              Start over
+            </button>
+          </div>
+        </div>
       ) : isActivating ? (
         <div className="space-y-2">
-          <div className="flex items-center gap-2 text-sm text-bd-text-secondary">
+          <div role="status" aria-live="polite" aria-atomic="true" className="flex items-center gap-2 text-sm text-bd-text-secondary">
             <LoaderCircle size={16} className="animate-spin text-bd-amber" />
-            Waiting for checkout to finish &mdash; your credits will appear here automatically.
+            Checking the status of a previous checkout. Your credits will appear here when confirmed.
           </div>
           <button
             type="button"
-            onClick={() => setPurchaseState("idle")}
+            onClick={startOverActivation}
             className="text-xs text-bd-text-muted transition-colors hover:text-bd-text-secondary hover:underline"
           >
             Closed checkout without paying? Start over
@@ -1943,7 +2684,7 @@ function BrainDriveModelsPanel({
               Email for your receipt
             </label>
             {emailSaved && !isEditingEmail ? (
-              <div className="flex items-center gap-2">
+              <div className="flex min-h-10 items-center gap-2">
                 <span className="text-sm text-bd-text-primary">{billingEmail}</span>
                 <button type="button" onClick={() => setIsEditingEmail(true)} className="text-xs text-bd-text-muted transition-colors hover:text-bd-text-secondary hover:underline">Change email</button>
               </div>
@@ -1951,8 +2692,15 @@ function BrainDriveModelsPanel({
               <input
                 id="bd-models-billing-email"
                 type="email"
+                autoComplete="email"
+                maxLength={320}
                 value={billingEmail}
                 onChange={(e) => handleEmailChange(e.target.value)}
+                onBlur={() => {
+                  if (isDeliverableEmail(normalizedBillingEmail)) {
+                    setIsEditingEmail(false);
+                  }
+                }}
                 placeholder="you@example.com"
                 className="h-10 w-full rounded-lg border border-bd-border bg-bd-bg-secondary px-3 text-sm text-bd-text-primary outline-none focus:border-bd-amber"
               />
@@ -1978,11 +2726,11 @@ function BrainDriveModelsPanel({
           </div>
           <button
             type="button"
-            disabled={!emailValid || isOpeningCheckout}
-            onClick={() => handlePurchase(selectedAmount)}
+            disabled={!emailValid || isPreparingCheckout}
+            onClick={() => void prepareCheckout(selectedAmount, normalizedBillingEmail)}
             className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-bd-amber px-3 py-2.5 text-sm font-semibold text-bd-bg-primary transition-colors hover:bg-bd-amber-hover disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {isOpeningCheckout ? "Opening checkout..." : (
+            {isPreparingCheckout ? "Preparing checkout..." : (
               <>
                 Continue to checkout
                 <ExternalLink size={14} strokeWidth={2} />
@@ -1998,12 +2746,12 @@ function BrainDriveModelsPanel({
               Cancel
             </button>
           )}
-          {purchaseError && (
-            <div className="flex items-center gap-1.5 text-xs text-red-400">
-              <AlertCircle size={12} />
-              {purchaseError}
-            </div>
-          )}
+        </div>
+      )}
+      {purchaseError && (
+        <div role="alert" className="flex items-center gap-1.5 text-xs text-red-400">
+          <AlertCircle size={12} aria-hidden="true" />
+          {purchaseError}
         </div>
       )}
 
@@ -2033,27 +2781,42 @@ function ProviderSection({
   settingsError,
   onSaveSettings,
   onSaveCredential,
+  onRemoveCredential,
   modelCatalog,
   isLoadingModelCatalog,
   modelCatalogError,
   onRefreshCatalog,
+  emailCreditClaimAttempts,
+  getProviderIntentEpoch,
+  onApplyClaimSettings,
+  brainDriveModelsCreditsController,
 }: {
   mode: "local" | "managed";
   modelCatalog: GatewayModelCatalog | null;
   isLoadingModelCatalog: boolean;
   modelCatalogError: string | null;
   onRefreshCatalog: () => void;
+  emailCreditClaimAttempts: EmailCreditClaimAttempts;
+  getProviderIntentEpoch: () => number;
+  onApplyClaimSettings: (
+    settings: GatewaySettings,
+    providerIntentEpochAtStart: number
+  ) => void;
+  brainDriveModelsCreditsController: BrainDriveModelsCreditsController;
 } & SettingsDataProps) {
-  const [selectedProfile, setSelectedProfile] = useState("");
-  const [isSaving, setIsSaving] = useState(false);
+  const providerSectionId = useId();
+  const [expandedProfile, setExpandedProfile] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
+  const activatingProfiles = useRef(new Set<string>()).current;
+  const activationIntentProfiles = useRef(new Set<string>()).current;
   const [providerApiKey, setProviderApiKey] = useState("");
   const [isSavingCredential, setIsSavingCredential] = useState(false);
   const [credentialError, setCredentialError] = useState<string | null>(null);
+  const [pendingCredentialRemoval, setPendingCredentialRemoval] = useState<string | null>(null);
   const [ollamaUrl, setOllamaUrl] = useState("");
   const [isSavingUrl, setIsSavingUrl] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
-  const activeProfile = settings?.provider_profiles.find((profile) => profile.id === selectedProfile) ??
+  const activeProfile = settings?.provider_profiles.find((profile) => profile.id === expandedProfile) ??
     settings?.provider_profiles[0] ?? null;
   const canUsePlainCredentialMode = activeProfile?.credential_mode === "plain" ||
     activeProfile?.provider_id?.toLowerCase() === "ollama";
@@ -2064,7 +2827,15 @@ function ProviderSection({
     if (!settings) {
       return;
     }
-    setSelectedProfile(settings.active_provider_profile ?? settings.default_provider_profile ?? "");
+    setExpandedProfile((currentProfile) => {
+      if (
+        currentProfile &&
+        settings.provider_profiles.some((profile) => profile.id === currentProfile)
+      ) {
+        return currentProfile;
+      }
+      return settings.active_provider_profile ?? settings.default_provider_profile ?? "";
+    });
     const ollamaProfile = settings.provider_profiles.find(
       (p) => p.provider_id?.toLowerCase() === "ollama"
     );
@@ -2150,53 +2921,113 @@ function ProviderSection({
         <div>
           <div className="space-y-2">
             {orderedProfiles.map((profile) => {
-              const isSelected = selectedProfile === profile.id;
+              const isExpanded = expandedProfile === profile.id;
+              const isActive =
+                profile.id ===
+                (settings.active_provider_profile ?? settings.default_provider_profile);
               const isOllama = profile.provider_id?.toLowerCase() === "ollama";
+              const isOpenRouter = profile.provider_id?.toLowerCase() === "openrouter";
               const isBrainDriveModels = profile.provider_id?.toLowerCase() === "braindrive-models";
               const profileCanUsePlain = profile.credential_mode === "plain" || isOllama;
-              const showKeyForProfile = isSelected && showApiKeyInput;
+              const showKeyForProfile = isExpanded && showApiKeyInput;
+              const profileLabel = isBrainDriveModels
+                ? "BrainDrive Models"
+                : isOllama
+                  ? "Ollama"
+                  : "OpenRouter";
+              const canActivate =
+                isOllama ||
+                isOpenRouter ||
+                profile.credential_mode !== "unset" ||
+                (isBrainDriveModels && settings.braindrive_models_key !== null);
+              const panelId = `${providerSectionId}-${profile.id}-panel`;
 
               return (
                 <div key={profile.id} className="space-y-0">
                   <button
                     type="button"
-                    disabled={isSaving}
-                    onClick={() => {
-                      setSelectedProfile(profile.id);
+                    aria-controls={panelId}
+                    aria-current={isActive ? "true" : undefined}
+                    aria-expanded={isExpanded}
+                    aria-label={`${profileLabel} provider settings${isActive ? " (active)" : ""}`}
+                    onPointerMove={(event) => {
+                      if (event.pointerType === "mouse") {
+                        activationIntentProfiles.add(profile.id);
+                      }
+                    }}
+                    onPointerDown={(event) => {
+                      if (event.pointerType !== "mouse") {
+                        activationIntentProfiles.add(profile.id);
+                      }
+                    }}
+                    onPointerLeave={() => {
+                      activationIntentProfiles.delete(profile.id);
+                    }}
+                    onClick={(event) => {
+                      setExpandedProfile((currentProfile) =>
+                        currentProfile === profile.id ? "" : profile.id
+                      );
                       setCredentialError(null);
                       setProviderApiKey("");
-                      setIsSaving(true);
+                      setPendingCredentialRemoval(null);
                       setSaveError(null);
+                      const hasDeliberateActivationIntent =
+                        event.detail === 0 || activationIntentProfiles.has(profile.id);
+                      if (
+                        isActive ||
+                        !canActivate ||
+                        activatingProfiles.has(profile.id) ||
+                        !hasDeliberateActivationIntent
+                      ) {
+                        return;
+                      }
+                      activatingProfiles.add(profile.id);
                       void onSaveSettings({ active_provider_profile: profile.id })
-                        .then(() => {})
                         .catch((error) => {
-                          setSaveError(error instanceof Error ? error.message : String(error));
+                          const code =
+                            typeof error === "object" &&
+                            error &&
+                            "code" in error
+                              ? String(error.code)
+                              : "";
+                          setSaveError(
+                            code === "provider_not_ready"
+                              ? `Configure ${profileLabel} before activating it.`
+                              : "Unable to activate this provider. Try again."
+                          );
                         })
                         .finally(() => {
-                          setIsSaving(false);
+                          activatingProfiles.delete(profile.id);
                         });
                     }}
                     className={[
-                      "flex w-full items-center gap-3 border px-4 py-3 text-left transition-all duration-200",
-                      isSelected
+                      "flex w-full items-center gap-3 border px-4 py-3 text-left transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bd-amber/60",
+                      isExpanded
                         ? "rounded-t-lg border-bd-amber border-b-0 bg-bd-bg-tertiary"
-                        : "rounded-lg border-bd-border hover:border-bd-border hover:bg-bd-bg-hover"
+                        : isActive
+                          ? "rounded-lg border-bd-amber/60 bg-bd-bg-tertiary"
+                          : "rounded-lg border-bd-border hover:border-bd-border hover:bg-bd-bg-hover"
                     ].join(" ")}
                   >
                     <div className={[
                       "flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2",
-                      isSelected ? "border-bd-amber" : "border-bd-border"
+                      isActive ? "border-bd-amber" : "border-bd-border"
                     ].join(" ")}>
-                      {isSelected && <div className="h-2 w-2 rounded-full bg-bd-amber" />}
+                      {isActive && <div className="h-2 w-2 rounded-full bg-bd-amber" />}
                     </div>
-                    <div>
+                    <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <div className={[
                           "text-sm font-medium",
-                          isSelected ? "text-bd-text-primary" : "text-bd-text-secondary"
+                          isExpanded || isActive ? "text-bd-text-primary" : "text-bd-text-secondary"
                         ].join(" ")}>
-                          {isBrainDriveModels ? "BrainDrive Models" : isOllama ? "Ollama" : "OpenRouter"}
+                          {profileLabel}
                         </div>
+                        {isActive && (
+                          <span className="text-[10px] font-medium uppercase tracking-wide text-bd-amber">
+                            Active
+                          </span>
+                        )}
                         {isBrainDriveModels && (
                           <span className="rounded-full border border-bd-amber/40 bg-bd-amber/10 px-2 py-0.5 text-[10px] font-medium text-bd-amber">
                             Recommended
@@ -2207,21 +3038,37 @@ function ProviderSection({
                         {isBrainDriveModels
                           ? <>We pick the best AI model for you — add credits and go</>
                           : isOllama
-                          ? <>Runs on your computer, free — <a href="https://ollama.com" target="_blank" rel="noopener noreferrer" className="text-bd-text-muted hover:text-bd-text-secondary hover:underline" onClick={(e) => e.stopPropagation()}>ollama.com</a></>
+                          ? <>Can run on your computer, free — <a href="https://ollama.com" target="_blank" rel="noopener noreferrer" className="text-bd-text-muted hover:text-bd-text-secondary hover:underline" onClick={(e) => e.stopPropagation()}>ollama.com</a></>
                           : <>Cloud-based, requires API key — <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" className="text-bd-text-muted hover:text-bd-text-secondary hover:underline" onClick={(e) => e.stopPropagation()}>openrouter.ai/keys</a></>}
                       </div>
                     </div>
+                    {isExpanded ? (
+                      <ChevronDown size={16} className="shrink-0 text-bd-text-muted" />
+                    ) : (
+                      <ChevronRight size={16} className="shrink-0 text-bd-text-muted" />
+                    )}
                   </button>
 
-                  {isSelected && (
-                    <div className={[
-                      "border border-t-0 border-bd-amber bg-bd-bg-tertiary px-4 pb-3 pt-2 rounded-b-lg"
-                    ].join(" ")}>
+                  {isExpanded && (
+                    <div
+                      id={panelId}
+                      className="rounded-b-lg border border-t-0 border-bd-amber bg-bd-bg-tertiary px-4 pb-3 pt-2"
+                    >
+                      {!isActive && !canActivate && (
+                        <div className="mb-3 border-b border-bd-border pb-3">
+                          <p className="text-xs text-bd-text-muted">
+                            Configure {profileLabel} before activating it.
+                          </p>
+                        </div>
+                      )}
                       {isBrainDriveModels ? (
                         <BrainDriveModelsPanel
                           profile={profile}
-                          keyState={settings.braindrive_models_key ?? null}
+                          creditsController={brainDriveModelsCreditsController}
                           onSaveCredential={onSaveCredential}
+                          emailCreditClaimAttempts={emailCreditClaimAttempts}
+                          getProviderIntentEpoch={getProviderIntentEpoch}
+                          onApplyClaimSettings={onApplyClaimSettings}
                         />
                       ) : (
                         <>
@@ -2300,16 +3147,78 @@ function ProviderSection({
                               )}
                             </div>
                           )}
-                          {!showKeyForProfile ? (
-                            <button
-                              type="button"
-                              onClick={() => setShowApiKeyInput(true)}
-                              className="text-xs text-bd-text-muted transition-colors hover:text-bd-text-secondary hover:underline"
+                          {pendingCredentialRemoval === profile.id ? (
+                            <div
+                              role="alertdialog"
+                              aria-label={`Confirm remove ${profileLabel} API key`}
+                              className="space-y-3 rounded-lg border border-bd-danger-border bg-bd-danger-bg px-3 py-3"
                             >
-                              {profileCanUsePlain
-                                ? `Optional: set API key for remote ${isOllama ? "Ollama" : profile.provider_id}`
-                                : profile.credential_mode === "secret_ref" ? "Update API key" : "Set API key"}
-                            </button>
+                              <div>
+                                <p className="text-sm font-medium text-bd-text-primary">
+                                  Remove the saved {profileLabel} API key?
+                                </p>
+                                <p className="mt-1 text-xs text-bd-text-secondary">
+                                  BrainDrive will delete this key from the secure vault. The {profileLabel} path will
+                                  need to be configured again before it can be used.
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingCredentialRemoval(null)}
+                                  className="rounded-lg border border-bd-border px-3 py-1.5 text-xs text-bd-text-secondary transition-colors hover:bg-bd-bg-hover"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingCredential}
+                                  onClick={() => {
+                                    setIsSavingCredential(true);
+                                    setCredentialError(null);
+                                    void onRemoveCredential(profile.id)
+                                      .then(() => setPendingCredentialRemoval(null))
+                                      .catch((error) => {
+                                        setCredentialError(error instanceof Error ? error.message : String(error));
+                                      })
+                                      .finally(() => {
+                                        setIsSavingCredential(false);
+                                      });
+                                  }}
+                                  className="rounded-lg bg-bd-danger px-3 py-1.5 text-xs font-medium text-white transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+                                >
+                                  {isSavingCredential ? "Removing key..." : "Confirm remove API key"}
+                                </button>
+                              </div>
+                              {credentialError && (
+                                <div className="rounded-lg border border-bd-danger-border bg-bd-danger-bg px-3 py-2 text-sm text-bd-text-primary">
+                                  {credentialError}
+                                </div>
+                              )}
+                            </div>
+                          ) : !showKeyForProfile ? (
+                            <div className="flex flex-wrap items-center gap-3">
+                              <button
+                                type="button"
+                                onClick={() => setShowApiKeyInput(true)}
+                                className="text-xs text-bd-text-muted transition-colors hover:text-bd-text-secondary hover:underline"
+                              >
+                                {profileCanUsePlain
+                                  ? `Optional: set API key for remote ${isOllama ? "Ollama" : profile.provider_id}`
+                                  : profile.credential_mode === "secret_ref" ? "Update API key" : "Set API key"}
+                              </button>
+                              {profile.credential_mode === "secret_ref" && (
+                                <button
+                                  type="button"
+                                  disabled={isSavingCredential}
+                                  aria-label={`Ask to remove ${profileLabel} API key`}
+                                  onClick={() => setPendingCredentialRemoval(profile.id)}
+                                  className="text-xs text-bd-danger transition-colors hover:underline disabled:cursor-not-allowed disabled:opacity-60"
+                                >
+                                  Remove API key
+                                </button>
+                              )}
+                            </div>
                           ) : (
                             <div className="space-y-3">
                               <div>
@@ -2380,6 +3289,16 @@ function ProviderSection({
                                 >
                                   Cancel
                                 </button>
+                                {profile.credential_mode === "secret_ref" && (
+                                  <button
+                                    type="button"
+                                    disabled={isSavingCredential}
+                                    onClick={() => setPendingCredentialRemoval(profile.id)}
+                                    className="text-xs text-bd-danger transition-colors hover:underline disabled:cursor-not-allowed disabled:opacity-60"
+                                  >
+                                    Remove API key
+                                  </button>
+                                )}
                               </div>
 
                               {credentialError && (
@@ -2416,7 +3335,10 @@ function ProviderSection({
         </div>
 
         {saveError && (
-          <div className="rounded-lg border border-bd-danger-border bg-bd-danger-bg px-3 py-2.5 text-sm text-bd-text-primary">
+          <div
+            role="alert"
+            className="rounded-lg border border-bd-danger-border bg-bd-danger-bg px-3 py-2.5 text-sm text-bd-text-primary"
+          >
             {saveError}
           </div>
         )}
@@ -2949,7 +3871,7 @@ function ProfileSection() {
                 type="button"
                 onClick={handleSave}
                 disabled={isSaving}
-                className="flex items-center gap-1.5 rounded-md bg-bd-amber px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-bd-amber-hover disabled:opacity-50"
+                className="flex items-center gap-1.5 rounded-md bg-bd-amber px-2.5 py-1.5 text-xs font-medium text-bd-bg-primary transition-colors hover:bg-bd-amber-hover disabled:opacity-50"
               >
                 {isSaving ? <LoaderCircle size={14} className="animate-spin" /> : <Save size={14} />}
                 {isSaving ? "Saving…" : "Save"}
@@ -3025,24 +3947,18 @@ function ProfileSection() {
 
 function YourAgentSection() {
   const [managedContent, setManagedContent] = useState("");
-  const [overlayContent, setOverlayContent] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const [pagesIndex, setPagesIndex] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [isCustomizationOpen, setIsCustomizationOpen] = useState(true);
   const [isManagedOpen, setIsManagedOpen] = useState(false);
 
   async function loadAgent() {
     setIsLoading(true);
     setError(null);
-    setMessage(null);
     try {
       const content = await getRootAgent();
       setManagedContent(content.managedContent);
-      setOverlayContent(content.overlayContent);
-      setDraft(content.overlayContent ?? "");
+      setPagesIndex(content.pagesIndex ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load your agent");
     } finally {
@@ -3050,35 +3966,9 @@ function YourAgentSection() {
     }
   }
 
-  async function handleSave() {
-    setIsSaving(true);
-    setError(null);
-    setMessage(null);
-    try {
-      await updateRootAgentOverlay(draft);
-      const content = await getRootAgent();
-      setManagedContent(content.managedContent);
-      setOverlayContent(content.overlayContent);
-      setDraft(content.overlayContent ?? "");
-      setMessage("Your agent customization was saved.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save your agent");
-    } finally {
-      setIsSaving(false);
-    }
-  }
-
-  function handleRevert() {
-    setDraft(overlayContent ?? "");
-    setError(null);
-    setMessage(null);
-  }
-
   useEffect(() => {
     void loadAgent();
   }, []);
-
-  const hasChanges = draft !== (overlayContent ?? "");
 
   return (
     <div className="space-y-6">
@@ -3087,8 +3977,7 @@ function YourAgentSection() {
           Your Agent
         </h3>
         <p className="mt-1 text-sm text-bd-text-muted">
-          Your global agent controls the personality, tone, and operating style BrainDrive uses across every project.
-          Project and app agents add focused instructions on top of this one.
+          View the default instructions BrainDrive uses across chats.
         </p>
       </div>
 
@@ -3099,24 +3988,7 @@ function YourAgentSection() {
         </div>
       )}
 
-      {message && (
-        <div className="flex items-start gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-          <Check size={14} className="mt-0.5 shrink-0" />
-          {message}
-        </div>
-      )}
-
       <div className="rounded-lg border border-bd-border bg-bd-bg-tertiary p-4">
-        <div className="mb-3 flex items-start gap-3">
-          <Info size={18} strokeWidth={1.5} className="mt-0.5 shrink-0 text-bd-text-secondary" />
-          <div className="space-y-1 text-sm text-bd-text-secondary">
-            <p>
-              BrainDrive keeps the managed default in <code className="rounded bg-bd-bg-secondary px-1 text-[11px] text-bd-text-primary">AGENT.md</code>.
-              Your changes are saved to <code className="rounded bg-bd-bg-secondary px-1 text-[11px] text-bd-text-primary">AGENT-user.md</code> so updates can refresh the default without overwriting your customization.
-            </p>
-          </div>
-        </div>
-
         {isLoading ? (
           <div className="flex items-center gap-2 py-4 text-sm text-bd-text-muted">
             <LoaderCircle size={16} className="animate-spin" />
@@ -3124,61 +3996,6 @@ function YourAgentSection() {
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="rounded-lg border border-bd-border bg-bd-bg-secondary/40">
-              <button
-                type="button"
-                onClick={() => setIsCustomizationOpen((open) => !open)}
-                aria-expanded={isCustomizationOpen}
-                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  {isCustomizationOpen ? (
-                    <ChevronDown size={16} className="shrink-0 text-bd-text-muted" />
-                  ) : (
-                    <ChevronRight size={16} className="shrink-0 text-bd-text-muted" />
-                  )}
-                  <span className="text-sm font-semibold text-bd-text-heading">Owner Customization</span>
-                </span>
-                <span className="shrink-0 text-xs text-bd-text-muted">AGENT-user.md</span>
-              </button>
-
-              {isCustomizationOpen && (
-                <div className="border-t border-bd-border px-4 py-4">
-                  <textarea
-                    aria-label="Your agent customization"
-                    value={draft}
-                    onChange={(event) => {
-                      setDraft(event.target.value);
-                      setMessage(null);
-                    }}
-                    placeholder="Add instructions for how your global agent should work with you..."
-                    spellCheck={false}
-                    className="min-h-[320px] w-full resize-y rounded-lg border border-bd-border bg-bd-bg-secondary px-4 py-3 font-mono text-[13px] leading-6 text-bd-text-primary outline-none transition-colors placeholder:text-bd-text-muted focus:border-bd-amber/60"
-                  />
-                  <div className="mt-3 flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={handleRevert}
-                      disabled={!hasChanges || isSaving}
-                      className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-bd-text-secondary transition-colors hover:bg-bd-bg-secondary hover:text-bd-text-heading disabled:opacity-50"
-                    >
-                      <RotateCcw size={14} />
-                      Revert
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSave}
-                      disabled={!hasChanges || isSaving}
-                      className="flex items-center gap-1.5 rounded-md bg-bd-amber px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-bd-amber-hover disabled:opacity-50"
-                    >
-                      {isSaving ? <LoaderCircle size={14} className="animate-spin" /> : <Save size={14} />}
-                      {isSaving ? "Saving..." : "Save"}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
             <div className="rounded-lg border border-bd-border bg-bd-bg-secondary/40">
               <button
                 type="button"
@@ -3205,6 +4022,17 @@ function YourAgentSection() {
                 </div>
               )}
             </div>
+            {pagesIndex !== null && (
+              <details className="rounded-lg border border-bd-border bg-bd-bg-secondary/40 p-4">
+                <summary className="cursor-pointer text-sm font-semibold text-bd-text-heading">Advanced</summary>
+                <details className="mt-3 rounded-md border border-bd-border p-3">
+                  <summary className="cursor-pointer font-mono text-xs text-bd-text-secondary">me/pages.md</summary>
+                  <pre className="mt-3 max-h-[360px] overflow-auto whitespace-pre-wrap rounded-md bg-bd-bg-secondary p-3 text-xs text-bd-text-secondary">
+                    <code>{pagesIndex}</code>
+                  </pre>
+                </details>
+              </details>
+            )}
           </div>
         )}
       </div>
@@ -3755,6 +4583,10 @@ function ExportSection({
             </div>
             <div className="text-xs text-bd-text-muted">
               Download a complete copy of your BrainDrive.
+            </div>
+            <div className="mt-2 text-xs text-bd-text-secondary">
+              This file includes your saved provider keys. Anyone with the file
+              can use those keys, so store it securely and do not share it.
             </div>
           </div>
         </div>

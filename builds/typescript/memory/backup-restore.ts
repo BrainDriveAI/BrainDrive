@@ -26,6 +26,7 @@ export async function restoreMemoryBackup(
   preferences: Preferences,
   options: {
     targetCommit?: string;
+    validateMemory?: (stagedMemoryRoot: string) => Promise<string[]>;
   } = {}
 ): Promise<MemoryBackupRestoreResult> {
   const attemptedAt = new Date().toISOString();
@@ -45,6 +46,7 @@ export async function restoreMemoryBackup(
 
     await stageMemorySnapshot(cloneRoot, stageRoot);
     await validateStagedMemoryLayout(stageRoot);
+    const warnings = await options.validateMemory?.(stageRoot) ?? [];
 
     await mkdir(memoryRoot, { recursive: true });
     await cp(memoryRoot, rollbackRoot, { recursive: true, force: true });
@@ -63,7 +65,7 @@ export async function restoreMemoryBackup(
       restored_at: new Date().toISOString(),
       commit: restoredCommit,
       source_branch: MEMORY_BACKUP_BRANCH,
-      warnings: [],
+      warnings,
     };
   } catch (error) {
     throw new Error(sanitizeMemoryBackupError(error));

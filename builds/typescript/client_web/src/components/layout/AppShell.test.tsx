@@ -2,11 +2,15 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import AppShell from "./AppShell";
+import ExpertCreationForm, { type ExpertCreationOptions } from "@/components/experts/ExpertCreateIntro";
 import type { Project, ProjectFile } from "@/types/ui";
 
 const refreshProjectsMock = vi.fn();
 const refreshSelectedProjectFilesMock = vi.fn<() => Promise<ProjectFile[]>>();
 const selectProjectMock = vi.fn();
+const getOnboardingStatusMock = vi.hoisted(() => vi.fn());
+const getExpertSettingsMock = vi.hoisted(() => vi.fn());
+const expertPageId = "dc32a787-d6ba-443e-ba37-51e3627c8edd";
 
 const projects: Project[] = [
   {
@@ -16,59 +20,59 @@ const projects: Project[] = [
     conversationId: "conv-home",
   },
   {
-    id: "finance",
+    id: expertPageId,
     name: "Finance",
     icon: "finance",
     conversationId: "conv-finance",
+    expertInstanceId: "6f366506-77cd-4351-9e49-1f8874956931",
   },
 ];
+let selectedProject = projects[1]!;
 
 const initialProjectFiles: ProjectFile[] = [
   {
     name: "statement.md",
-    path: "documents/finance/statement.md",
+    path: `documents/${expertPageId}/statement.md`,
   },
 ];
 
 vi.mock("@/api/gateway-adapter", () => ({
-  getOnboardingStatus: vi.fn(async () => ({
-    onboarding_required: false,
-    active_provider_profile: null,
-    default_provider_profile: null,
-    providers: [],
-  })),
+  getOnboardingStatus: getOnboardingStatusMock,
+}));
+
+vi.mock("@/api/expert-adapter", () => ({
+  getExpertSettings: getExpertSettingsMock,
+}));
+
+vi.mock("@/components/settings/SettingsModal", () => ({
+  default: ({ mode }: { mode: string }) => (
+    <div role="dialog" aria-label="Model setup" data-mode={mode}>
+      Choose a model provider
+    </div>
+  ),
 }));
 
 vi.mock("@/hooks/useProjects", () => ({
   useProjects: () => ({
     projects,
-    selectedProjectId: "finance",
-    selectedProject: projects[1],
+    selectedProjectId: expertPageId,
+    selectedProject,
     projectFiles: initialProjectFiles,
     isLoadingProjects: false,
     isLoadingFiles: false,
-    activeConversationId: "conv-finance",
+    activeConversationId: selectedProject.conversationId,
     selectProject: selectProjectMock,
     deselectProject: vi.fn(),
     refreshProjects: refreshProjectsMock,
     refreshSelectedProjectFiles: refreshSelectedProjectFilesMock,
-    addProject: vi.fn(),
-    removeProject: vi.fn(),
-    renameProject: vi.fn(),
     clearProjectConversation: vi.fn(),
   }),
 }));
 
 vi.mock("./Sidebar", () => ({
-  default: (props: {
-    selectedProjectId: string | null;
-    projectFiles: ProjectFile[];
-  }) => (
+  default: (props: { selectedProjectId: string | null }) => (
     <aside>
       <div data-testid="selected-project">{props.selectedProjectId}</div>
-      <div data-testid="sidebar-files">
-        {props.projectFiles.map((file) => file.path).join(",")}
-      </div>
     </aside>
   ),
 }));
@@ -76,21 +80,46 @@ vi.mock("./Sidebar", () => ({
 vi.mock("@/components/chat/ChatPanel", () => ({
   default: (props: {
     onConversationComplete?: (conversationId: string) => void;
+    messageMetadata?: Record<string, unknown>;
+    onExpertDraftSaved?: (pageId: string) => void;
+    onOpenExpertSettings?: () => void;
+    onSendMessage?: () => boolean | void;
+    expertCreation?: ExpertCreationOptions;
+    hostContent?: React.ReactNode;
+    contentOverride?: React.ReactNode;
   }) => (
     <div>
+      <div data-testid="message-metadata">{JSON.stringify(props.messageMetadata)}</div>
       <button type="button" onClick={() => props.onConversationComplete?.("conv-finance")}>
         Complete conversation
       </button>
+      <button type="button" onClick={() => props.onExpertDraftSaved?.(expertPageId)}>
+        Confirm Expert save result
+      </button>
+      {props.onOpenExpertSettings ? (
+        <button type="button" onClick={props.onOpenExpertSettings}>Open Expert Settings</button>
+      ) : null}
+      <button type="button" onClick={() => props.onSendMessage?.()}>Submit chat message</button>
+      {props.expertCreation ? <ExpertCreationForm {...props.expertCreation} messages={[]} restoring={false} working={false}
+        onSend={() => props.onSendMessage?.() !== false} onDecide={async () => {}} /> : null}
+      {props.contentOverride ?? props.hostContent}
     </div>
   ),
 }));
 
 describe("AppShell project file refresh", () => {
   beforeEach(() => {
+    selectedProject = projects[1]!;
     refreshProjectsMock.mockReset();
     refreshSelectedProjectFilesMock.mockReset();
     refreshSelectedProjectFilesMock.mockResolvedValue([]);
     selectProjectMock.mockReset();
+    getOnboardingStatusMock.mockResolvedValue({
+      onboarding_required: false,
+      active_provider_profile: null,
+      default_provider_profile: null,
+      providers: [],
+    });
 
     vi.stubGlobal(
       "ResizeObserver",
@@ -99,6 +128,44 @@ describe("AppShell project file refresh", () => {
         disconnect() {}
       }
     );
+  });
+
+  it("opens model setup after login when provider onboarding is required", async () => {
+    getOnboardingStatusMock.mockResolvedValueOnce({
+      onboarding_required: true,
+      active_provider_profile: null,
+      default_provider_profile: "braindrive-models",
+      providers: [],
+    });
+
+    render(<AppShell />);
+
+    expect(await screen.findByRole("dialog", { name: "Model setup" })).toBeVisible();
+    expect(screen.getByRole("dialog", { name: "Model setup" })).toHaveAttribute("data-mode", "local");
+  });
+
+  it("keeps the Expert creation form available when a model is needed", async () => {
+    const user = userEvent.setup();
+    selectedProject = { ...selectedProject, name: "New page", conversationId: null, expertInstanceId: null };
+    getOnboardingStatusMock.mockResolvedValueOnce({
+      onboarding_required: true,
+      active_provider_profile: null,
+      default_provider_profile: "braindrive-models",
+      providers: [],
+    });
+
+    render(<AppShell />);
+    await screen.findByRole("dialog", { name: "Model setup" });
+    expect(screen.getByRole("button", { name: "Install an Expert" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Create an Expert" }));
+
+    expect(screen.getByRole("heading", { name: "Create an Expert" })).toHaveFocus();
+    const purpose = screen.getByRole("textbox", { name: "What should this Expert help you do?" });
+    await user.type(purpose, "Summarize my workshop notes");
+    expect(screen.getByRole("button", { name: "Open Settings" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Submit chat message" }));
+    expect(screen.getByRole("heading", { name: "Choose a model to get started" })).toBeVisible();
+    expect(purpose).toHaveValue("Summarize my workshop notes");
   });
 
   afterEach(() => {
@@ -116,8 +183,44 @@ describe("AppShell project file refresh", () => {
     await waitFor(() => {
       expect(refreshSelectedProjectFilesMock).toHaveBeenCalled();
     });
-    expect(screen.getByTestId("selected-project")).toHaveTextContent("finance");
+    expect(screen.getByTestId("selected-project")).toHaveTextContent(expertPageId);
     expect(selectProjectMock).not.toHaveBeenCalled();
+  });
+
+  it("passes the current page context to the conversation", () => {
+    render(<AppShell />);
+
+    expect(screen.getByTestId("message-metadata")).toHaveTextContent(
+      JSON.stringify({
+        client: "web",
+        project: expertPageId,
+        interface_context: {
+          location: "page",
+          screen: "conversation",
+          page: { id: expertPageId, name: "Your Finance" },
+        },
+      })
+    );
+  });
+
+  it("refreshes the Expert page on save and opens its Settings from chat", async () => {
+    const user = userEvent.setup();
+    const instructionsPath = "skills/finance/SKILL.md";
+    getExpertSettingsMock.mockResolvedValueOnce({
+      record: { acquisition_source: "owner_created" },
+      manifest: { name: "finance" },
+      instructions_path: instructionsPath,
+      files: [{ path: instructionsPath, content: "Start every reply with Budget check." }],
+      skills: [],
+    });
+    render(<AppShell />);
+    const refreshesBeforeSave = refreshProjectsMock.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Confirm Expert save result" }));
+    expect(refreshProjectsMock).toHaveBeenCalledTimes(refreshesBeforeSave + 1);
+    await user.click(screen.getByRole("button", { name: "Open Expert Settings" }));
+    expect(await screen.findByRole("region", { name: "What Finance comes with" })).toBeVisible();
+    expect(getExpertSettingsMock).toHaveBeenCalledWith(expertPageId);
+    expect(screen.getByRole("button", { name: "Add skill" })).toBeVisible();
   });
 
   it("ignores stale legacy memory update notice state", () => {

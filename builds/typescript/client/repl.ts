@@ -67,7 +67,7 @@ export async function startRepl(baseUrl = "http://127.0.0.1:8787"): Promise<void
         output.write(`\nApproval needed: ${payload.summary}\n`);
         const answer = (await rl.question("Approve? [y/N] ")).trim().toLowerCase();
         const decision = answer === "y" || answer === "yes" ? "approved" : "denied";
-        await fetch(`${baseUrl}/approvals/${payload.request_id}`, {
+        await fetch(`${baseUrl}/approvals/${payload.request_id}/decision`, {
           method: "POST",
           headers: {
             "content-type": "application/json",

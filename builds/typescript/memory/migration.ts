@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { commitMemorySnapshot, ensureGitReady } from "../git.js";
 import { auditLog } from "../logger.js";
 import { resolveSecretsPaths, type SecretsPaths, writePrivateFile } from "../secrets/paths.js";
 
@@ -80,10 +81,11 @@ export async function exportMigrationArchive(
   memoryRoot: string,
   options: {
     secretsPaths?: SecretsPaths;
+    destinationDirectory?: string;
   } = {}
 ): Promise<MigrationExportResult> {
   const fileName = `memory-migration-${Date.now()}.tar.gz`;
-  const destination = path.join(memoryRoot, "exports", fileName);
+  const destination = path.join(options.destinationDirectory ?? path.join(memoryRoot, "exports"), fileName);
   const secretsPaths = options.secretsPaths ?? resolveSecretsPaths();
   const workspace = await mkdtemp(path.join(tmpdir(), "paa-migration-export-"));
   const payloadRoot = path.join(workspace, "payload");
@@ -142,6 +144,7 @@ export async function importMigrationArchive(
   options: {
     memoryRoot: string;
     secretsPaths?: SecretsPaths;
+    validateMemory?: (stagedMemoryRoot: string) => Promise<string[] | void>;
   }
 ): Promise<MigrationImportResult> {
   const workspace = await mkdtemp(path.join(tmpdir(), "paa-migration-import-"));
@@ -154,9 +157,16 @@ export async function importMigrationArchive(
 
   try {
     await mkdir(extractedRoot, { recursive: true });
-    await extractTarArchive(archivePath, extractedRoot);
+    try {
+      await extractTarArchive(archivePath, extractedRoot);
+    } catch {
+      throw new Error("Invalid migration archive: memory payload not found");
+    }
 
     const layout = await resolveImportLayout(extractedRoot);
+    // Inspect the extracted files before copying, which can flatten hard links.
+    const validationWarnings = await options.validateMemory?.(layout.memoryRoot);
+    if (validationWarnings) warnings.push(...validationWarnings);
     await copyDirectoryContents(layout.memoryRoot, stagedMemoryRoot, { skipGit: true });
     await mkdir(options.memoryRoot, { recursive: true });
     await copyDirectoryContents(options.memoryRoot, rollbackMemoryRoot, { skipGit: true });
@@ -183,6 +193,9 @@ export async function importMigrationArchive(
       } else {
         warnings.push("Imported from legacy memory export; secrets were not included.");
       }
+
+      await ensureGitReady(options.memoryRoot);
+      await commitMemorySnapshot(options.memoryRoot, "Import Memory download");
 
       const result: MigrationImportResult = {
         imported_at: new Date().toISOString(),

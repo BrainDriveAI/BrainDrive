@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { fetchBootstrapStatus, login, restoreSession, signup } from "@/api/auth-adapter";
+import { fetchBootstrapStatus, login, resetPassword, restoreSession, signup } from "@/api/auth-adapter";
 
 import ForgotPasswordPage from "./ForgotPasswordPage";
 import LoginPage from "./LoginPage";
@@ -9,12 +9,17 @@ import SignupPage from "./SignupPage";
 
 type AuthFlowProps = {
   mode: "local" | "managed";
+  requiresBootstrapToken?: boolean;
   onAuthenticated: () => void;
 };
 
 type AuthScreen = "login" | "signup" | "forgot-password";
 
-export default function AuthFlow({ mode, onAuthenticated }: AuthFlowProps) {
+export default function AuthFlow({
+  mode,
+  requiresBootstrapToken = false,
+  onAuthenticated,
+}: AuthFlowProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const [screen, setScreen] = useState<AuthScreen>("login");
@@ -106,7 +111,11 @@ export default function AuthFlow({ mode, onAuthenticated }: AuthFlowProps) {
     }
   }
 
-  async function handleSignup(credentials: { identifier: string; password: string }): Promise<void> {
+  async function handleSignup(credentials: {
+    identifier: string;
+    password: string;
+    bootstrapToken?: string;
+  }): Promise<void> {
     setIsSubmitting(true);
     setError(null);
     try {
@@ -121,6 +130,21 @@ export default function AuthFlow({ mode, onAuthenticated }: AuthFlowProps) {
         setScreen("login");
         navigate("/", { replace: true });
       }
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handlePasswordReset(password: string): Promise<void> {
+    setIsSubmitting(true);
+    setError(null);
+    try {
+      await resetPassword(password);
+    } catch (submissionError) {
+      setError(
+        submissionError instanceof Error ? submissionError.message : "Password recovery failed."
+      );
+      throw submissionError;
     } finally {
       setIsSubmitting(false);
     }
@@ -162,11 +186,16 @@ export default function AuthFlow({ mode, onAuthenticated }: AuthFlowProps) {
       return (
         <SignupPage
           mode={mode}
+          requiresBootstrapToken={requiresBootstrapToken}
           error={error}
           isSubmitting={isSubmitting}
           onSignup={(credentials) => {
             const identifier = mode === "local" ? credentials.username ?? "" : credentials.email ?? "";
-            return handleSignup({ identifier, password: credentials.password });
+            return handleSignup({
+              identifier,
+              password: credentials.password,
+              bootstrapToken: credentials.bootstrapToken,
+            });
           }}
           onNavigateToLogin={() => {
             setError(null);
@@ -179,6 +208,9 @@ export default function AuthFlow({ mode, onAuthenticated }: AuthFlowProps) {
       return (
         <ForgotPasswordPage
           mode={mode}
+          error={error}
+          isSubmitting={isSubmitting}
+          onRequestReset={mode === "local" ? handlePasswordReset : undefined}
           onNavigateToLogin={() => {
             setError(null);
             setScreen("login");

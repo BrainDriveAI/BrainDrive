@@ -177,9 +177,9 @@ npm run secrets -- set provider/openrouter/api_key
 step "Initializing memory layout (secret_ref profile)"
 INIT_MEMORY_ROOT="$(resolve_absolute_path "$MEMORY_ROOT")"
 INIT_LIBRARY_ROOT="$(resolve_absolute_path "$LIBRARY_HOST_PATH")"
-npm run memory:init -- --memory-root "$INIT_MEMORY_ROOT" --profile openrouter-secret-ref --seed-default-projects
+npm run memory:init -- --memory-root "$INIT_MEMORY_ROOT" --profile openrouter-secret-ref
 if [[ "$INIT_LIBRARY_ROOT" != "$INIT_MEMORY_ROOT" ]]; then
-  npm run memory:init -- --memory-root "$INIT_LIBRARY_ROOT" --profile openrouter-secret-ref --seed-default-projects
+  npm run memory:init -- --memory-root "$INIT_LIBRARY_ROOT" --profile openrouter-secret-ref
 fi
 
 step "Checking secrets status"

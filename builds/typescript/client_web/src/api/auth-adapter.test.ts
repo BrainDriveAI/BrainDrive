@@ -1,4 +1,4 @@
-import { __resetAuthAdapterForTests, login, logout, signup } from "./auth-adapter";
+import { __resetAuthAdapterForTests, login, logout, resetPassword, signup } from "./auth-adapter";
 
 describe("auth-adapter security behavior", () => {
   beforeEach(() => {
@@ -112,6 +112,37 @@ describe("auth-adapter security behavior", () => {
     expect(observedAuthorizationHeaders).toEqual(["Bearer test-access-token"]);
   });
 
+  it("sends local password recovery to the gateway and clears the client session", async () => {
+    let recoveryBody = "";
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const requestUrl = typeof input === "string" ? input : input.toString();
+        if (requestUrl.includes("/api/auth/bootstrap-status")) {
+          return new Response(
+            JSON.stringify({ account_initialized: true, mode: "local" }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          );
+        }
+
+        if (requestUrl.includes("/api/auth/recover")) {
+          recoveryBody = String(init?.body ?? "");
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+
+        return new Response(null, { status: 404 });
+      })
+    );
+
+    await resetPassword("new-password123");
+
+    expect(JSON.parse(recoveryBody)).toEqual({ password: "new-password123" });
+  });
+
   it("surfaces signup bootstrap protection errors", async () => {
     vi.stubGlobal(
       "fetch",
@@ -147,5 +178,58 @@ describe("auth-adapter security behavior", () => {
         password: "password123",
       })
     ).rejects.toThrow("Sign-up is restricted to localhost until the first account is created.");
+  });
+
+  it("sends the signup bootstrap token only in the dedicated header", async () => {
+    let signupHeaders = new Headers();
+    let signupBody = "";
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const requestUrl = typeof input === "string" ? input : input.toString();
+        if (requestUrl.includes("/api/auth/bootstrap-status")) {
+          return new Response(
+            JSON.stringify({
+              account_initialized: false,
+              mode: "local",
+            }),
+            {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }
+          );
+        }
+
+        if (requestUrl.includes("/api/auth/signup")) {
+          signupHeaders = new Headers(init?.headers);
+          signupBody = String(init?.body ?? "");
+          return new Response(
+            JSON.stringify({
+              access_token: "test-access-token",
+            }),
+            {
+              status: 201,
+              headers: { "content-type": "application/json" },
+            }
+          );
+        }
+
+        return new Response(null, { status: 404 });
+      })
+    );
+
+    await signup({
+      identifier: "owner",
+      password: "password123",
+      bootstrapToken: "  test-bootstrap-token  ",
+    });
+
+    expect(signupHeaders.get("x-paa-bootstrap-token")).toBe("test-bootstrap-token");
+    expect(JSON.parse(signupBody)).toEqual({
+      identifier: "owner",
+      password: "password123",
+    });
+    expect(signupBody).not.toContain("test-bootstrap-token");
   });
 });

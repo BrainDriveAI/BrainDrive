@@ -1,6 +1,6 @@
 {
   "name": "braindrive",
-  "version": "26.7.23",
+  "version": "26.12.14",
   "description": "BrainDrive core runtime: gateway, engine, auth, memory, and web client",
   "private": true,
   "type": "module",
@@ -29,12 +29,18 @@
     "start": "node dist/main.js",
     "start:server": "node dist/gateway/server.js",
     "start:cli": "node dist/client/repl.js",
+    "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
+    "docs:test": "node --test ../../tools/docs/test/*.test.mjs",
+    "docs:check": "node ../../tools/docs/check.mjs",
+    "docs:verify": "npm run docs:test && npm run docs:check",
     "web:install": "npm --prefix client_web ci",
+    "web:lint": "npm --prefix client_web run lint",
     "web:typecheck": "npm --prefix client_web run typecheck",
     "web:test": "npm --prefix client_web run test",
     "web:build": "npm --prefix client_web run build",
     "desktop:preflight": "npm run build && npm --prefix ../mcp_release run build && npm --prefix client_web run typecheck",
+    "desktop:prepare-dev": "node scripts/desktop-prepare-dev.mjs",
     "desktop:stage-runtime": "node scripts/desktop-stage-runtime.mjs",
     "desktop:stage-runtime:powershell": "powershell -ExecutionPolicy Bypass -File scripts/desktop-stage-runtime.ps1",
     "desktop:dev": "tauri dev",
@@ -46,18 +52,27 @@
     "desktop:build:linux": "tauri build --bundles deb,appimage",
     "desktop:build:frontend": "npm --prefix client_web run build",
     "desktop:dev:web": "npm --prefix client_web run dev",
-    "desktop:test": "npm run test && npm --prefix ../mcp_release run build && npm --prefix client_web run test && cargo test --manifest-path src-tauri/Cargo.toml"
+    "desktop:test": "npm run desktop:prepare-dev && npm run test && npm --prefix ../mcp_release run build && npm --prefix client_web run test && cargo test --manifest-path src-tauri/Cargo.toml"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.30.0",
     "fastify": "^5.10.0",
+    "jsonc-parser": "3.3.1",
+    "yaml": "2.9.1",
+    "yauzl": "3.4.0",
+    "yazl": "3.3.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.11.4",
-    "@types/node": "^26.1.1",
-    "tsx": "^4.23.1",
-    "typescript": "^7.0.2",
-    "vitest": "^4.1.10"
+    "@braindrive/typescript-native": "npm:typescript@7.0.2",
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/node": "^26.6.12",
+    "@types/yauzl": "3.4.0",
+    "@types/yazl": "3.3.1",
+    "eslint": "^10.16.0",
+    "tsx": "^4.23.15",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^5.1.2"
   }
 }

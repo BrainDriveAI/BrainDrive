@@ -58,8 +58,10 @@ export type LocalJwtAuthTokenBundle = {
 export type LocalJwtAuthService = {
   signup: (input: { identifier: string; password: string }) => Promise<LocalJwtAuthTokenBundle>;
   login: (input: { identifier: string; password: string }) => Promise<LocalJwtAuthTokenBundle>;
+  resetPassword: (password: string) => Promise<void>;
   refresh: (refreshToken: string) => Promise<LocalJwtAuthTokenBundle>;
   logout: () => Promise<void>;
+  invalidateRestoredSessions: () => Promise<void>;
   authenticateAccessToken: (accessToken: string) => Promise<AuthContext>;
   getSigningKeyForVerification: () => Promise<string>;
   resetCache: () => void;
@@ -73,6 +75,7 @@ export function createLocalJwtAuthService(options: {
 }): LocalJwtAuthService {
   const secretsPaths = options.secretsPaths ?? resolveSecretsPaths();
   let cachedMasterKey: MasterKeyMaterial | null = null;
+  let signingKeyNeedsRotation = false;
 
   async function getMasterKey(createIfMissing: boolean): Promise<MasterKeyMaterial> {
     if (cachedMasterKey) {
@@ -94,12 +97,16 @@ export function createLocalJwtAuthService(options: {
   }
 
   async function getSigningKey(createIfMissing: boolean): Promise<string> {
+    if (signingKeyNeedsRotation && !createIfMissing) {
+      throw new Error("Restored sessions are invalid.");
+    }
     const masterKey = await getMasterKey(createIfMissing);
     let signingKey = await getVaultSecret(JWT_SIGNING_KEY_SECRET_REF, masterKey, secretsPaths);
 
-    if (!signingKey && createIfMissing) {
+    if (createIfMissing && (!signingKey || signingKeyNeedsRotation)) {
       signingKey = randomBytes(32).toString("base64url");
       await upsertVaultSecret(JWT_SIGNING_KEY_SECRET_REF, signingKey, masterKey, secretsPaths);
+      signingKeyNeedsRotation = false;
     }
 
     if (!signingKey || signingKey.trim().length === 0) {
@@ -220,6 +227,24 @@ export function createLocalJwtAuthService(options: {
       return issueSessionTokens(authState);
     },
 
+    async resetPassword(password) {
+      const authState = options.getAuthState();
+      if (!authState.account_initialized || password.length < 8) {
+        throw new InvalidCredentialsError();
+      }
+
+      const passwordHash = await hashPassword(password);
+      const masterKey = await getMasterKey(false);
+      await upsertVaultSecret(OWNER_PASSWORD_HASH_SECRET_REF, passwordHash, masterKey, secretsPaths);
+
+      // Rotate the signing key so access tokens issued before recovery cannot
+      // continue to authorize requests after the password has been replaced.
+      const signingKey = randomBytes(32).toString("base64url");
+      await upsertVaultSecret(JWT_SIGNING_KEY_SECRET_REF, signingKey, masterKey, secretsPaths);
+      await revokeAuthSession(options.memoryRoot);
+      auditLog("auth.password_reset.success", { actor_id: authState.actor_id, scope: "local-loopback" });
+    },
+
     async refresh(refreshToken) {
       const authState = options.getAuthState();
       if (!authState.account_initialized) {
@@ -283,6 +308,16 @@ export function createLocalJwtAuthService(options: {
     async logout() {
       await revokeAuthSession(options.memoryRoot);
       auditLog("auth.logout", { actor_id: options.getAuthState().actor_id });
+    },
+
+    async invalidateRestoredSessions() {
+      signingKeyNeedsRotation = true;
+      cachedMasterKey = null;
+      await revokeAuthSession(options.memoryRoot);
+      if (options.getAuthState().account_initialized) {
+        await getSigningKey(true);
+      }
+      auditLog("auth.sessions.invalidated_after_restore", { actor_id: options.getAuthState().actor_id });
     },
 
     async authenticateAccessToken(accessToken) {

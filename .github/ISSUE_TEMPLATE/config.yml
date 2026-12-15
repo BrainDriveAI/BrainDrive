@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: BrainDrive GitHub Discussions
+    url: https://github.com/BrainDriveAI/BrainDrive/discussions
+    about: Ask setup questions, share Experts, or discuss architecture, ideas, and roadmap feedback on GitHub.
+  - name: Report a security vulnerability
+    url: https://github.com/BrainDriveAI/BrainDrive/security/advisories/new
+    about: Report suspected vulnerabilities privately. Do not open a public issue.

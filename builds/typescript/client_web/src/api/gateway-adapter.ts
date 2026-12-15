@@ -1,4 +1,4 @@
-import type { Project, ProjectFile } from "@/types/ui";
+import type { ExpertWelcome, Project, ProjectFile } from "@/types/ui";
 
 import { authenticatedFetch } from "./auth-adapter";
 import { parseSSE } from "./sse-parser";
@@ -14,6 +14,8 @@ import {
   type GatewayCredentialUpdateResponse,
   type GatewayCreditsCheckoutResponse,
   type GatewayCreditsStatus,
+  type GatewayEmailCreditCapability,
+  type GatewayEmailCreditResult,
   type GatewayMemoryBackupRestoreRequest,
   type GatewayMemoryBackupRestoreResponse,
   type GatewayMemoryBackupRunRequest,
@@ -29,18 +31,19 @@ import {
 
 export const GATEWAY_BASE_URL = "/api";
 
-type FileContentResponse = {
+export type FileContentResponse = {
   content: string;
+  revision?: string;
 };
 
 export type RootAgentContent = {
   managedContent: string;
-  overlayContent: string | null;
+  pagesIndex?: string | null;
 };
 
 type RootAgentResponse = {
   managed_content: string;
-  overlay_content: string | null;
+  pages_index?: string | null;
 };
 
 type ConversationListResponse = {
@@ -53,7 +56,15 @@ type ConversationListResponse = {
 type SendMessageOptions = {
   signal?: AbortSignal;
   metadata?: Record<string, unknown>;
+  retryFailureId?: string;
   onContextWarning?: (warning: ContextWindowWarning) => void;
+};
+
+type ContextNotice = {
+  type: "context_notice";
+  action: "omitted" | "summarized";
+  omitted_turn_count: number;
+  message: string;
 };
 
 type ErrorPayload = {
@@ -68,6 +79,8 @@ type GatewayProject = {
   name: string;
   icon: string;
   conversation_id: string | null;
+  expert_instance_id?: string | null;
+  expert_welcome?: ExpertWelcome;
 };
 
 type ProjectListResponse = {
@@ -111,12 +124,16 @@ function isUsage(value: unknown): value is { prompt_tokens: number; completion_t
   );
 }
 
-function isChatEvent(value: unknown): value is ChatEvent {
+function isChatEvent(value: unknown): value is ChatEvent | ContextNotice {
   if (!isRecord(value) || typeof value.type !== "string") {
     return false;
   }
 
   switch (value.type) {
+    case "context_notice":
+      return (value.action === "omitted" || value.action === "summarized") && typeof value.message === "string" &&
+        typeof value.omitted_turn_count === "number" &&
+        Number.isSafeInteger(value.omitted_turn_count) && value.omitted_turn_count > 0;
     case "text-delta":
       return typeof value.delta === "string";
     case "tool-call":
@@ -140,7 +157,8 @@ function isChatEvent(value: unknown): value is ChatEvent {
     case "approval-result":
       return (
         typeof value.request_id === "string" &&
-        (value.decision === "approved" || value.decision === "denied")
+        (value.decision === "approved" || value.decision === "denied" ||
+          value.decision === "cancelled" || value.decision === "expired")
       );
     case "error":
       return typeof value.code === "string" && typeof value.message === "string";
@@ -185,7 +203,7 @@ async function toGatewayError(response: Response): Promise<GatewayError> {
   return new GatewayError(message, response.status, code);
 }
 
-function toChatEvent(eventName: string, data: string): ChatEvent {
+function toChatEvent(eventName: string, data: string): ChatEvent | ContextNotice {
   let parsed: unknown;
 
   try {
@@ -268,6 +286,8 @@ export async function* sendMessage(
   const headers: Record<string, string> = withLocalOwnerHeaders({
     "Content-Type": "application/json"
   });
+  const chatTimingId = resolveChatTimingId();
+  if (chatTimingId) headers["x-braindrive-chat-timing-id"] = chatTimingId;
   if (conversationId) {
     headers["x-conversation-id"] = conversationId;
   }
@@ -277,6 +297,7 @@ export async function* sendMessage(
     headers,
     body: JSON.stringify({
       content,
+      ...(options.retryFailureId ? { retry_failure_id: options.retryFailureId } : {}),
       ...(options.metadata ? { metadata: options.metadata } : {})
     }),
     signal: options.signal
@@ -291,9 +312,41 @@ export async function* sendMessage(
     options.onContextWarning?.(contextWarning);
   }
 
+  let firstParsedTextDeltaMarked = false;
   for await (const event of parseSSE(response)) {
-    yield toChatEvent(event.event, event.data);
+    const chatEvent = toChatEvent(event.event, event.data);
+    if (chatEvent.type === "context_notice") {
+      if (!contextWarning?.managed) {
+        options.onContextWarning?.({ managed: true, message: chatEvent.message });
+      }
+      continue;
+    }
+    if (chatEvent.type === "text-delta" && !firstParsedTextDeltaMarked) {
+      firstParsedTextDeltaMarked = true;
+      markFirstParsedTextDeltaForTiming(chatTimingId);
+    }
+    yield chatEvent;
   }
+}
+
+function resolveChatTimingId(): string | null {
+  if (typeof window === "undefined") return null;
+  const timingWindow = window as Window & {
+    __BRAINDRIVE_CHAT_TIMING__?: boolean;
+    __BRAINDRIVE_CHAT_TIMING_ID__?: string;
+  };
+  const value = timingWindow.__BRAINDRIVE_CHAT_TIMING_ID__;
+  return timingWindow.__BRAINDRIVE_CHAT_TIMING__ && typeof value === "string" &&
+    /^[0-9a-f-]{36}$/i.test(value) ? value : null;
+}
+
+function markFirstParsedTextDeltaForTiming(timingId: string | null): void {
+  if (typeof window === "undefined") return;
+  const timingWindow = window as Window & { __BRAINDRIVE_CHAT_TIMING__?: boolean };
+  if (!timingWindow.__BRAINDRIVE_CHAT_TIMING__) return;
+  window.dispatchEvent(new CustomEvent("braindrive:host-chat-timing", {
+    detail: { phase: "client_parsed_delta", at: performance.now(), timing_id: timingId },
+  }));
 }
 
 export async function listConversations(): Promise<Conversation[]> {
@@ -338,7 +391,9 @@ export async function listProjects(): Promise<Project[]> {
     id: project.id,
     name: project.name,
     icon: project.icon,
-    conversationId: project.conversation_id
+    conversationId: project.conversation_id,
+    ...(project.expert_instance_id !== undefined ? { expertInstanceId: project.expert_instance_id } : {}),
+    ...(project.expert_welcome ? { expertWelcome: project.expert_welcome } : {}),
   }));
 }
 
@@ -442,7 +497,7 @@ export async function getProjectFiles(projectId: string): Promise<ProjectFile[]>
   return payload.files;
 }
 
-export async function readFileContent(projectId: string, filePath: string): Promise<string> {
+export async function readFileContent(projectId: string, filePath: string): Promise<FileContentResponse> {
   const params = new URLSearchParams({ path: filePath });
   const response = await authenticatedFetch(
     `${GATEWAY_BASE_URL}/projects/${encodeURIComponent(projectId)}/file-content?${params.toString()}`,
@@ -458,13 +513,14 @@ export async function readFileContent(projectId: string, filePath: string): Prom
     throw new GatewayError("Invalid file content response", 502, "invalid_payload");
   }
 
-  return payload.content;
+  return payload;
 }
 
 export async function writeFileContent(
   projectId: string,
   filePath: string,
-  content: string
+  content: string,
+  expectedRevision?: string
 ): Promise<void> {
   const params = new URLSearchParams({ path: filePath });
   const response = await authenticatedFetch(
@@ -474,34 +530,13 @@ export async function writeFileContent(
       headers: withLocalOwnerHeaders({
         "Content-Type": "application/json"
       }),
-      body: JSON.stringify({ content })
+      body: JSON.stringify({ content, expected_revision: expectedRevision })
     }
   );
 
   if (!response.ok) {
     throw await toGatewayError(response);
   }
-}
-
-export async function createProject(name: string, icon = "folder"): Promise<Project> {
-  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/projects`, {
-    method: "POST",
-    headers: withLocalOwnerHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ name, icon })
-  });
-
-  if (!response.ok) {
-    throw await toGatewayError(response);
-  }
-
-  const project = (await response.json()) as GatewayProject;
-
-  return {
-    id: project.id,
-    name: project.name,
-    icon: project.icon,
-    conversationId: project.conversation_id
-  };
 }
 
 export async function renameProject(id: string, name: string): Promise<void> {
@@ -560,7 +595,7 @@ export async function submitApprovalDecision(
   decision: ApprovalDecision
 ): Promise<ApprovalDecisionResponse> {
   const response = await authenticatedFetch(
-    `${GATEWAY_BASE_URL}/approvals/${encodeURIComponent(requestId)}`,
+    `${GATEWAY_BASE_URL}/approvals/${encodeURIComponent(requestId)}/decision`,
     {
       method: "POST",
       headers: withLocalOwnerHeaders({ "Content-Type": "application/json" }),
@@ -694,20 +729,8 @@ export async function getRootAgent(): Promise<RootAgentContent> {
   const payload = (await response.json()) as RootAgentResponse;
   return {
     managedContent: payload.managed_content,
-    overlayContent: payload.overlay_content,
+    pagesIndex: payload.pages_index,
   };
-}
-
-export async function updateRootAgentOverlay(content: string): Promise<void> {
-  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/agent`, {
-    method: "PUT",
-    headers: withLocalOwnerHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ overlay_content: content }),
-  });
-
-  if (!response.ok) {
-    throw await toGatewayError(response);
-  }
 }
 
 export async function getOnboardingStatus(): Promise<GatewayOnboardingStatus> {
@@ -729,6 +752,22 @@ export async function updateProviderCredential(
     method: "PUT",
     headers: withLocalOwnerHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    throw await toGatewayError(response);
+  }
+
+  return (await response.json()) as GatewayCredentialUpdateResponse;
+}
+
+export async function removeProviderCredential(
+  providerProfile: string
+): Promise<GatewayCredentialUpdateResponse> {
+  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/settings/credentials`, {
+    method: "DELETE",
+    headers: withLocalOwnerHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ provider_profile: providerProfile }),
   });
 
   if (!response.ok) {
@@ -876,33 +915,81 @@ export async function importLibraryArchive(file: Blob): Promise<GatewayMigration
   return (await response.json()) as GatewayMigrationImportResult;
 }
 
-export async function getCreditsStatus(): Promise<GatewayCreditsStatus> {
-  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/credits/status`, {
-    headers: withLocalOwnerHeaders(),
+async function boundedCreditsRequest<T>(
+  timeoutMs: number, message: string, code: string, run: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new GatewayError(message, 504, code));
+      controller.abort();
+    }, timeoutMs);
   });
-
-  if (!response.ok) {
-    throw await toGatewayError(response);
+  try {
+    return await Promise.race([deadline, run(controller.signal)]);
+  } finally {
+    clearTimeout(timer);
   }
+}
 
-  return (await response.json()) as GatewayCreditsStatus;
+export async function getCreditsStatus(): Promise<GatewayCreditsStatus> {
+  return boundedCreditsRequest(15_000, "The credits status check timed out", "credits_status_timeout", async (signal) => {
+    const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/credits/status`, {
+      headers: withLocalOwnerHeaders(),
+      signal,
+    });
+    if (!response.ok) throw await toGatewayError(response);
+    return (await response.json()) as GatewayCreditsStatus;
+  });
 }
 
 export async function createCreditsCheckout(input: {
   amount: number;
   email: string;
 }): Promise<GatewayCreditsCheckoutResponse> {
-  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/credits/checkout`, {
-    method: "POST",
-    headers: withLocalOwnerHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(input),
+  return boundedCreditsRequest(35_000, "Checkout preparation timed out", "checkout_timeout", async (signal) => {
+    const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/credits/checkout`, {
+      method: "POST",
+      headers: withLocalOwnerHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(input),
+      signal,
+    });
+    if (!response.ok) throw await toGatewayError(response);
+    return (await response.json()) as GatewayCreditsCheckoutResponse;
   });
+}
 
+export async function getEmailCreditCapability(): Promise<GatewayEmailCreditCapability> {
+  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/credits/entitlements/capability`, {
+    headers: withLocalOwnerHeaders(),
+  });
   if (!response.ok) {
     throw await toGatewayError(response);
   }
+  return (await response.json()) as GatewayEmailCreditCapability;
+}
 
-  return (await response.json()) as GatewayCreditsCheckoutResponse;
+export async function claimEmailCredit(input: { email: string }): Promise<GatewayEmailCreditResult> {
+  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/credits/entitlements/claim`, {
+    method: "POST",
+    headers: withLocalOwnerHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ email: input.email }),
+  });
+  if (!response.ok) {
+    throw await toGatewayError(response);
+  }
+  return (await response.json()) as GatewayEmailCreditResult;
+}
+
+export async function refreshEmailCreditStatus(): Promise<GatewayEmailCreditResult> {
+  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/credits/entitlements/status`, {
+    headers: withLocalOwnerHeaders(),
+  });
+  if (!response.ok) {
+    throw await toGatewayError(response);
+  }
+  return (await response.json()) as GatewayEmailCreditResult;
 }
 
 function extractExportFilename(contentDisposition: string | null): string {

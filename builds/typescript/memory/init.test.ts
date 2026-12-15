@@ -33,7 +33,30 @@ async function readLatestRootAgentMigrationReport(memoryRoot: string): Promise<s
 }
 
 describe("memory init project scaffolding", () => {
-  it("scaffolds Draft 3 life-area layouts without legacy app or source folders", async () => {
+  it("seeds current Expert and Journal guidance and preserves an owner-edited root Agent", async () => {
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), "braindrive-root-agent-journal-"));
+    const rootDir = path.resolve(".");
+    const memoryRoot = path.join(tempRoot, "memory");
+    const rootAgent = path.join(memoryRoot, "AGENT.md");
+
+    try {
+      await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
+      const bundled = await readFile(rootAgent, "utf8");
+      expect(bundled).toContain("The package's main `SKILL.md` defines the Expert's domain and workflow.");
+      expect(bundled).not.toMatch(/run-(interview|planning|journal)\.md|-user\.md/u);
+      expect(bundled).toContain("the first acknowledgment covers later unsolicited details added to that same entry");
+
+      const customized = `${bundled}\nI prefer shorter answers.\n`;
+      await writeFile(rootAgent, customized);
+      const preserved = await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
+      expect(preserved.updated).not.toContain("AGENT.md");
+      await expect(readFile(rootAgent, "utf8")).resolves.toBe(customized);
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("starts with only Your Agent and keeps archived page templates usable as explicit source material", async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), "memory-init-index-test-"));
     const rootDir = path.resolve(".");
     const memoryRoot = path.join(tempRoot, "memory");
@@ -43,23 +66,26 @@ describe("memory init project scaffolding", () => {
         seedStarterSkills: false,
       });
 
+      const baseAgent = await readFile(path.join(memoryRoot, "AGENT.md"), "utf8");
+      expect(baseAgent).toContain("briefly name its source page in the same response");
+      expect(baseAgent).toContain("Do not use or reveal sensitive cross-page details without the owner's permission");
+
       await expect(readFile(path.join(memoryRoot, "me", "profile.md"), "utf8"))
         .resolves.toContain("# Your Profile");
+      await expect(readFile(path.join(memoryRoot, "me", "todo.md"), "utf8"))
+        .rejects.toMatchObject({ code: "ENOENT" });
       const projectsManifest = await readProjectsManifest(memoryRoot);
       expect(projectsManifest[0]).toMatchObject({
         id: "your-agent",
         name: "Your Agent",
       });
-      expect(projectsManifest.map((project) => project.id)).toEqual([
-        "your-agent",
-        "finance",
-        "fitness",
-        "career",
-        "relationships",
-        "new-project",
-      ]);
+      expect(projectsManifest.map((project) => project.id)).toEqual(["your-agent"]);
+      expect((await readdir(path.join(memoryRoot, "documents"))).sort()).toEqual(["projects.json", "your-agent"]);
       await expect(readFile(path.join(memoryRoot, "documents", "your-agent", "AGENT.md"), "utf8"))
         .resolves.toContain("# Your Agent - Agent Context");
+      const yourAgent = await readFile(path.join(memoryRoot, "documents", "your-agent", "AGENT.md"), "utf8");
+      expect(yourAgent).toContain("## Why BrainDrive Works This Way");
+      expect(yourAgent).toContain("These rules help you see what BrainDrive knows");
       await expect(readFile(path.join(memoryRoot, "documents", "your-agent", "spec.md"), "utf8"))
         .rejects.toThrow();
       await expect(readFile(path.join(memoryRoot, "documents", "your-agent", "run-interview.md"), "utf8"))
@@ -70,6 +96,9 @@ describe("memory init project scaffolding", () => {
         .rejects.toThrow();
       await expect(readFile(path.join(memoryRoot, "documents", "braindrive-plus-one", "AGENT.md"), "utf8"))
         .rejects.toThrow();
+      for (const id of ["career", "finance", "fitness", "new-project", "relationships"]) {
+        await scaffoldProjectFiles(rootDir, memoryRoot, id, id, { templateId: id });
+      }
       await expect(readFile(path.join(memoryRoot, "documents", "finance", "index.md"), "utf8"))
         .rejects.toThrow();
       await expect(readFile(path.join(memoryRoot, "documents", "career", "index.md"), "utf8"))
@@ -80,8 +109,30 @@ describe("memory init project scaffolding", () => {
         .rejects.toThrow();
       await expect(readFile(path.join(memoryRoot, "documents", "career", "run-interview.md"), "utf8"))
         .resolves.toContain("# Career Interview");
-      await expect(readFile(path.join(memoryRoot, "documents", "career", "run-planning.md"), "utf8"))
-        .resolves.toContain("# Career Planning");
+      for (const page of ["career", "finance", "fitness", "new-project", "relationships"]) {
+        const interview = await readFile(
+          path.join(memoryRoot, "documents", page, "run-interview.md"),
+          "utf8"
+        );
+        expect(interview).toContain("without routine pre-write confirmation");
+        expect(interview).toContain("announcing the update in the same turn");
+        expect(interview).toContain("ask before treating them as profile memory");
+        expect(interview).not.toContain("ask them to approve before you add those");
+        expect(interview).not.toContain("only on the owner's clear approval");
+        if (page === "career") {
+          expect(interview).toContain("do not ask the owner to approve the corrected playback before writing");
+          expect(interview).toContain("write both **Your Goals** and **Your Plan** in that same turn");
+          expect(interview).toContain("or end with only a revised summary");
+        }
+      }
+      const careerPlanning = await readFile(path.join(memoryRoot, "documents", "career", "run-planning.md"), "utf8");
+      expect(careerPlanning).toContain("# Career Planning");
+      expect(careerPlanning).toContain("translate it into the **Your Journal** conversation");
+      expect(careerPlanning).toContain("they can return when they have an update");
+      expect(careerPlanning).toContain("including wins or blockers");
+      expect(careerPlanning).toContain("summarize relevant journal signals");
+      expect(careerPlanning).toContain("**Your Goals** or **Your Plan**");
+      expect(careerPlanning).toContain("Do not invent a recurring manual checklist, tracking task, or schedule");
       await expect(readFile(path.join(memoryRoot, "documents", "relationships", "run-interview.md"), "utf8"))
         .resolves.toContain("# Relationships Interview");
       await expect(readFile(path.join(memoryRoot, "documents", "relationships", "run-planning.md"), "utf8"))
@@ -156,6 +207,21 @@ describe("memory init project scaffolding", () => {
         .rejects.toThrow();
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves Expert page identities when repairing the Your Agent entry", async () => {
+    const memoryRoot = await mkdtemp(path.join(os.tmpdir(), "memory-init-expert-pages-"));
+    try {
+      const documents = path.join(memoryRoot, "documents");
+      await mkdir(documents);
+      const draft = { id: "c84999eb-b602-4d5b-ab86-997c7053fc63", name: "New page", icon: "folder", expert_instance_id: null };
+      const installed = { id: "7acecdd6-24a0-491f-8058-4a82eb853cae", name: "Fitness", icon: "folder", expert_instance_id: "9851cdfc-f1ba-430c-8d9b-6567592d93e6" };
+      await writeFile(path.join(documents, "projects.json"), JSON.stringify([draft, installed]));
+      await initializeMemoryLayout(path.resolve("."), memoryRoot, { seedStarterSkills: false });
+      expect(await readProjectsManifest(memoryRoot)).toMatchObject([{ id: "your-agent" }, draft, installed]);
+    } finally {
+      await rm(memoryRoot, { recursive: true, force: true });
     }
   });
 

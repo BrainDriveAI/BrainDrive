@@ -3,16 +3,160 @@ vi.mock("./auth-adapter", () => ({
 }));
 
 import {
+  claimEmailCredit,
+  createCreditsCheckout,
+  getEmailCreditCapability,
   getOnboardingStatus,
   getProviderModels,
   importLibraryArchive,
+  refreshEmailCreditStatus,
   restoreMemoryBackup,
   runMemoryBackupNow,
   sendMessage,
+  updateSettings,
   updateMemoryBackupSettings,
   updateProviderCredential,
   type ChatEvent,
 } from "./gateway-adapter";
+
+it("bounds checkout preparation even when the request stalls", async () => {
+  const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+    () => new Promise<Response>(() => {})
+  );
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const result = expect(createCreditsCheckout({ amount: 5, email: "owner@example.test" }))
+      .rejects.toMatchObject({ status: 504, code: "checkout_timeout" });
+
+    await vi.advanceTimersByTimeAsync(35_000);
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[1].signal?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+describe("gateway-adapter email credit calls", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("loads capability without eligibility input", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ available: true, version: "1" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getEmailCreditCapability()).resolves.toEqual({ available: true, version: "1" });
+    expect(fetchMock).toHaveBeenCalledWith("/api/credits/entitlements/capability", {
+      headers: {},
+    });
+  });
+
+  it("sends only the recipient email when explicitly claiming", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          state: "completed",
+          operation_id: "operation-1",
+          applied_cents: 2500,
+          balance: { remaining_usd: 25 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await claimEmailCredit({ email: "recipient@example.com" });
+    expect(fetchMock).toHaveBeenCalledWith("/api/credits/entitlements/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "recipient@example.com" }),
+    });
+    const serialized = JSON.stringify(fetchMock.mock.calls);
+    expect(serialized).not.toContain("api_key");
+    expect(serialized).not.toContain("Authorization");
+    expect(serialized).not.toContain("operation_id");
+  });
+
+  it("refreshes the gateway-persisted operation without accepting an operation or key", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ state: "pending", operation_id: "operation-safe" }), {
+        status: 202,
+        headers: { "content-type": "application/json" },
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(refreshEmailCreditStatus()).resolves.toMatchObject({ state: "pending" });
+    expect(fetchMock).toHaveBeenCalledWith("/api/credits/entitlements/status", {
+      headers: {},
+    });
+  });
+
+  it("preserves additive authoritative settings and activation revision in claim results", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            state: "completed",
+            operation_id: "operation-authoritative",
+            applied_cents: 500,
+            settings: {
+              default_model: "braindrive-models-default",
+              approval_mode: "ask-on-write",
+              active_provider_profile: "braindrive-models",
+              provider_activation_revision: 3,
+              default_provider_profile: "braindrive-models",
+              available_models: ["braindrive-models-default"],
+              provider_profiles: [],
+              braindrive_models_key: null,
+              memory_backup: null,
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+      )
+    );
+
+    await expect(claimEmailCredit({ email: "recipient@example.com" })).resolves.toMatchObject({
+      settings: {
+        active_provider_profile: "braindrive-models",
+        provider_activation_revision: 3,
+      },
+    });
+  });
+
+  it("preserves the safe provider_not_ready code without exposing hidden details", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            error: "Configure this provider before activating it",
+            code: "provider_not_ready",
+          }),
+          { status: 409, headers: { "content-type": "application/json" } }
+        )
+      )
+    );
+
+    await expect(
+      updateSettings({ active_provider_profile: "openrouter" })
+    ).rejects.toMatchObject({
+      status: 409,
+      code: "provider_not_ready",
+      message: "Configure this provider before activating it",
+    });
+  });
+});
 
 function sseResponse(frames: string, headers?: Record<string, string>): Response {
   return new Response(frames, {
@@ -92,6 +236,40 @@ describe("gateway-adapter SSE parsing", () => {
     });
   });
 
+  it("emits one content-free timing event when the first text delta is parsed", async () => {
+    (window as Window & { __BRAINDRIVE_CHAT_TIMING__?: boolean }).__BRAINDRIVE_CHAT_TIMING__ = true;
+    (window as Window & { __BRAINDRIVE_CHAT_TIMING_ID__?: string }).__BRAINDRIVE_CHAT_TIMING_ID__ =
+      "12345678-1234-1234-1234-123456789abc";
+    const timingEvents: Array<Record<string, unknown>> = [];
+    const listener = (event: Event) => {
+      timingEvents.push((event as CustomEvent<Record<string, unknown>>).detail);
+    };
+    window.addEventListener("braindrive:host-chat-timing", listener);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => sseResponse([
+        "event: text-delta", 'data: {"delta":"first private text"}', "",
+        "event: text-delta", 'data: {"delta":"second private text"}', "",
+        "event: done", 'data: {"finish_reason":"stop"}', "",
+      ].join("\n")))
+    );
+
+    try {
+      const events = await collectEvents(sendMessage(null, "hi"));
+      expect(events).toHaveLength(3);
+      expect(timingEvents).toHaveLength(1);
+      expect(timingEvents[0]).toMatchObject({
+        phase: "client_parsed_delta", timing_id: "12345678-1234-1234-1234-123456789abc",
+      });
+      expect(typeof timingEvents[0]?.at).toBe("number");
+      expect(JSON.stringify(timingEvents)).not.toContain("private text");
+    } finally {
+      window.removeEventListener("braindrive:host-chat-timing", listener);
+      delete (window as Window & { __BRAINDRIVE_CHAT_TIMING__?: boolean }).__BRAINDRIVE_CHAT_TIMING__;
+      delete (window as Window & { __BRAINDRIVE_CHAT_TIMING_ID__?: string }).__BRAINDRIVE_CHAT_TIMING_ID__;
+    }
+  });
+
   it("exposes context-window warnings from response headers", async () => {
     const onContextWarning = vi.fn();
     vi.stubGlobal(
@@ -132,6 +310,20 @@ describe("gateway-adapter SSE parsing", () => {
       managed: true,
       message: "This session is getting long.",
     });
+  });
+
+  it("shows a context notice during a tool continuation and keeps streaming", async () => {
+    const onContextWarning = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async () => sseResponse([
+      "event: tool-result", 'data: {"id":"read-1","status":"ok","output":{}}', "",
+      "event: context_notice", 'data: {"action":"omitted","omitted_turn_count":1,"message":"Earlier turns were left out."}', "",
+      "event: text-delta", 'data: {"delta":"Here is the result."}', "",
+      "event: done", 'data: {"finish_reason":"stop"}', "",
+    ].join("\n"))));
+
+    const events = await collectEvents(sendMessage(null, "Continue", { onContextWarning }));
+    expect(onContextWarning).toHaveBeenCalledExactlyOnceWith({ managed: true, message: "Earlier turns were left out." });
+    expect(events.map((event) => event.type)).toEqual(["tool-result", "text-delta", "done"]);
   });
 });
 

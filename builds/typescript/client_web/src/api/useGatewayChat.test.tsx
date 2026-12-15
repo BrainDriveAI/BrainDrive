@@ -227,8 +227,97 @@ describe("useGatewayChat", () => {
     expect(result.current.error?.message).toBe("Provider unavailable");
     expect(result.current.errorCode).toBe("provider_error");
     expect(result.current.messages).toEqual([
-      { id: "message-1", role: "user", content: "Hello" }
+      { id: "message-1", role: "user", content: "Hello" },
+      {
+        id: "message-2",
+        role: "assistant",
+        content: "The request did not complete, and I could not confirm that the requested work was saved. Recovery action: retry the save request and wait for confirmation before continuing.",
+      },
     ]);
+  });
+
+  it("adds an honest recovery response when the stream fails after a confirmed save", async () => {
+    sendMessageMock.mockImplementation(() =>
+      (async function* failingStream() {
+        yield {
+          type: "tool-call",
+          id: "save-call",
+          name: "memory_write",
+          input: { path: "current-conversation/owner-context.md" },
+        } as ChatEvent;
+        yield {
+          type: "tool-result",
+          id: "save-call",
+          status: "ok",
+          output: { path: "current-conversation/owner-context.md" },
+        } as ChatEvent;
+        throw new TypeError("Failed to fetch");
+      })()
+    );
+
+    const { result } = renderHook(() => useGatewayChat());
+
+    act(() => {
+      result.current.append("Save this and continue after the next request fails.");
+    });
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+
+    expect(result.current.messages).toEqual([
+      { id: "message-1", role: "user", content: "Save this and continue after the next request fails." },
+      {
+        id: "message-2",
+        role: "assistant",
+        content: "The requested preparation was saved successfully. The follow-up request did not complete, so I cannot confirm any changes from that failed request. Recovery action: retry the failed request or continue from the saved work.",
+      },
+    ]);
+    expect(result.current.error?.message).toBe("Failed to fetch");
+  });
+
+  it("carries confirmed saved work into a later failed request", async () => {
+    sendMessageMock
+      .mockImplementationOnce(() =>
+        streamEvents([
+          {
+            type: "tool-call",
+            id: "save-call",
+            name: "memory_write",
+            input: { path: "current-conversation/owner-context.md" },
+          },
+          {
+            type: "tool-result",
+            id: "save-call",
+            status: "ok",
+            output: { path: "current-conversation/owner-context.md" },
+          },
+          { type: "done", finish_reason: "stop", conversation_id: "conv-1" },
+        ])
+      )
+      .mockImplementationOnce(() =>
+        (async function* failedFollowUp() {
+          throw new TypeError("Failed to fetch");
+        })()
+      );
+
+    const { result } = renderHook(() => useGatewayChat());
+
+    act(() => {
+      result.current.append("Save the owner context.");
+    });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    act(() => {
+      result.current.append("Continue after the next request fails.");
+    });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(result.current.messages.at(-1)).toEqual({
+      id: "message-4",
+      role: "assistant",
+      content: "The requested preparation was saved successfully. The follow-up request did not complete, so I cannot confirm any changes from that failed request. Recovery action: retry the failed request or continue from the saved work.",
+    });
   });
 
   it("stores context overflow error code for overflow-specific UI actions", async () => {
@@ -253,6 +342,26 @@ describe("useGatewayChat", () => {
     });
 
     expect(result.current.errorCode).toBe("context_overflow");
+  });
+
+  it("keeps text on either side of a page-work receipt in stream order", async () => {
+    sendMessageMock.mockImplementation(() => streamEvents([
+      { type: "text-delta", delta: "Before the save." },
+      { type: "tool-call", id: "journal-write", name: "memory_append_page_journal", input: {} },
+      { type: "tool-result", id: "journal-write", status: "ok",
+        output: { page_change: { page: "Finance", document: "Your Journal", change: "Saved a check-in." } } },
+      { type: "text-delta", delta: "After the save." },
+      { type: "done", finish_reason: "stop", conversation_id: "save-chat" },
+    ]));
+    const { result } = renderHook(() => useGatewayChat());
+    act(() => result.current.append("Save a check-in."));
+
+    await waitFor(() => expect(result.current.messages.map(({ role, content }) => [role, content])).toEqual([
+      ["user", "Save a check-in."],
+      ["assistant", "Before the save."],
+      ["notice", "Saved a check-in."],
+      ["assistant", "After the save."],
+    ]));
   });
 
   it("stores context warning metadata passed from the gateway adapter", async () => {
@@ -294,7 +403,7 @@ describe("useGatewayChat", () => {
     });
   });
 
-  it("auto-approves approval requests during streaming", async () => {
+  it("presents each approval request without sending an automatic decision", async () => {
     sendMessageMock.mockImplementation(() =>
       streamEvents([
         {
@@ -330,10 +439,136 @@ describe("useGatewayChat", () => {
       expect(result.current.isLoading).toBe(false);
     });
 
-    expect(submitApprovalDecisionMock).toHaveBeenCalledWith("apr-1", "approved");
+    expect(submitApprovalDecisionMock).not.toHaveBeenCalled();
     expect(result.current.pendingApprovals).toEqual([]);
     expect(result.current.activity.some((item) => item.type === "approval-request")).toBe(true);
     expect(result.current.activity.some((item) => item.type === "approval-result")).toBe(true);
+  });
+
+  it("dismisses a pending review when the owner stops the current turn", async () => {
+    sendMessageMock.mockImplementation(() => streamEvents([{
+      type: "approval-request",
+      request_id: "pending-work",
+      tool_name: "memory_write",
+      summary: "Save a fixture note.",
+    }]));
+    const { result } = renderHook(() => useGatewayChat());
+    act(() => result.current.append("Save the note."));
+    await waitFor(() => expect(result.current.pendingApprovals).toHaveLength(1));
+    act(() => result.current.stop());
+    expect(result.current.pendingApprovals).toEqual([]);
+    expect(submitApprovalDecisionMock).not.toHaveBeenCalled();
+  });
+
+  it("shows a host outcome when the Expert instruction change is declined", async () => {
+    sendMessageMock.mockImplementation(() => streamEvents([
+      { type: "approval-request", request_id: "change-review", tool_name: "expert_change_instructions", summary: "Review this exact edit." },
+      { type: "approval-result", request_id: "change-review", decision: "denied" },
+      { type: "done", finish_reason: "stop", conversation_id: "expert-chat" },
+    ]));
+    const { result } = renderHook(() => useGatewayChat({ projectId: "fixture-page" }));
+    act(() => result.current.append("Update the instructions."));
+
+    await waitFor(() => expect(result.current.messages).toContainEqual(expect.objectContaining({
+      role: "notice", label: "Expert review outcome", content: "The instructions change was declined.",
+    })));
+    expect(result.current.pendingApprovals).toEqual([]);
+  });
+
+  it("places a confirmed instructions change in the current turn", async () => {
+    sendMessageMock.mockImplementation(() => streamEvents([
+      { type: "tool-call", id: "edit", name: "expert_change_instructions", input: {} },
+      { type: "tool-result", id: "edit", status: "ok", output: { page_id: "fixture-page", updated: "Keep the first step brief." } },
+      { type: "text-delta", delta: "We can use that next time." },
+      { type: "done", finish_reason: "stop", conversation_id: "expert-chat" },
+    ]));
+    const { result } = renderHook(() => useGatewayChat({ projectId: "fixture-page" }));
+    act(() => result.current.append("Update the instructions."));
+
+    await waitFor(() => expect(result.current.messages.map(({ role, content }) => [role, content])).toEqual([
+      ["user", "Update the instructions."],
+      ["notice", "Updated: Keep the first step brief."],
+      ["assistant", "We can use that next time."],
+    ]));
+  });
+
+  it("waits for the owner's decision before saving an Expert draft", async () => {
+    sendMessageMock.mockImplementation(() => streamEvents([{
+      type: "approval-request",
+      request_id: "expert-preview",
+      tool_name: "expert_save_draft",
+      summary: "Read the exact draft before saving.",
+    }]));
+    const { result } = renderHook(() => useGatewayChat());
+    act(() => result.current.append("Write my Expert now."));
+    await waitFor(() => expect(result.current.pendingApprovals).toHaveLength(1));
+    expect(submitApprovalDecisionMock).not.toHaveBeenCalled();
+    await act(() => result.current.resolveApproval("expert-preview", "denied"));
+    expect(submitApprovalDecisionMock).toHaveBeenCalledWith("expert-preview", "denied");
+  });
+
+  it("keeps the save review visible when the draft gets its saved conversation ID", async () => {
+    let finishTurn!: () => void;
+    const ownerResponded = new Promise<void>((resolve) => { finishTurn = resolve; });
+    sendMessageMock.mockImplementation(async function* () {
+      yield { type: "approval-request", request_id: "draft-review", conversation_id: "created-chat",
+        tool_name: "expert_save_draft", summary: "Review this Expert." };
+      await ownerResponded;
+      yield { type: "text-delta", delta: "The draft is ready.", conversation_id: "created-chat" };
+      yield { type: "done", conversation_id: "created-chat", finish_reason: "stop" };
+    });
+    const { result, rerender } = renderHook<ReturnType<typeof useGatewayChat>, { conversationId: string | null }>(
+      ({ conversationId }) =>
+        useGatewayChat({ conversationId, draftKey: "create-page", projectId: "create-page" }),
+      { initialProps: { conversationId: null } },
+    );
+
+    act(() => result.current.append("Write my Expert now."));
+    await waitFor(() => expect(result.current.pendingApprovals).toHaveLength(1));
+    rerender({ conversationId: "created-chat" });
+
+    expect(result.current.isLoading).toBe(true);
+    expect(result.current.pendingApprovals[0]?.requestId).toBe("draft-review");
+    expect(submitApprovalDecisionMock).not.toHaveBeenCalled();
+    await act(() => result.current.resolveApproval("draft-review", "approved"));
+    expect(submitApprovalDecisionMock).toHaveBeenCalledWith("draft-review", "approved");
+
+    finishTurn();
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.messages.map((message) => message.content)).toEqual([
+      "Write my Expert now.", "The draft is ready.",
+    ]);
+  });
+
+  it.each([
+    ["ok", "expert-page", true],
+    ["denied", "expert-page", false],
+    ["ok", "different-page", false],
+  ] as const)("uses the confirmed Expert save result (%s, %s)", async (status, resultPage, confirmed) => {
+    let finishTurn!: () => void;
+    const pendingFinish = new Promise<void>((resolve) => { finishTurn = resolve; });
+    sendMessageMock.mockImplementation(async function* () {
+      yield { type: "tool-call", id: "draft-save", name: "expert_save_draft", input: {} } as const;
+      yield { type: "tool-result", id: "draft-save", status, output: { saved: true, page_id: resultPage } } as const;
+      await pendingFinish;
+      yield { type: "text-delta", delta: "Your Expert draft is ready for review." } as const;
+      yield { type: "done", conversation_id: "expert-chat", finish_reason: "stop" } as const;
+    });
+    const onExpertDraftSaved = vi.fn();
+    const { result } = renderHook(() => useGatewayChat({ projectId: "expert-page", onExpertDraftSaved }));
+    act(() => result.current.append("Draft my Expert."));
+    if (confirmed) {
+      await waitFor(() => expect(onExpertDraftSaved).toHaveBeenCalledWith("expert-page"));
+      expect(result.current.isLoading).toBe(true);
+      expect(result.current.messages.map(({ role, content }) => [role, content])).toEqual([
+        ["user", "Draft my Expert."],
+        ["notice", "Your Expert is saved."],
+      ]);
+    }
+    finishTurn();
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(onExpertDraftSaved).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+    expect(result.current.messages.some((message) => message.role === "assistant")).toBe(!confirmed);
   });
 
   it("handles /skills slash command without invoking message streaming", async () => {
@@ -413,7 +648,7 @@ describe("useGatewayChat", () => {
     expect(result.current.messages[1]?.content).toBe("Project skills updated:\n- plan");
   });
 
-  it("clears transient chat runtime state when credentials are refreshed", async () => {
+  it("clears transient chat runtime state when an explicit runtime reset is requested", async () => {
     sendMessageMock.mockImplementation(() =>
       streamEvents([
         {

@@ -783,12 +783,44 @@ fn validate_external_url(url: &str) -> Result<(), String> {
     }
 
     let lower_url = url.to_ascii_lowercase();
-    let has_allowed_scheme = lower_url.starts_with("https://") || lower_url.starts_with("http://");
+    let has_allowed_scheme = lower_url.starts_with("https://")
+        || lower_url.starts_with("http://")
+        || lower_url.starts_with("mailto:");
     if !has_allowed_scheme || url.chars().any(char::is_control) {
-        return Err("only http and https URLs can be opened externally".to_string());
+        return Err("only HTTP, HTTPS and mailto URLs can be opened externally".to_string());
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod external_url_tests {
+    use super::validate_external_url;
+
+    #[test]
+    fn desktop_accepts_web_and_email_addresses() {
+        for address in [
+            "http://example.test/guide",
+            "https://example.test/guide",
+            "mailto:workshop@example.test?subject=Cabinet%20inventory",
+        ] {
+            assert!(validate_external_url(address).is_ok(), "{address}");
+        }
+    }
+
+    #[test]
+    fn desktop_rejects_other_schemes_and_control_characters() {
+        for address in [
+            "javascript:void(0)",
+            "data:text/plain,sample",
+            "file:///sample.md",
+            "workshop:inventory",
+            "//example.test/guide",
+            "mailto:workshop@example.test\n",
+        ] {
+            assert!(validate_external_url(address).is_err(), "{address}");
+        }
+    }
 }
 
 fn start_runtime(app: &tauri::AppHandle) -> Result<RuntimeStartup, String> {

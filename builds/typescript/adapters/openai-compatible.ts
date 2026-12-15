@@ -1,5 +1,8 @@
-import type { AdapterConfig, GatewayEngineRequest, ToolDefinition } from "../contracts.js";
+import type { AdapterConfig, ToolDefinition } from "../contracts.js";
+import type { ModelCompletionRequest } from "./base.js";
+import { derivedContextMessages } from "../context-budget.js";
 import type { AdapterRuntimeSecrets } from "./index.js";
+import { auditLog } from "../logger.js";
 import type {
   CostMetadata,
   ModelAdapter,
@@ -124,16 +127,21 @@ type ProviderErrorPayload = {
   };
 };
 
+const STREAM_INTERRUPTION_MAX_RETRIES = 1;
+
+class ProviderStreamResponseError extends Error {}
+
 export class OpenAICompatibleAdapter implements ModelAdapter {
   constructor(
     private readonly config: AdapterConfig,
     private readonly runtimeSecrets?: AdapterRuntimeSecrets
   ) {}
 
-  async listModels(): Promise<ProviderModel[]> {
+  async listModels(signal?: AbortSignal): Promise<ProviderModel[]> {
     const apiKey = this.runtimeSecrets?.apiKey ?? process.env[this.config.api_key_env] ?? "";
     const response = await fetch(`${this.config.base_url}/models`, {
       method: "GET",
+      ...(signal ? { signal } : {}),
       headers: {
         ...(apiKey.length > 0 ? { authorization: `Bearer ${apiKey}` } : {}),
       },
@@ -153,7 +161,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
   }
 
   async complete(
-    request: GatewayEngineRequest,
+    request: ModelCompletionRequest,
     tools: ToolDefinition[],
     options?: ModelAdapterCallOptions
   ): Promise<ModelResponse> {
@@ -212,7 +220,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
   }
 
   async *completeStream(
-    request: GatewayEngineRequest,
+    request: ModelCompletionRequest,
     tools: ToolDefinition[],
     options?: ModelAdapterCallOptions
   ): AsyncIterable<ModelStreamChunk> {
@@ -240,200 +248,303 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
       options.promptAudit.modelCall
     );
 
-    const response = await fetch(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-    });
-
-    const contentType = response.headers.get("content-type") ?? "";
-    if (!response.ok) {
-      const payload = await parseProviderPayload(response);
-      await options?.promptAudit?.recorder.append(
-        "prompt_audit.provider_response",
-        {
-          provider: this.config.provider_id ?? "openai-compatible",
-          model: payload.model ?? this.config.model,
-          status_code: response.status,
-          content_type: contentType,
-          finish_reason: payload.choices?.[0]?.finish_reason ?? null,
-          usage: normalizeUsage(payload.usage),
-          cost: normalizeCost(payload.usage),
-          ...(options.promptAudit.recorder.preferences.include_provider_response
-            ? { provider_response_body: payload }
-            : { provider_response_body: "[OMITTED_BY_PREFERENCE]" }),
-        },
-        options.promptAudit.modelCall
-      );
-      throw new Error(formatProviderFailure(response.status, payload));
-    }
-
-    if (!contentType.includes("text/event-stream")) {
-      const payload = await parseProviderPayload(response);
-      const fallback = toModelResponse(payload);
-      await options?.promptAudit?.recorder.append(
-        "prompt_audit.provider_response",
-        {
-          provider: this.config.provider_id ?? "openai-compatible",
-          model: payload.model ?? this.config.model,
-          status_code: response.status,
-          content_type: contentType,
-          finish_reason: fallback.finishReason,
-          usage: fallback.usage ?? null,
-          cost: fallback.cost ?? { status: "unavailable" },
-          reconstructed_response: fallback,
-          ...(options.promptAudit.recorder.preferences.include_provider_response
-            ? { provider_response_body: payload }
-            : { provider_response_body: "[OMITTED_BY_PREFERENCE]" }),
-        },
-        options.promptAudit.modelCall
-      );
-      yield {
-        type: "final",
-        response: fallback,
-      };
-      return;
-    }
-
-    let assistantText = "";
-    let finishReason = "completed";
-    let usage: TokenUsage | undefined;
-    let cost: CostMetadata | undefined;
-    let providerModel: string | undefined;
-    const rawStreamChunks: string[] = [];
-    const toolCallBuilders = new Map<number, { id: string; name: string; args: string }>();
-
-    for await (const data of parseProviderSSE(response)) {
-      if (data === "[DONE]") {
-        break;
+    for (let attempt = 0; attempt <= STREAM_INTERRUPTION_MAX_RETRIES; attempt += 1) {
+      const providerRequestStartedAt = performance.now();
+      if (process.env.BRAINDRIVE_CHAT_TIMING === "1") {
+        auditLog("chat_timing.provider_request_started", {
+          correlation_id: request.metadata.correlation_id,
+          attempt: attempt + 1,
+        });
+      }
+      const response = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+      const providerResponseHeadersAt = performance.now();
+      if (process.env.BRAINDRIVE_CHAT_TIMING === "1") {
+        auditLog("chat_timing.provider_response_headers", {
+          correlation_id: request.metadata.correlation_id,
+          attempt: attempt + 1,
+          request_to_headers_ms: Number((providerResponseHeadersAt - providerRequestStartedAt).toFixed(2)),
+        });
       }
 
-      if (options?.promptAudit?.recorder.detail === "verbose") {
-        rawStreamChunks.push(data);
-      }
-
-      let chunk: OpenAIStreamChunk;
-      try {
-        chunk = JSON.parse(data) as OpenAIStreamChunk;
-      } catch {
-        continue;
-      }
-
-      if (chunk.error?.message) {
+      const contentType = response.headers.get("content-type") ?? "";
+      if (!response.ok) {
+        const payload = await parseProviderPayload(response);
         await options?.promptAudit?.recorder.append(
           "prompt_audit.provider_response",
           {
             provider: this.config.provider_id ?? "openai-compatible",
-            model: chunk.model ?? this.config.model,
+            model: payload.model ?? this.config.model,
             status_code: response.status,
             content_type: contentType,
-            provider_error: chunk.error,
-            ...(rawStreamChunks.length > 0 ? { raw_stream_chunks: rawStreamChunks } : {}),
+            finish_reason: payload.choices?.[0]?.finish_reason ?? null,
+            usage: normalizeUsage(payload.usage),
+            cost: normalizeCost(payload.usage),
+            ...(options.promptAudit.recorder.preferences.include_provider_response
+              ? { provider_response_body: payload }
+              : { provider_response_body: "[OMITTED_BY_PREFERENCE]" }),
           },
           options.promptAudit.modelCall
         );
-        throw new Error(formatProviderFailure(502, { error: chunk.error }));
+        throw new Error(formatProviderFailure(response.status, payload));
       }
 
-      if (chunk.model) {
-        providerModel = chunk.model;
+      if (!contentType.includes("text/event-stream")) {
+        const payload = await parseProviderPayload(response);
+        const fallback = toModelResponse(payload);
+        await options?.promptAudit?.recorder.append(
+          "prompt_audit.provider_response",
+          {
+            provider: this.config.provider_id ?? "openai-compatible",
+            model: payload.model ?? this.config.model,
+            status_code: response.status,
+            content_type: contentType,
+            finish_reason: fallback.finishReason,
+            usage: fallback.usage ?? null,
+            cost: fallback.cost ?? { status: "unavailable" },
+            reconstructed_response: fallback,
+            ...(options.promptAudit.recorder.preferences.include_provider_response
+              ? { provider_response_body: payload }
+              : { provider_response_body: "[OMITTED_BY_PREFERENCE]" }),
+          },
+          options.promptAudit.modelCall
+        );
+        yield {
+          type: "final",
+          response: fallback,
+        };
+        return;
       }
-      if (chunk.usage) {
-        usage = normalizeUsage(chunk.usage);
-        cost = normalizeCost(chunk.usage);
-      }
 
-      for (const choice of chunk.choices ?? []) {
-        if (choice.finish_reason) {
-          finishReason = choice.finish_reason;
-        }
-
-        const delta = choice.delta;
-        if (!delta) {
-          continue;
-        }
-
-        const textDelta = normalizeAssistantText(delta.content);
-        if (textDelta.length > 0) {
-          assistantText += textDelta;
-          yield {
-            type: "text-delta",
-            delta: textDelta,
-          };
-        }
-
-        for (const toolCallDelta of delta.tool_calls ?? []) {
-          const index = typeof toolCallDelta.index === "number" ? toolCallDelta.index : 0;
-          const current = toolCallBuilders.get(index) ?? {
-            id: toolCallDelta.id ?? crypto.randomUUID(),
-            name: "",
-            args: "",
-          };
-
-          if (toolCallDelta.id) {
-            current.id = toolCallDelta.id;
+      let streamedTextInAttempt = false;
+      try {
+        let parsed: ParsedProviderStream | undefined;
+        let providerFirstDeltaTimed = false;
+        for await (const streamEvent of readProviderStream(response, contentType, this.config.model, options, () => {
+          if (providerFirstDeltaTimed || process.env.BRAINDRIVE_CHAT_TIMING !== "1") return;
+          providerFirstDeltaTimed = true;
+          auditLog("chat_timing.provider_first_delta", {
+            correlation_id: request.metadata.correlation_id,
+            attempt: attempt + 1,
+            request_to_headers_ms: Number((providerResponseHeadersAt - providerRequestStartedAt).toFixed(2)),
+            headers_to_first_delta_ms: Number((performance.now() - providerResponseHeadersAt).toFixed(2)),
+            request_to_first_delta_ms: Number((performance.now() - providerRequestStartedAt).toFixed(2)),
+          });
+        })) {
+          if (streamEvent.type === "text-delta") {
+            streamedTextInAttempt = true;
+            yield streamEvent;
+            continue;
           }
-          if (toolCallDelta.function?.name) {
-            current.name = toolCallDelta.function.name;
-          }
-          if (toolCallDelta.function?.arguments) {
-            current.args += toolCallDelta.function.arguments;
-          }
-
-          toolCallBuilders.set(index, current);
+          parsed = streamEvent.parsed;
         }
-      }
-    }
-
-    yield {
-      type: "final",
-      response: {
-        assistantText,
-        toolCalls: [...toolCallBuilders.entries()]
-          .sort((left, right) => left[0] - right[0])
-          .map(([, toolCall]) => ({
-            id: toolCall.id,
-            name: toolCall.name.length > 0 ? toolCall.name : "unknown_tool",
-            input: parseToolArguments(toolCall.args),
-          })),
-        finishReason,
-        ...(usage ? { usage } : {}),
-        cost: cost ?? { status: "unavailable" },
-      },
-    };
-    await options?.promptAudit?.recorder.append(
-      "prompt_audit.provider_response",
-      {
-        provider: this.config.provider_id ?? "openai-compatible",
-        model: providerModel ?? this.config.model,
-        status_code: response.status,
-        content_type: contentType,
-        finish_reason: finishReason,
-        usage: usage ?? null,
-        cost: cost ?? { status: "unavailable" },
-        reconstructed_response: {
-          assistantText,
-          toolCalls: [...toolCallBuilders.entries()]
+        if (!parsed) {
+          throw new Error("Provider stream ended without a completion result");
+        }
+        const reconstructedResponse: ModelResponse = {
+          assistantText: parsed.assistantText,
+          toolCalls: parsed.toolCallBuilders
             .sort((left, right) => left[0] - right[0])
             .map(([, toolCall]) => ({
               id: toolCall.id,
               name: toolCall.name.length > 0 ? toolCall.name : "unknown_tool",
               input: parseToolArguments(toolCall.args),
             })),
-          finishReason,
-          ...(usage ? { usage } : {}),
-          cost: cost ?? { status: "unavailable" },
-        },
-        ...(rawStreamChunks.length > 0 ? { raw_stream_chunks: rawStreamChunks } : {}),
-      },
-      options?.promptAudit?.modelCall
-    );
+          finishReason: parsed.finishReason,
+          ...(parsed.usage ? { usage: parsed.usage } : {}),
+          cost: parsed.cost ?? { status: "unavailable" },
+        };
+
+        await options?.promptAudit?.recorder.append(
+          "prompt_audit.provider_response",
+          {
+            provider: this.config.provider_id ?? "openai-compatible",
+            model: parsed.providerModel ?? this.config.model,
+            status_code: response.status,
+            content_type: contentType,
+            finish_reason: parsed.finishReason,
+            usage: parsed.usage ?? null,
+            cost: parsed.cost ?? { status: "unavailable" },
+            reconstructed_response: reconstructedResponse,
+            ...(parsed.rawStreamChunks.length > 0
+              ? { raw_stream_chunks: parsed.rawStreamChunks }
+              : {}),
+          },
+          options?.promptAudit?.modelCall
+        );
+
+        yield {
+          type: "final",
+          response: reconstructedResponse,
+        };
+        return;
+      } catch (error) {
+        if (streamedTextInAttempt || attempt >= STREAM_INTERRUPTION_MAX_RETRIES || !isRetryableStreamInterruption(error)) {
+          throw error;
+        }
+
+        await options?.promptAudit?.recorder.append(
+          "prompt_audit.stream_retry",
+          {
+            provider: this.config.provider_id ?? "openai-compatible",
+            model: this.config.model,
+            reason: error instanceof Error ? error.message : "stream interruption",
+            attempt: attempt + 1,
+            max_retries: STREAM_INTERRUPTION_MAX_RETRIES,
+            buffered_text_discarded: true,
+          },
+          options?.promptAudit?.modelCall
+        );
+      }
+    }
   }
+}
+
+type ParsedProviderStream = {
+  assistantText: string;
+  finishReason: string;
+  usage?: TokenUsage;
+  cost?: CostMetadata;
+  providerModel?: string;
+  rawStreamChunks: string[];
+  toolCallBuilders: Array<[number, { id: string; name: string; args: string }] >;
+};
+
+type ProviderStreamEvent =
+  | { type: "text-delta"; delta: string }
+  | { type: "complete"; parsed: ParsedProviderStream };
+
+async function* readProviderStream(
+  response: Response,
+  contentType: string,
+  configuredModel: string,
+  options?: ModelAdapterCallOptions,
+  onFirstTextDelta?: () => void,
+): AsyncGenerator<ProviderStreamEvent> {
+  let assistantText = "";
+  let finishReason = "completed";
+  let usage: TokenUsage | undefined;
+  let cost: CostMetadata | undefined;
+  let providerModel: string | undefined;
+  const rawStreamChunks: string[] = [];
+  const toolCallBuilders = new Map<number, { id: string; name: string; args: string }>();
+
+  for await (const data of parseProviderSSE(response)) {
+    if (data === "[DONE]") {
+      break;
+    }
+
+    if (options?.promptAudit?.recorder.detail === "verbose") {
+      rawStreamChunks.push(data);
+    }
+
+    let chunk: OpenAIStreamChunk;
+    try {
+      chunk = JSON.parse(data) as OpenAIStreamChunk;
+    } catch {
+      continue;
+    }
+
+    if (chunk.error?.message) {
+      await options?.promptAudit?.recorder.append(
+        "prompt_audit.provider_response",
+        {
+          provider: "openai-compatible",
+          model: chunk.model ?? configuredModel,
+          status_code: response.status,
+          content_type: contentType,
+          provider_error: chunk.error,
+          ...(rawStreamChunks.length > 0 ? { raw_stream_chunks: rawStreamChunks } : {}),
+        },
+        options.promptAudit.modelCall
+      );
+      throw new ProviderStreamResponseError(formatProviderFailure(502, { error: chunk.error }));
+    }
+
+    if (chunk.model) {
+      providerModel = chunk.model;
+    }
+    if (chunk.usage) {
+      usage = normalizeUsage(chunk.usage);
+      cost = normalizeCost(chunk.usage);
+    }
+
+    for (const choice of chunk.choices ?? []) {
+      if (choice.finish_reason) {
+        finishReason = choice.finish_reason;
+      }
+
+      const delta = choice.delta;
+      if (!delta) {
+        continue;
+      }
+
+      const textDelta = normalizeAssistantText(delta.content);
+      if (textDelta.length > 0) {
+        assistantText += textDelta;
+        onFirstTextDelta?.();
+        yield { type: "text-delta", delta: textDelta };
+      }
+
+      for (const toolCallDelta of delta.tool_calls ?? []) {
+        const index = typeof toolCallDelta.index === "number" ? toolCallDelta.index : 0;
+        const current = toolCallBuilders.get(index) ?? {
+          id: toolCallDelta.id ?? crypto.randomUUID(),
+          name: "",
+          args: "",
+        };
+
+        if (toolCallDelta.id) {
+          current.id = toolCallDelta.id;
+        }
+        if (toolCallDelta.function?.name) {
+          current.name = toolCallDelta.function.name;
+        }
+        if (toolCallDelta.function?.arguments) {
+          current.args += toolCallDelta.function.arguments;
+        }
+
+        toolCallBuilders.set(index, current);
+      }
+    }
+  }
+
+  yield {
+    type: "complete",
+    parsed: {
+      assistantText,
+      finishReason,
+      ...(usage ? { usage } : {}),
+      ...(cost ? { cost } : {}),
+      ...(providerModel ? { providerModel } : {}),
+      rawStreamChunks,
+      toolCallBuilders: [...toolCallBuilders.entries()],
+    },
+  };
+}
+
+function isRetryableStreamInterruption(error: unknown): boolean {
+  if (error instanceof ProviderStreamResponseError || !(error instanceof Error)) {
+    return false;
+  }
+
+  const message = error.message.toLowerCase();
+  return [
+    "terminated",
+    "premature",
+    "econnreset",
+    "socket",
+    "fetch failed",
+    "network",
+  ].some((marker) => message.includes(marker));
 }
 
 function buildChatCompletionBody(
   model: string,
-  request: GatewayEngineRequest,
+  request: ModelCompletionRequest,
   tools: ToolDefinition[],
   stream: boolean
 ): {
@@ -450,10 +561,14 @@ function buildChatCompletionBody(
   }>;
   tool_choice?: "auto";
 } {
+  const systemCount = request.messages[0]?.role === "system" ? 1 : 0;
+  const messages = request.context_data?.length
+    ? [...request.messages.slice(0, systemCount), ...derivedContextMessages(request.context_data), ...request.messages.slice(systemCount)]
+    : request.messages;
   return {
     model,
     stream,
-    messages: request.messages.map<OpenAIMessage>((message) => ({
+    messages: messages.map<OpenAIMessage>((message) => ({
       role: message.role,
       content: message.content,
       ...(message.role === "tool" && message.tool_call_id ? { tool_call_id: message.tool_call_id } : {}),

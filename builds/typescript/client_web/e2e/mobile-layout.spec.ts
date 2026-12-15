@@ -4,9 +4,8 @@ import { loginAsLocalUser, visibleComposer, visibleSendButton } from "./helpers"
 // These tests run against the mobile-chrome and mobile-safari projects
 // defined in playwright.config.ts (Pixel 7 / iPhone 14 viewports).
 //
-// NOTE: The gateway must be running on localhost:3000 for chat messages to
-// actually round-trip. Layout assertions work without it, but tests that
-// send messages and wait for AI responses will time out.
+// The package command supplies disposable MCP/gateway/Vite processes and an
+// initialized synthetic local account through the isolated E2E runner.
 
 test.describe("Mobile layout regression", () => {
   test.beforeEach(async ({ page, isMobile }) => {
@@ -27,6 +26,60 @@ test.describe("Mobile layout regression", () => {
     const headerBox = await menuButton.boundingBox();
     expect(headerBox).toBeTruthy();
     expect(headerBox!.y).toBeLessThan(100);
+  });
+
+  test("mobile page has no horizontal overflow and primary controls stay reachable", async ({ page }) => {
+    const viewport = page.viewportSize()!;
+    const menuButton = page.getByRole("button", { name: "Open navigation menu" });
+    const composer = visibleComposer(page);
+    const sendButton = visibleSendButton(page);
+
+    await expect(menuButton).toBeVisible();
+    await expect(composer).toBeVisible();
+    await expect(sendButton).toBeVisible();
+    await expect(page.getByText("AI can make mistakes. Check important info.", { exact: true }).filter({ visible: true })).toBeVisible();
+    const dimensions = await page.evaluate(() => ({
+      viewportWidth: document.documentElement.clientWidth,
+      pageWidth: document.documentElement.scrollWidth,
+    }));
+    expect(dimensions.pageWidth).toBeLessThanOrEqual(dimensions.viewportWidth);
+
+    const menuBox = await menuButton.boundingBox();
+    const composerBox = await composer.boundingBox();
+    const sendBox = await sendButton.boundingBox();
+    expect(menuBox!.x).toBeGreaterThanOrEqual(0);
+    expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(viewport.width);
+    expect(composerBox!.x).toBeGreaterThanOrEqual(0);
+    expect(composerBox!.x + composerBox!.width).toBeLessThanOrEqual(viewport.width);
+    expect(sendBox!.x).toBeGreaterThanOrEqual(0);
+    expect(sendBox!.x + sendBox!.width).toBeLessThanOrEqual(viewport.width);
+  });
+
+  test("first Page screen shows a readable empty state with controls inside the viewport", async ({ page }) => {
+    const viewport = page.viewportSize()!;
+    const heading = page.getByRole("heading", { name: "Welcome to BrainDrive" });
+    const description = page.getByText(/Pick something on your mind right now/);
+    const composer = visibleComposer(page);
+    const sendButton = visibleSendButton(page);
+
+    await expect(heading).toBeVisible();
+    await expect(description).toBeVisible();
+    await expect(composer).toBeVisible();
+    await expect(sendButton).toBeVisible();
+    const dimensions = await page.evaluate(() => ({
+      viewportWidth: document.documentElement.clientWidth,
+      pageWidth: document.documentElement.scrollWidth,
+    }));
+    expect(dimensions.pageWidth).toBeLessThanOrEqual(dimensions.viewportWidth);
+
+    for (const element of [heading, description, composer, sendButton]) {
+      const box = await element.boundingBox();
+      expect(box).toBeTruthy();
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+      expect(box!.y).toBeGreaterThanOrEqual(0);
+      expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height);
+    }
   });
 
   test("composer stays pinned at bottom", async ({ page }) => {

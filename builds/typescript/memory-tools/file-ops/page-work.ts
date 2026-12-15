@@ -1,0 +1,609 @@
+import { createHash } from "node:crypto";
+import { lstat, realpath, unlink } from "node:fs/promises";
+import path from "node:path";
+import { z } from "zod";
+
+import type { ToolContext, ToolDefinition } from "../../contracts.js";
+import { commitMemoryPathWithNewFiles, withWorkFileLock, WorkFileConflictError } from "../../git.js";
+import { auditLogRequired } from "../../logger.js";
+import { writeMemoryFileAtomically } from "../../memory/expert-setup.js";
+import { correctJournalEntry, extendJournalEntry, PAGE_JOURNAL_ANCHOR, prependJournalEntry, readJournalPage, readPageJournal, repairReadableJournal, type JournalPageOptions } from "../../memory/page-journal.js";
+import { resolveMemoryPath, toMemoryRelativePath } from "../../memory/paths.js";
+import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../../memory/work-file-history.js";
+import { activePageFile, activePageWorkFile, findActiveExpertPages, PAGE_WORK_FILES, refreshYourPages } from "../../memory/your-pages.js";
+import { ToolExecutionFailure, toToolFailure } from "../../tool-error.js";
+
+const maxSentenceLength = 500;
+const sentence = z.string().trim().min(1).max(maxSentenceLength).regex(/^[^\r\n\x00-\x1f]+$/u);
+const exactEdit = z.object({ find: z.string().min(1), replace: z.string() }).strict();
+const maxAdditionalEdits = 10;
+const firstPlanPayload = z.object({
+  page_id: z.uuid(),
+  goals_edits: z.array(exactEdit).max(maxAdditionalEdits).optional(),
+  plan_edits: z.array(exactEdit).min(1).max(maxAdditionalEdits),
+  starting_point: sentence,
+  first_action: sentence,
+}).strict();
+const firstPlanInputMessages = {
+  page_id: "page_id must be the active Expert page UUID.",
+  goals_edits: `goals_edits must contain at most ${maxAdditionalEdits} edits, each with nonempty find text and a replace string.`,
+  plan_edits: `plan_edits must contain 1–${maxAdditionalEdits} edits, each with nonempty find text and a replace string.`,
+  starting_point: `starting_point must be a single line of 1–${maxSentenceLength} characters.`,
+  first_action: `first_action must be a single line of 1–${maxSentenceLength} characters.`,
+} satisfies Record<keyof z.infer<typeof firstPlanPayload>, string>;
+const changePayload = z.object({
+  ...exactEdit.shape,
+  additional_edits: z.array(exactEdit).max(maxAdditionalEdits).optional(),
+  change: sentence,
+  reason: sentence,
+  journal_correction: z.object({ entry_contains: z.string().min(1), find: z.string().min(1), replace: z.string().min(1) }).strict().optional(),
+}).strict();
+const journalEntryBody = z.string().trim().min(1).max(200_000).regex(/^[^\x00-\x08\x0b\x0c\x0e-\x1f]*$/u);
+const journalEntry = z.object({
+  page_name: z.string().trim().min(1).max(120),
+  entry: journalEntryBody,
+  extend_entry_contains: z.string().trim().min(1).max(200_000).nullable().optional(),
+  show_change_notice: z.boolean().optional(),
+}).strict();
+const maxRecentJournalEntries = 20;
+const journalRead = z.object({
+  path: z.string().min(1),
+  recent_entries: z.number().int().min(1).max(maxRecentJournalEntries).optional(),
+  entry_offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  text_offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+}).strict();
+const journalRepair = z.object({ path: z.string().min(1), pending_entry: journalEntryBody.optional() }).strict();
+const profileFact = z.object({ fact: sentence }).strict();
+const profilePath = "me/profile.md";
+
+async function existingProfileFile(memoryRoot: string) {
+  const target = path.join(await realpath(memoryRoot), profilePath);
+  const details = await lstat(target);
+  if (!details.isFile() || details.nlink !== 1 || await realpath(target) !== target) {
+    throw new ToolExecutionFailure("invalid_input", "Your Profile is unavailable.");
+  }
+  return { target, details };
+}
+
+async function appendProfileFact(context: ToolContext, input: Record<string, unknown>) {
+  const parsed = profileFact.safeParse(input);
+  if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Provide one concise Profile fact on a single line.");
+  const { memoryRoot, paaAuthContext, authService, correlationId } = context;
+  const relative = profilePath;
+  if (!paaAuthContext || !authService) {
+    throw new ToolExecutionFailure("permission_denied", "Authorization for Your Profile is unavailable.", false);
+  }
+  const decision = await authService.authorize({
+    actor: paaAuthContext.actor, resource: "memory_file", resource_id: relative, action: "write", correlation_id: correlationId,
+  });
+  auditLogRequired("memory.profile_authorization", {
+    actor_id: paaAuthContext.actor.id, resource: "memory_file", resource_id: relative,
+    action: "write", correlation_id: correlationId, allowed: decision.allowed,
+  });
+  if (!decision.allowed) throw new ToolExecutionFailure("permission_denied", "You don't have permission to write to Your Profile.", false);
+
+  const file = resolveMemoryPath(memoryRoot, relative);
+  return withWorkFileLock(memoryRoot, file, async () => {
+    const { target, details } = await existingProfileFile(memoryRoot);
+    const before = await readExistingFile(target);
+    if (!before) throw new ToolExecutionFailure("not_found", "Your Profile is unavailable.");
+    const text = before.toString("utf8");
+    const line = `- ${parsed.data.fact}`;
+    if (text.split(/\r?\n/u).some((entry) => entry.trim() === line)) {
+      return { path: relative, status: "already_present" };
+    }
+    const newline = text.includes("\r\n") ? "\r\n" : "\n";
+    const heading = /^## Additional facts\r?\n/mu.exec(text);
+    const insertion = heading ? heading.index + heading[0].length : text.length;
+    const added = heading ? `${newline}${line}${newline}` : `${newline}${newline}## Additional facts${newline}${newline}${line}${newline}`;
+    const next = Buffer.from(text.slice(0, insertion) + added + text.slice(insertion));
+    await writeMemoryFileAtomically(target, next, { mode: details.mode & 0o777 });
+    await recordWorkFileChange(memoryRoot, target, before, next, "Add a fact to Your Profile", details);
+    return { path: relative, status: "saved", fact: parsed.data.fact };
+  });
+}
+
+function applyExactEdits(text: string, edits: z.infer<typeof exactEdit>[]) {
+  const patches = edits.map(({ find, replace }) => {
+    const start = text.indexOf(find);
+    if (start === -1 || start !== text.lastIndexOf(find) || find === replace) {
+      throw new ToolExecutionFailure("invalid_input", "Each requested change must match exactly one passage and change its wording.");
+    }
+    return { start, end: start + find.length, replace };
+  }).sort((first, second) => second.start - first.start);
+
+  let next = text;
+  let boundary = text.length;
+  for (const { start, end, replace } of patches) {
+    if (end > boundary) throw new ToolExecutionFailure("invalid_input", "The requested passages overlap. Provide disjoint edits.");
+    next = next.slice(0, start) + replace + next.slice(end);
+    boundary = start;
+  }
+  return next;
+}
+
+function isBlankPageWork(content: string): boolean {
+  return /^(?:# Your (?:Goals|Plan))?\s*$/u.test(content) || /^\*\*Status:\*\* Not started\r?$/miu.test(content);
+}
+
+async function saveFirstPlan(context: ToolContext, input: Record<string, unknown>) {
+  const parsed = firstPlanPayload.safeParse(input);
+  if (!parsed.success) {
+    const invalidFields = new Set(parsed.error.issues.map(issue => issue.path.at(0)));
+    const messages = Object.entries(firstPlanInputMessages)
+      .filter(([field]) => invalidFields.has(field))
+      .map(([, message]) => message);
+    if (invalidFields.has(undefined)) messages.push("Use only the fields in the first-plan tool definition.");
+    throw new ToolExecutionFailure("invalid_input", messages.join(" "));
+  }
+  const { page_id, goals_edits = [], plan_edits, starting_point, first_action } = parsed.data;
+  const { memoryRoot, paaAuthContext, authService, correlationId } = context;
+  const folder = `documents/${page_id}`;
+  const paths = { goals: `${folder}/spec.md`, plan: `${folder}/plan.md`, journal: `${folder}/journal.md` };
+  const planFile = resolveMemoryPath(memoryRoot, paths.plan);
+
+  return withWorkFileLock(memoryRoot, planFile, async () => {
+    if (!await activePageWorkFile(memoryRoot, planFile)) {
+      throw new ToolExecutionFailure("invalid_input", "Choose an active Expert page for the first plan.");
+    }
+    if (!paaAuthContext || !authService) {
+      throw new ToolExecutionFailure("permission_denied", "Authorization for this first plan is unavailable.", false);
+    }
+    const writes = goals_edits.length ? Object.values(paths) : [paths.plan, paths.journal];
+    for (const relative of writes) {
+      const decision = await authService.authorize({
+        actor: paaAuthContext.actor, resource: "memory_file", resource_id: relative, action: "write", correlation_id: correlationId,
+      });
+      auditLogRequired("memory.first_plan_authorization", {
+        actor_id: paaAuthContext.actor.id, resource: "memory_file", resource_id: relative, action: "write",
+        correlation_id: correlationId, allowed: decision.allowed,
+      });
+      if (!decision.allowed) {
+        throw new ToolExecutionFailure("permission_denied", "You don't have permission to save all the files for this first plan.", false);
+      }
+    }
+    const root = await realpath(memoryRoot);
+    const journalFile = path.join(root, paths.journal);
+    const journal = await readPageJournal(journalFile);
+    if (journal.status !== "ok") {
+      throw new ToolExecutionFailure("invalid_input", "The Journal is missing or needs repair. No part of the first plan was saved.");
+    }
+    if (/^## \d{4}-\d{2}-\d{2} - Starting snapshot\r?$/mu.test(journal.content)) {
+      return { status: "already_saved", paths, message: "A starting snapshot already exists. Read the saved files before confirming or making changes." };
+    }
+
+    async function pageDocument(relative: string) {
+      const file = path.join(root, relative);
+      const details = await lstat(file);
+      if (!details.isFile() || details.nlink !== 1 || await realpath(file) !== file) {
+        throw new ToolExecutionFailure("invalid_input", "A file for the first plan is unavailable.");
+      }
+      const before = await readExistingFile(file);
+      if (!before) throw new ToolExecutionFailure("not_found", "A file for the first plan is unavailable.");
+      return { file, relative, before };
+    }
+    const goals = await pageDocument(paths.goals);
+    const plan = await pageDocument(paths.plan);
+    if (!isBlankPageWork(plan.before.toString("utf8"))) {
+      throw new ToolExecutionFailure("invalid_input", "This page already has a plan. Read the current files before proposing an update.");
+    }
+    const goalsContent = goals.before.toString("utf8");
+    const nextGoals = goals_edits.length ? applyExactEdits(goalsContent, goals_edits) : goalsContent;
+    const nextPlan = applyExactEdits(plan.before.toString("utf8"), plan_edits);
+    if (isBlankPageWork(nextGoals) || isBlankPageWork(nextPlan)) {
+      throw new ToolExecutionFailure("invalid_input", "Finish the reviewed Goals and Plan and update their starter status before saving.");
+    }
+    const date = new Date().toISOString().slice(0, 10);
+    const entry = `## ${date} - Starting snapshot\n\n- Entry: ${starting_point}\n- First action: ${first_action}\n`;
+    const changes: Change[] = [
+      ...(goals_edits.length ? [{ ...goals, next: Buffer.from(nextGoals) }] : []),
+      { ...plan, next: Buffer.from(nextPlan) },
+      { file: journalFile, relative: paths.journal, before: journal.bytes, next: Buffer.from(prependJournalEntry(journal.content, entry)) },
+    ];
+    await savePageChanges(memoryRoot, `Save the first plan and starting snapshot for ${folder}`, changes);
+    await refreshYourPages(memoryRoot);
+    return { status: "saved", paths, goals_changed: goals_edits.length > 0,
+      snapshot_saved: true, starting_point, first_action };
+  }, true);
+}
+
+export async function updatePageWork(context: ToolContext, file: string, input: Record<string, unknown>) {
+  const { memoryRoot } = context;
+  const { path: _filePath, ...fields } = input;
+  const parsed = changePayload.safeParse(fields);
+  const name = path.basename(file);
+  if (!parsed.success || (name !== "spec.md" && name !== "plan.md")) {
+    throw new ToolExecutionFailure("invalid_input", "Choose Goals or Plan and include an exact edit, a change and a reason.");
+  }
+  const page = await activePageWorkFile(memoryRoot, file);
+  if (!page) throw new ToolExecutionFailure("invalid_input", "Choose Goals or Plan on an active Expert page.");
+  const { find, replace, change, reason, journal_correction, additional_edits = [] } = parsed.data;
+  return withWorkFileLock(memoryRoot, file, async () => {
+    const root = await realpath(memoryRoot);
+    const relative = toMemoryRelativePath(memoryRoot, file);
+    const target = path.join(root, relative);
+    if (await realpath(target) !== target) throw new ToolExecutionFailure("invalid_input", "That page file is unavailable.");
+    const details = await lstat(target);
+    if (!details.isFile() || details.nlink !== 1) throw new ToolExecutionFailure("invalid_input", "That page file is unavailable.");
+    const before = await readExistingFile(target);
+    if (!before) throw new ToolExecutionFailure("not_found", "That page file is unavailable.");
+    const next = Buffer.from(applyExactEdits(before.toString("utf8"), [{ find, replace }, ...additional_edits]));
+    const journalFile = path.join(path.dirname(target), "journal.md");
+    const journal = await readPageJournal(journalFile);
+    if (journal.status === "unreadable" || journal.status === "needs_repair") {
+      throw new ToolExecutionFailure("execution_failed", "The page journal needs repair before this change can be saved. Use memory_repair_page_journal.");
+    }
+    const title = PAGE_WORK_FILES[name];
+    const currentJournal = "content" in journal ? journal.content : "";
+    const journalStructure = /(?:^|\n)(?:## |<!-- New entries go directly below this line)/u;
+    if (journal_correction && (journalStructure.test(journal_correction.find) || journalStructure.test(journal_correction.replace))) {
+      throw new ToolExecutionFailure("invalid_input", "Keep the journal correction within the body of the original entry.");
+    }
+    const correction = journal_correction && correctJournalEntry(currentJournal,
+      journal_correction.entry_contains, journal_correction.find, journal_correction.replace);
+    if (journal_correction && correction === null) {
+      throw new ToolExecutionFailure("invalid_input", "Goals, Plan and Journal stayed unchanged. Read the journal and retry with journal_correction: identify one dated entry with entry_contains and copy the exact wording to correct from that entry.");
+    }
+    const date = new Date().toISOString().slice(0, 10);
+    const entry = `## ${date} - ${title} updated\n\n- Context: ${name}\n- Entry: ${reason}\n- Signals:\n  - Change: ${change}\n    Reason: ${reason}\n`;
+    const journalNext = Buffer.from(correction ?? prependJournalEntry(currentJournal, entry));
+    const journalRelative = path.posix.join(path.posix.dirname(relative), "journal.md");
+    await savePageChanges(memoryRoot, `Update ${relative} and record the change`, [
+      { file: target, relative, before, next },
+      { file: journalFile, relative: journalRelative, before: "bytes" in journal ? journal.bytes : null, next: journalNext },
+    ]);
+    await refreshYourPages(memoryRoot);
+    return { path: relative, page_change: { page: page.name, document: title, change }, journal_path: journalRelative };
+  }, true);
+}
+
+function journalBody(entry: string) {
+  return entry.replace(/\r\n?/gu, "\n").replace(/\n/gu, "\n  ");
+}
+
+function checkInEntry(date: string, body: string) {
+  return `## ${date} - Check-in\n\n- Entry: ${body}\n`;
+}
+
+async function authorizeJournalWrite(context: ToolContext, relative: string) {
+  const { paaAuthContext, authService, correlationId } = context;
+  if (!paaAuthContext || !authService) {
+    throw new ToolExecutionFailure("permission_denied", "Authorization for this Journal is unavailable.", false);
+  }
+  const decision = await authService.authorize({
+    actor: paaAuthContext.actor, resource: "memory_file", resource_id: relative, action: "write", correlation_id: correlationId,
+  });
+  auditLogRequired("memory.journal_authorization", {
+    actor_id: paaAuthContext.actor.id, resource: "memory_file", resource_id: relative,
+    action: "write", correlation_id: correlationId, allowed: decision.allowed,
+  });
+  if (!decision.allowed) throw new ToolExecutionFailure("permission_denied", "You don't have permission to write to this Journal.", false);
+}
+
+export async function repairPageJournal(context: ToolContext, file: string, pendingEntry?: string) {
+  const { memoryRoot } = context;
+  if (path.basename(file) !== "journal.md" || !await activePageFile(memoryRoot, file)) {
+    throw new ToolExecutionFailure("invalid_input", "Choose the journal of an active Expert page.");
+  }
+  return withWorkFileLock(memoryRoot, file, async () => {
+    const root = await realpath(memoryRoot);
+    const relative = toMemoryRelativePath(memoryRoot, file);
+    if (pendingEntry) await authorizeJournalWrite(context, relative);
+    const target = path.join(root, relative);
+    if (await realpath(path.dirname(target)) !== path.dirname(target)) {
+      throw new ToolExecutionFailure("invalid_input", "That journal location is unavailable.");
+    }
+    const journal = await readPageJournal(target);
+    if (journal.status === "ok") return { path: relative, status: "ok" };
+    const template = `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n`;
+    if (journal.status === "unreadable") {
+      const now = new Date().toISOString();
+      const date = now.slice(0, 10);
+      const content = pendingEntry ? prependJournalEntry(template, checkInEntry(date, journalBody(pendingEntry))) : template;
+      // A retry with the same dated check-in addresses the same recovery file.
+      const stamp = pendingEntry
+        ? `${date}-${createHash("sha256").update(content).digest("hex").slice(0, 16)}`
+        : now.replace(/[:.]/gu, "-");
+      const backup = target.replace(/\.md$/u, `-recovery-${stamp}.md`);
+      const backupRelative = path.relative(root, backup).split(path.sep).join("/");
+      const bytes = Buffer.from(content);
+      const existing = pendingEntry ? await readPendingRecovery(context, backupRelative, backup, bytes) : false;
+      if (!existing) {
+        await savePageChanges(memoryRoot, `Create journal recovery file for ${relative}`, [
+          { file: backup, relative: backupRelative, before: null, next: bytes },
+        ]);
+      }
+      return { path: relative, status: "unreadable", recovery_path: backupRelative,
+        ...(pendingEntry ? { pending_entry_saved: true } : {}),
+        message: pendingEntry
+          ? "The new entry is saved in the recovery file. The original journal is still in place."
+          : "The original journal is still in place. A new recovery file is available. Skip the page summary until the original journal is repaired." };
+    }
+    const next = Buffer.from("content" in journal ? repairReadableJournal(journal.content) : template);
+    await savePageChanges(memoryRoot, `Repair ${relative}`, [
+      { file: target, relative, before: "bytes" in journal ? journal.bytes : null, next },
+    ]);
+    await refreshYourPages(memoryRoot);
+    return { path: relative, status: "repaired", message: "Journal structure restored. Existing entry wording was kept." };
+  }, true);
+}
+
+async function readPendingRecovery(context: ToolContext, relative: string, file: string, expected: Buffer) {
+  await authorizeJournalWrite(context, relative);
+  const recovery = await readPageJournal(file);
+  if (recovery.status === "missing") return false;
+  if (recovery.status === "ok" && recovery.bytes.equals(expected)) return true;
+  throw new ToolExecutionFailure("invalid_input", "The recovery file already exists with different content. The original and the recovery file were left intact.");
+}
+
+async function appendPageJournal(context: ToolContext, input: Record<string, unknown>) {
+  const parsed = journalEntry.safeParse(input);
+  if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Provide the destination Expert page name and one Journal entry.");
+  const { page_name, entry, extend_entry_contains, show_change_notice = true } = parsed.data;
+  if (/^(?:#{1,6}[\t ]+\d{4}-\d{2}-\d{2}\b|-[\t ]+Entry:)/iu.test(entry)) {
+    throw new ToolExecutionFailure("invalid_input", "Send only the new entry text or additional detail. BrainDrive supplies the dated heading and Entry label.");
+  }
+  const { memoryRoot } = context;
+  const matches = await findActiveExpertPages(memoryRoot, page_name);
+  if (matches.length !== 1) {
+    throw new ToolExecutionFailure("invalid_input", "Choose one active Expert by its exact page name before saving the Journal entry.");
+  }
+  const page = matches[0]!;
+  const relative = `documents/${page.id}/journal.md`;
+  const journalFile = resolveMemoryPath(memoryRoot, relative);
+
+  return withWorkFileLock(memoryRoot, journalFile, async () => {
+    await authorizeJournalWrite(context, relative);
+
+    const current = await activePageWorkFile(memoryRoot, journalFile);
+    if (!current || current.expert_instance_id !== page.expert_instance_id || current.name !== page.name) {
+      throw new ToolExecutionFailure("invalid_input", "The destination Expert changed. Choose the page again.");
+    }
+    const target = path.join(await realpath(memoryRoot), relative);
+    const journal = await readPageJournal(target);
+    if (journal.status !== "ok") {
+      throw new ToolExecutionFailure("invalid_input", "The destination Journal is missing or needs repair. Open it before saving.");
+    }
+    const date = new Date().toISOString().slice(0, 10);
+    const body = journalBody(entry);
+    const next = extend_entry_contains
+      ? extendJournalEntry(journal.content, extend_entry_contains, body)
+      : prependJournalEntry(journal.content, checkInEntry(date, body));
+    if (next === null) {
+      throw new ToolExecutionFailure("invalid_input", "The exact quote must identify one Journal entry. Read the Journal and retry the extension or ask the owner to identify the entry.");
+    }
+    if (next === journal.content) return { path: relative, status: "already_present" };
+    const message = extend_entry_contains ? `Extend Journal entry in ${relative}` : `Add Journal entry to ${relative}`;
+    await savePageChanges(memoryRoot, message, [
+      { file: target, relative, before: journal.bytes, next: Buffer.from(next) },
+    ]);
+    await refreshYourPages(memoryRoot);
+    if (!show_change_notice) return { path: relative, status: "saved" };
+    return { path: relative, page_change: { page: current.name, document: PAGE_WORK_FILES["journal.md"], change: entry } };
+  }, true);
+}
+
+type Change = { file: string; relative: string; before: Buffer | null; next: Buffer };
+
+async function savePageChanges(memoryRoot: string, message: string, changes: Change[]): Promise<void> {
+  const written: Array<Change & { mode?: number }> = [];
+  try {
+    for (const change of changes) {
+      const details = change.before ? await lstat(change.file) : undefined;
+      const mode = details && (details.mode & 0o777);
+      if (change.before && !(await readExistingFile(change.file))?.equals(change.before)) {
+        throw new WorkFileHistoryError("A page file changed while it was being saved. Try again.");
+      }
+      await writeMemoryFileAtomically(change.file, change.next, { exclusive: change.before === null, mode });
+      written.push({ ...change, mode });
+    }
+    const [first, ...others] = changes.map(({ relative }) => relative);
+    await commitMemoryPathWithNewFiles(memoryRoot, message, first, ...others);
+  } catch {
+    for (const { file, before, next, mode } of written.reverse()) {
+      if (!(await readExistingFile(file))?.equals(next)) continue;
+      if (before) await writeMemoryFileAtomically(file, before, { mode });
+      else await unlink(file);
+    }
+    throw new WorkFileHistoryError("The page change could not be saved to history. Try again.");
+  }
+}
+
+export async function readActivePageJournal(memoryRoot: string, file: string, options: JournalPageOptions = {}) {
+  const relative = toMemoryRelativePath(memoryRoot, file);
+  const journal = await readPageJournal(path.join(await realpath(memoryRoot), relative));
+  if (journal.status === "ok" && "content" in journal) {
+    return { path: file, ...readJournalPage(journal.content, options) };
+  }
+  return { path: relative, journal_status: journal.status,
+    message: "This journal needs attention. Use memory_repair_page_journal before using it to summarize the page." };
+}
+
+function pageWorkToolFailure(error: unknown): ToolExecutionFailure {
+  if (error instanceof WorkFileConflictError || error instanceof WorkFileHistoryError) {
+    return new ToolExecutionFailure("execution_failed", error.message);
+  }
+  return toToolFailure(error);
+}
+
+export function pageWorkTools(): ToolDefinition[] {
+  return [
+    {
+      name: "memory_save_first_plan",
+      description: "After the owner confirms their first Expert plan, save Your Goals, Your Plan and one dated Your Journal starting snapshot together. Verify any derived amounts in the proposed edits before saving. Use the current page ID and exact edits from the files. Omit goals_edits only when reviewed Goals are already saved and need no changes. Confirm the snapshot only when the result says snapshot_saved.",
+      requiresApproval: true,
+      readOnly: false,
+      inputSchema: {
+        type: "object", additionalProperties: false,
+        properties: {
+          page_id: { type: "string", description: "The active Expert page UUID from the current project." },
+          goals_edits: {
+            type: "array", maxItems: maxAdditionalEdits,
+            description: "Disjoint exact edits to Your Goals, including any starter status, date and changelog changes.",
+            items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" } },
+              required: ["find", "replace"], additionalProperties: false },
+          },
+          plan_edits: {
+            type: "array", minItems: 1, maxItems: maxAdditionalEdits,
+            description: "Disjoint exact edits to Your Plan, including any starter status, date and changelog changes.",
+            items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" } },
+              required: ["find", "replace"], additionalProperties: false },
+          },
+          starting_point: { type: "string", minLength: 1, maxLength: maxSentenceLength, description: "The owner's reviewed goal, baseline and key constraints on one line without line breaks." },
+          first_action: { type: "string", minLength: 1, maxLength: maxSentenceLength, description: "The owner's first agreed action on one line without line breaks." },
+        },
+        required: ["page_id", "plan_edits", "starting_point", "first_action"],
+      },
+      execute: async (context, input) => {
+        try {
+          return await saveFirstPlan(context, input);
+        } catch (error) {
+          throw pageWorkToolFailure(error);
+        }
+      },
+    },
+    {
+      name: "memory_read_profile",
+      description: "Read Your Profile for relevant owner context before an interview or planning reply. This opens me/profile.md and takes no arguments.",
+      requiresApproval: false,
+      readOnly: true,
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      execute: async (context, input) => {
+        if (Object.keys(input).length !== 0) {
+          throw new ToolExecutionFailure("invalid_input", "Call memory_read_profile without arguments.");
+        }
+        const { target } = await existingProfileFile(context.memoryRoot);
+        const content = await readExistingFile(target);
+        if (!content) throw new ToolExecutionFailure("not_found", "Your Profile is unavailable.");
+        return { path: profilePath, content: content.toString("utf8") };
+      },
+    },
+    {
+      name: "memory_append_profile_fact",
+      description: "Save one new durable fact or preference the owner just stated that is useful across pages. Use in the same turn before giving the interview or planning reply. Read Your Profile to avoid duplicates or conflicts. This adds a line to Your Profile and preserves existing entries.",
+      requiresApproval: true,
+      readOnly: false,
+      inputSchema: { type: "object", properties: {
+        fact: { type: "string", maxLength: 500, description: "One grounded fact, on one line, in the owner's terms. Omit temporary, sensitive, inferred, or conflicting information." },
+      }, required: ["fact"], additionalProperties: false },
+      execute: async (context, input) => {
+        try {
+          return await appendProfileFact(context, input);
+        } catch (error) {
+          throw pageWorkToolFailure(error);
+        }
+      },
+    },
+    {
+      name: "memory_append_page_journal",
+      description: "Save a new Journal entry or extend an existing one on the exact Expert page. A follow-up detail about the same event belongs to the existing check-in. Pass an exact quote from that entry and only the new detail. Use null for extend_entry_contains only for a separate new entry. The result identifies the saved destination.",
+      requiresApproval: true,
+      readOnly: false,
+      inputSchema: { type: "object", properties: {
+        page_name: { type: "string", maxLength: 120, description: "Exact displayed destination page name." },
+        entry: { type: "string", maxLength: 200_000, description: "Only the new body text or additional detail in the owner's words. BrainDrive adds the dated heading and Entry label." },
+        extend_entry_contains: { type: ["string", "null"], minLength: 1, maxLength: 200_000, description: "For the same check-in, an exact quote unique to the existing entry. For a separate new entry, null." },
+        show_change_notice: { type: "boolean", description: "Choose whether to include a change card. Use false for a quiet write under the current skill, and true when the change should be shown. A quiet success returns the path and status." },
+      }, required: ["page_name", "entry", "extend_entry_contains", "show_change_notice"], additionalProperties: false },
+      execute: async (context, input) => {
+        try {
+          return await appendPageJournal(context, input);
+        } catch (error) {
+          throw pageWorkToolFailure(error);
+        }
+      },
+    },
+    {
+      name: "memory_read_page_journal",
+      description: "Read a bounded portion of an active Expert page's Journal. Start with the newest entries. If needed for this task, pass the returned next_page fields with the same path for more. Returns a repair status in place of malformed content.",
+      requiresApproval: false,
+      readOnly: true,
+      inputSchema: {
+        type: "object", additionalProperties: false,
+        properties: {
+          path: { type: "string" },
+          recent_entries: {
+            type: "integer", minimum: 1, maximum: maxRecentJournalEntries,
+            description: "Number of entries to read per group. Defaults to the five newest entries on the first read.",
+          },
+          entry_offset: { type: "integer", minimum: 0, description: "Use the value returned in next_page." },
+          text_offset: { type: "integer", minimum: 0, description: "Use the value returned in next_page to continue a large entry." },
+        },
+        required: ["path"],
+      },
+      execute: async (context, input) => {
+        const parsed = journalRead.safeParse(input);
+        if (!parsed.success) {
+          throw new ToolExecutionFailure("invalid_input", `Provide a Journal path and optionally 1–${maxRecentJournalEntries} recent entries.`);
+        }
+        const file = resolveMemoryPath(context.memoryRoot, parsed.data.path);
+        if (path.basename(file) !== "journal.md" || !await activePageFile(context.memoryRoot, file)) {
+          throw new ToolExecutionFailure("invalid_input", "Choose the journal of an active Expert page.");
+        }
+        return readActivePageJournal(context.memoryRoot, file, parsed.data);
+      },
+    },
+    {
+      name: "memory_update_page_work",
+      description: "Apply a targeted update to an Expert page's existing Goals or Plan. Read it first. Use unique exact passages from the current file. Saves all edits and the journal reason together and returns a BrainDrive change notice.",
+      requiresApproval: true,
+      readOnly: false,
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Exact Memory path for this page's spec.md or plan.md." },
+          find: { type: "string", description: "One exact passage from the current file." },
+          replace: { type: "string" },
+          additional_edits: {
+            type: "array", maxItems: maxAdditionalEdits,
+            description: "Other disjoint edits to the same file in the same save, such as existing status, date and changelog fields. Match the text from before any edits.",
+            items: {
+              type: "object", properties: { find: { type: "string" }, replace: { type: "string" } },
+              required: ["find", "replace"], additionalProperties: false,
+            },
+          },
+          change: { type: "string", description: "Concise specific change in the owner's terms.", maxLength: 500 },
+          reason: { type: "string", description: "What the owner said that prompted this change.", maxLength: 500 },
+          journal_correction: {
+            type: "object", description: "For a correction to an existing check-in and its matching file, identify one dated entry and change all exact occurrences of the old fact in that entry. Keep this field when retrying a correction.",
+            properties: {
+              entry_contains: { type: "string", description: "Exact distinctive wording from the intended entry, such as its check-in name." },
+              find: { type: "string", description: "Exact wording of the old fact inside the intended entry." },
+              replace: { type: "string", description: "Corrected wording without any details the owner asked to omit." },
+            },
+            required: ["entry_contains", "find", "replace"], additionalProperties: false,
+          },
+        },
+        required: ["path", "find", "replace", "change", "reason"],
+        additionalProperties: false,
+      },
+      execute: async (context, input) => {
+        try {
+          return await updatePageWork(context, resolveMemoryPath(context.memoryRoot, String(input.path ?? "")), input);
+        } catch (error) {
+          throw pageWorkToolFailure(error);
+        }
+      },
+    },
+    {
+      name: "memory_repair_page_journal",
+      description: "Restore an Expert page Journal that needs attention. Preserves readable wording. If the original is unreadable, creates a recovery file and can save an authorized new check-in there as pending_entry. If the original is readable, repair it first and then save the check-in with the usual Journal tool.",
+      requiresApproval: true,
+      readOnly: false,
+      inputSchema: { type: "object", properties: {
+        path: { type: "string" },
+        pending_entry: { type: "string", maxLength: 200_000, description: "An authorized new check-in to save only if the original is unreadable. Omit for advice and repairs without a new entry." },
+      }, required: ["path"], additionalProperties: false },
+      execute: async (context, input) => {
+        try {
+          const parsed = journalRepair.safeParse(input);
+          if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Provide a Journal path and optionally one pending entry.");
+          const { path: requested, pending_entry } = parsed.data;
+          return await repairPageJournal(context, resolveMemoryPath(context.memoryRoot, requested), pending_entry);
+        } catch (error) {
+          throw pageWorkToolFailure(error);
+        }
+      },
+    },
+  ];
+}

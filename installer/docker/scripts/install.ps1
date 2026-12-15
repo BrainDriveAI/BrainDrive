@@ -9,6 +9,9 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootDir = Split-Path -Parent $scriptDir
 Set-Location $rootDir
 . "$scriptDir/browser-helper.ps1"
+. "$scriptDir/auth-bootstrap.ps1"
+. "$scriptDir/native-command.ps1"
+. "$scriptDir/preserved-env.ps1"
 
 $composeFile = "compose.local.yml"
 if ($Mode -eq "prod") {
@@ -37,6 +40,10 @@ function Get-EnvValue {
 
   return ($line.Split("=", 2)[1]).Trim().Trim('"')
 }
+
+. "$scriptDir/release-resolution.ps1"
+
+$restoredEnv = Restore-BrainDriveEnv -TargetPath (Join-Path $rootDir ".env")
 
 function Set-EnvValue {
   param(
@@ -67,7 +74,12 @@ function Set-EnvValue {
 
 function New-MasterKey {
   $bytes = New-Object byte[] 32
-  [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+  $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try {
+    $generator.GetBytes($bytes)
+  } finally {
+    $generator.Dispose()
+  }
   return [Convert]::ToBase64String($bytes)
 }
 
@@ -101,12 +113,15 @@ function Invoke-PullWithRetry {
 Require-Command docker
 
 try {
-  docker compose version | Out-Null
+  Invoke-CheckedNativeCommand `
+    -Command "docker" `
+    -Arguments @("compose", "version") `
+    -FailureMessage "Docker Compose plugin check failed" | Out-Null
 } catch {
   throw "Docker Compose plugin is required (docker compose)."
 }
 
-if (Test-Path ".env") {
+if ((Test-Path ".env") -and -not $restoredEnv) {
   throw @"
 Install stopped: .env already exists at $rootDir/.env
 This installer is first-run only to protect existing account/secrets state.
@@ -117,8 +132,10 @@ Use one of these instead:
 "@
 }
 
-Copy-Item .env.example .env
-Write-Host "Created .env from .env.example"
+if (-not (Test-Path ".env")) {
+  Copy-Item .env.example .env
+  Write-Host "Created .env from .env.example"
+}
 
 $masterKey = Get-EnvValue -Key "PAA_SECRETS_MASTER_KEY_B64"
 if (-not $masterKey) {
@@ -128,34 +145,45 @@ if (-not $masterKey) {
 }
 
 if ($Mode -eq "prod") {
+  Initialize-BrainDriveProdAuthBootstrap -EnvPath ".env"
+
   $domain = Get-EnvValue -Key "DOMAIN"
   if (-not $domain -or $domain -eq "app.example.com") {
     throw "Please set DOMAIN in .env to your real DNS hostname before prod install."
   }
 
-  $appRef = Get-EnvValue -Key "BRAINDRIVE_APP_REF"
-  $edgeRef = Get-EnvValue -Key "BRAINDRIVE_EDGE_REF"
-  if ($appRef -and -not $edgeRef) {
-    throw "BRAINDRIVE_APP_REF is set but BRAINDRIVE_EDGE_REF is missing. Set both refs or neither."
-  }
-  if ($edgeRef -and -not $appRef) {
-    throw "BRAINDRIVE_EDGE_REF is set but BRAINDRIVE_APP_REF is missing. Set both refs or neither."
-  }
 }
 
 if ($Mode -eq "dev") {
-  docker volume create braindrive_memory | Out-Null
-  docker volume create braindrive_secrets | Out-Null
+  $devSecretsVolume = if ($env:BRAINDRIVE_DEV_SECRETS_VOLUME) { $env:BRAINDRIVE_DEV_SECRETS_VOLUME } else { Get-EnvValue -Key "BRAINDRIVE_DEV_SECRETS_VOLUME" }
+  if (-not $devSecretsVolume) { $devSecretsVolume = "braindrive_secrets" }
+  Invoke-CheckedNativeCommand `
+    -Command "docker" `
+    -Arguments @("volume", "create", $devSecretsVolume) `
+    -FailureMessage "Could not create the BrainDrive secrets volume" | Out-Null
   Write-Host "Building and starting developer stack using $composeFile"
-  docker compose -f $composeFile up -d --build
+  Invoke-CheckedNativeCommand `
+    -Command "docker" `
+    -Arguments @("compose", "-f", $composeFile, "up", "-d", "--build") `
+    -FailureMessage "Could not build and start the BrainDrive developer stack"
 } else {
+  & "$scriptDir/fetch-release-metadata.ps1"
+  Resolve-ProdImageRefsFromManifest
+  Validate-ProdImageRefs
+
   Write-Host "Pulling images using $composeFile"
   Invoke-PullWithRetry -ComposeFile $composeFile
   Write-Host "Starting stack"
-  docker compose -f $composeFile up -d
+  Invoke-CheckedNativeCommand `
+    -Command "docker" `
+    -Arguments @("compose", "-f", $composeFile, "up", "-d") `
+    -FailureMessage "Could not start the BrainDrive stack"
 }
 
 Write-Host "Current service status"
-docker compose -f $composeFile ps
+Invoke-CheckedNativeCommand `
+  -Command "docker" `
+  -Arguments @("compose", "-f", $composeFile, "ps") `
+  -FailureMessage "Could not read the BrainDrive service status"
 
 Write-BrainDriveAccessInfo -Mode $Mode -Prefix "Install complete."

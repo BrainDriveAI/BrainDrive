@@ -9,7 +9,7 @@ describe("classifyProviderError", () => {
     expect(event).toEqual({
       type: "error",
       code: "context_overflow",
-      message: "This session has gotten long. Start a new conversation to continue - all your work is saved.",
+      message: "The model could not fit this request. Try a smaller piece of the task here or choose a model with a larger context window.",
     });
   });
 
@@ -51,6 +51,7 @@ describe("classifyProviderError", () => {
     expect(event).toEqual({
       type: "error",
       code: "provider_error",
+      reason: "insufficient_credits",
       message: [
         "Provider account has no available credits or quota.",
         "What to check:",

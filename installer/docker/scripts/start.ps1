@@ -9,6 +9,8 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootDir = Split-Path -Parent $scriptDir
 Set-Location $rootDir
 . "$scriptDir/browser-helper.ps1"
+. "$scriptDir/auth-bootstrap.ps1"
+. "$scriptDir/native-command.ps1"
 
 $composeFile = "compose.local.yml"
 if ($Mode -eq "prod") {
@@ -36,6 +38,8 @@ if ($Mode -eq "prod") {
     throw "Prod start requires installer/docker/.env with a real DOMAIN. If you meant local mode, run: ./scripts/start.ps1 local"
   }
 
+  Initialize-BrainDriveProdAuthBootstrap -EnvPath ".env"
+
   $domainValue = Get-EnvValue -Key "DOMAIN"
   if (-not $domainValue -or $domainValue -eq "app.example.com") {
     throw "Prod start requires installer/docker/.env with a real DOMAIN. If you meant local mode, run: ./scripts/start.ps1 local"
@@ -51,12 +55,19 @@ if ($Mode -eq "prod" -or $Mode -eq "local") {
 }
 
 if ($Mode -eq "dev") {
-  docker volume create braindrive_memory | Out-Null
-  docker volume create braindrive_secrets | Out-Null
+  $devSecretsVolume = if ($env:BRAINDRIVE_DEV_SECRETS_VOLUME) { $env:BRAINDRIVE_DEV_SECRETS_VOLUME } else { Get-EnvValue -Key "BRAINDRIVE_DEV_SECRETS_VOLUME" }
+  if (-not $devSecretsVolume) { $devSecretsVolume = "braindrive_secrets" }
+  Invoke-CheckedNativeCommand `
+    -Command "docker" `
+    -Arguments @("volume", "create", $devSecretsVolume) `
+    -FailureMessage "Could not create the BrainDrive secrets volume" | Out-Null
 }
 
 try {
-  docker compose -f $composeFile up -d
+  Invoke-CheckedNativeCommand `
+    -Command "docker" `
+    -Arguments @("compose", "-f", $composeFile, "up", "-d") `
+    -FailureMessage "Could not start the BrainDrive stack"
 } catch {
   if ($Mode -eq "prod") {
     throw "Prod start failed. If you are running locally, use: ./scripts/start.ps1 local"
@@ -64,6 +75,9 @@ try {
   throw
 }
 
-docker compose -f $composeFile ps
+Invoke-CheckedNativeCommand `
+  -Command "docker" `
+  -Arguments @("compose", "-f", $composeFile, "ps") `
+  -FailureMessage "Could not read the BrainDrive service status"
 
 Write-BrainDriveAccessInfo -Mode $Mode -Prefix "Start complete."

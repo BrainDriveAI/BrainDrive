@@ -1,5 +1,6 @@
 import path from "node:path";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 
 import type { AdapterConfig, Preferences, RuntimeConfig } from "../contracts.js";
@@ -8,6 +9,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 let mockRuntimeConfig: RuntimeConfig;
 let mockPreferences: Preferences;
+let mockSavePreferencesError: Error | null = null;
+let mockSavePreferencesErrorWhen: ((nextPreferences: Preferences) => boolean) | null = null;
 const { runMemoryBackupMock, restoreMemoryBackupMock, createMemoryBackupSchedulerMock, commitMemoryChangeMock } = vi.hoisted(() => ({
   runMemoryBackupMock: vi.fn<
     (
@@ -79,6 +82,7 @@ vi.mock("../config.js", () => ({
   loadRuntimeConfig: vi.fn(async () => mockRuntimeConfig),
   loadAdapterConfig: vi.fn(async () => mockAdapterConfig),
   loadPreferences: vi.fn(async () => mockPreferences),
+  readPreferencesSnapshot: vi.fn(async () => ({ raw: JSON.stringify(mockPreferences), preferences: mockPreferences })),
   ensureMemoryLayout: vi.fn(async () => {}),
   ensureSystemAppConfig: vi.fn(async () => ({
     path: "/tmp/app-config.json",
@@ -87,19 +91,27 @@ vi.mock("../config.js", () => ({
     installLocation: "local",
     updated: false,
   })),
-  readBootstrapPrompt: vi.fn(async () => "You are a test bootstrap prompt."),
+  buildBootstrapPrompt: vi.fn(() => "You are a test bootstrap prompt."),
   savePreferences: vi.fn(async (_memoryRoot: string, nextPreferences: Preferences) => {
+    if (
+      mockSavePreferencesError &&
+      (!mockSavePreferencesErrorWhen || mockSavePreferencesErrorWhen(nextPreferences))
+    ) {
+      throw mockSavePreferencesError;
+    }
     mockPreferences = nextPreferences;
   }),
 }));
 
-vi.mock("../tools.js", () => ({
+vi.mock("../tools.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../tools.js")>(),
   discoverTools: vi.fn(async () => []),
 }));
 
 vi.mock("../git.js", () => ({
   ensureGitReady: vi.fn(async () => {}),
   commitMemoryChange: commitMemoryChangeMock,
+  commitMemorySnapshot: vi.fn(async () => {}),
   exportMemoryArchive: vi.fn(async (_memoryRoot: string, destinationPath: string) => {
     await mkdir(path.dirname(destinationPath), { recursive: true });
     await writeFile(destinationPath, "backup", "utf8");
@@ -123,10 +135,12 @@ vi.mock("./memory-backup-scheduler.js", () => ({
 }));
 
 import { buildServer } from "./server.js";
+import { discoverTools } from "../tools.js";
 import {
   loadPreferences as loadPreferencesConfigMock,
-  readBootstrapPrompt as readBootstrapPromptConfigMock,
+  buildBootstrapPrompt as buildBootstrapPromptConfigMock,
 } from "../config.js";
+import { resolveProviderCredentialForStartup } from "../secrets/resolver.js";
 import { initializeMasterKey, loadMasterKey } from "../secrets/key-provider.js";
 import { resolveSecretsPaths } from "../secrets/paths.js";
 import { getVaultSecret, upsertVaultSecret } from "../secrets/vault.js";
@@ -140,6 +154,7 @@ type TestServerContext = {
 async function createTestServer(
   options: {
     bootstrapToken?: string;
+    allowFirstSignupAnyIp?: boolean;
     authMode?: RuntimeConfig["auth_mode"];
     deploymentMode?: "managed" | "local";
     managedApiBase?: string;
@@ -198,6 +213,8 @@ async function createTestServer(
       on_missing: "fail_closed",
     },
   };
+  mockSavePreferencesError = null;
+  mockSavePreferencesErrorWhen = null;
   mockAdapterConfig = options.adapterConfig ?? {
     base_url: "https://openrouter.ai/api/v1",
     model: "openai/gpt-4o-mini",
@@ -207,6 +224,7 @@ async function createTestServer(
 
   const previousSecretsHome = process.env.PAA_SECRETS_HOME;
   const previousBootstrapToken = process.env.PAA_AUTH_BOOTSTRAP_TOKEN;
+  const previousAllowFirstSignupAnyIp = process.env.PAA_AUTH_ALLOW_FIRST_SIGNUP_ANY_IP;
   const previousDeploymentMode = process.env.BD_DEPLOYMENT_MODE;
   const previousManagedApiBase = process.env.BD_MANAGED_API_BASE;
   const previousManagedPublicAccountProxyRoutes = process.env.PAA_MANAGED_PUBLIC_ACCOUNT_PROXY_ROUTES;
@@ -226,6 +244,11 @@ async function createTestServer(
     process.env.PAA_AUTH_BOOTSTRAP_TOKEN = options.bootstrapToken;
   } else {
     delete process.env.PAA_AUTH_BOOTSTRAP_TOKEN;
+  }
+  if (typeof options.allowFirstSignupAnyIp === "boolean") {
+    process.env.PAA_AUTH_ALLOW_FIRST_SIGNUP_ANY_IP = options.allowFirstSignupAnyIp ? "true" : "false";
+  } else {
+    delete process.env.PAA_AUTH_ALLOW_FIRST_SIGNUP_ANY_IP;
   }
   if (options.deploymentMode) {
     process.env.BD_DEPLOYMENT_MODE = options.deploymentMode;
@@ -271,6 +294,11 @@ async function createTestServer(
         process.env.PAA_AUTH_BOOTSTRAP_TOKEN = previousBootstrapToken;
       } else {
         delete process.env.PAA_AUTH_BOOTSTRAP_TOKEN;
+      }
+      if (typeof previousAllowFirstSignupAnyIp === "string") {
+        process.env.PAA_AUTH_ALLOW_FIRST_SIGNUP_ANY_IP = previousAllowFirstSignupAnyIp;
+      } else {
+        delete process.env.PAA_AUTH_ALLOW_FIRST_SIGNUP_ANY_IP;
       }
       if (typeof previousDeploymentMode === "string") {
         process.env.BD_DEPLOYMENT_MODE = previousDeploymentMode;
@@ -325,6 +353,11 @@ function parseJson<T>(value: string): T {
   return JSON.parse(value) as T;
 }
 
+async function restartTestServer(context: TestServerContext): Promise<void> {
+  await context.app.close();
+  context.app = (await buildServer(context.tempRoot)).app;
+}
+
 function localOwnerAdminHeaders(): Record<string, string> {
   return {
     "x-actor-id": "owner",
@@ -371,6 +404,70 @@ function brainDriveModelsAdapterConfig(): AdapterConfig {
   };
 }
 
+function providerActivationAdapterConfig(): AdapterConfig {
+  const config = brainDriveModelsAdapterConfig();
+  return {
+    ...config,
+    provider_profiles: {
+      ...config.provider_profiles,
+      openrouter: {
+        ...config.provider_profiles!.openrouter!,
+        api_key_env: "OPENROUTER_ACTIVATION_TEST_KEY",
+      },
+    },
+  };
+}
+
+function createDeferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+} {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((complete) => {
+    resolve = complete;
+  });
+  return { promise, resolve };
+}
+
+async function readAuditEvents(
+  context: TestServerContext,
+  eventName: string
+): Promise<Array<{ event: string; details: Record<string, unknown> }>> {
+  const auditDir = path.join(context.tempRoot, "memory", "diagnostics", "audit");
+  const fileNames = await readdir(auditDir);
+  const events: Array<{ event: string; details: Record<string, unknown> }> = [];
+  for (const fileName of fileNames.sort()) {
+    const contents = await readFile(path.join(auditDir, fileName), "utf8");
+    for (const line of contents.split("\n")) {
+      if (!line.trim()) {
+        continue;
+      }
+      const event = parseJson<{ event: string; details: Record<string, unknown> }>(line);
+      if (event.event === eventName) {
+        events.push(event);
+      }
+    }
+  }
+  return events;
+}
+
+function streamingProviderResponse(content = "Done."): Response {
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        controller.enqueue(
+          encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`)
+        );
+        controller.enqueue(encoder.encode('data: {"choices":[{"finish_reason":"stop","delta":{}}]}\n\n'));
+        controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+        controller.close();
+      },
+    }),
+    { status: 200, headers: { "content-type": "text/event-stream" } }
+  );
+}
+
 async function readVaultSecret(secretRef: string): Promise<string | undefined> {
   const paths = resolveSecretsPaths();
   const masterKey = await loadMasterKey(paths);
@@ -384,7 +481,7 @@ async function writeVaultSecret(secretRef: string, value: string): Promise<void>
   await upsertVaultSecret(secretRef, value, masterKey, paths);
 }
 
-describe.sequential("gateway auth route integration", () => {
+describe("gateway auth route integration", { concurrent: false }, () => {
   let context: TestServerContext | null = null;
 
   afterEach(async () => {
@@ -394,7 +491,12 @@ describe.sequential("gateway auth route integration", () => {
     restoreMemoryBackupMock.mockClear();
     createMemoryBackupSchedulerMock.mockClear();
     commitMemoryChangeMock.mockClear();
+    mockSavePreferencesError = null;
+    mockSavePreferencesErrorWhen = null;
+    vi.mocked(resolveProviderCredentialForStartup).mockReset();
+    vi.mocked(resolveProviderCredentialForStartup).mockResolvedValue(undefined);
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it("rejects unauthenticated logout requests", async () => {
@@ -440,6 +542,79 @@ describe.sequential("gateway auth route integration", () => {
 
     const setCookieHeader = logoutResponse.headers["set-cookie"];
     expect(typeof setCookieHeader === "string" ? setCookieHeader : "").toContain("Max-Age=0");
+  });
+
+  it("resets only the local password, preserves memory, and invalidates prior sessions", async () => {
+    context = await createTestServer();
+
+    const signupResponse = await context.app.inject({
+      method: "POST",
+      url: "/auth/signup",
+      payload: {
+        identifier: "owner",
+        password: "password123",
+      },
+    });
+    expect(signupResponse.statusCode).toBe(201);
+    const oldAccessToken = parseJson<{ access_token: string }>(signupResponse.body).access_token;
+
+    const memoryMarker = path.join(context.tempRoot, "memory", "owner-memory-marker.txt");
+    await writeFile(memoryMarker, "must survive local recovery\n", "utf8");
+
+    const resetResponse = await context.app.inject({
+      method: "POST",
+      url: "/auth/recover",
+      payload: { password: "new-password123" },
+    });
+    expect(resetResponse.statusCode).toBe(200);
+    expect(parseJson<{ ok: boolean }>(resetResponse.body)).toEqual({ ok: true });
+    expect(String(resetResponse.headers["set-cookie"] ?? "")).toContain("Max-Age=0");
+    await expect(readFile(memoryMarker, "utf8")).resolves.toBe("must survive local recovery\n");
+
+    const oldSessionResponse = await context.app.inject({
+      method: "GET",
+      url: "/settings",
+      headers: { authorization: `Bearer ${oldAccessToken}` },
+    });
+    expect(oldSessionResponse.statusCode).toBe(401);
+
+    const newLoginResponse = await context.app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: { identifier: "owner", password: "new-password123" },
+    });
+    expect(newLoginResponse.statusCode).toBe(200);
+
+    const oldPasswordResponse = await context.app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: { identifier: "owner", password: "password123" },
+    });
+    expect(oldPasswordResponse.statusCode).toBe(401);
+  });
+
+  it("rejects password recovery from a non-loopback device", async () => {
+    context = await createTestServer();
+
+    const signupResponse = await context.app.inject({
+      method: "POST",
+      url: "/auth/signup",
+      payload: {
+        identifier: "owner",
+        password: "password123",
+      },
+    });
+    expect(signupResponse.statusCode).toBe(201);
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/auth/recover",
+      remoteAddress: "10.0.0.5",
+      payload: { password: "new-password123" },
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(parseJson<{ error: string }>(response.body).error).toBe("recovery_local_only");
   });
 
   it("rejects retired project document uploads without memory writes", async () => {
@@ -800,6 +975,39 @@ describe.sequential("gateway auth route integration", () => {
     expect(body.access_token.length).toBeGreaterThan(0);
   });
 
+  it("requires a configured bootstrap token even when allow-first-signup-any-ip is true", async () => {
+    context = await createTestServer({
+      bootstrapToken: "test-bootstrap-token",
+      allowFirstSignupAnyIp: true,
+    });
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/auth/signup",
+      payload: {
+        identifier: "owner",
+        password: "password123",
+      },
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(parseJson<{ error: string }>(response.body).error).toBe("signup_bootstrap_token_required");
+
+    const acceptedResponse = await context.app.inject({
+      method: "POST",
+      url: "/auth/signup",
+      headers: {
+        "x-paa-bootstrap-token": "test-bootstrap-token",
+      },
+      payload: {
+        identifier: "owner",
+        password: "password123",
+      },
+    });
+
+    expect(acceptedResponse.statusCode).toBe(201);
+  });
+
   it("rate-limits signup attempts", async () => {
     context = await createTestServer();
     const statusCodes: number[] = [];
@@ -1012,10 +1220,12 @@ describe.sequential("gateway auth route integration", () => {
     expect(parseJson<{ error: string }>(response.body).error).toBe("Unauthorized");
   });
 
-  it("reads and updates the root agent owner overlay", async () => {
+  it("serves managed agent instructions and preserves a retired owner overlay", async () => {
     context = await createTestServer({ authMode: "local-owner" });
     const memoryRoot = path.join(context.tempRoot, "memory");
     await writeFile(path.join(memoryRoot, "AGENT.md"), "# BrainDrive Agent\n\nManaged default.\n", "utf8");
+    const overlay = path.join(memoryRoot, "AGENT-user.md");
+    await writeFile(overlay, "Use concise answers.\n", "utf8");
 
     const readResponse = await context.app.inject({
       method: "GET",
@@ -1024,28 +1234,37 @@ describe.sequential("gateway auth route integration", () => {
     });
 
     expect(readResponse.statusCode).toBe(200);
-    expect(parseJson<{ managed_content: string; overlay_content: string | null }>(readResponse.body)).toEqual({
+    expect(parseJson<{ managed_content: string }>(readResponse.body)).toEqual({
       managed_content: "# BrainDrive Agent\n\nManaged default.\n",
-      overlay_content: null,
     });
 
-    vi.mocked(readBootstrapPromptConfigMock).mockClear();
+    const index = "# Your pages\n\n- Finance: Organize your finances. Goals: not yet. Plan: not yet. Journal: not yet.\n";
+    await mkdir(path.join(memoryRoot, "me"), { recursive: true });
+    await writeFile(path.join(memoryRoot, "me", "pages.md"), index, "utf8");
+    const readWithIndex = await context.app.inject({
+      method: "GET",
+      url: "/agent",
+      headers: localOwnerAdminHeaders(),
+    });
+    expect(readWithIndex.statusCode).toBe(200);
+    expect(parseJson<{ pages_index: string }>(readWithIndex.body).pages_index).toBe(index);
+
     const updateResponse = await context.app.inject({
       method: "PUT",
       url: "/agent",
       headers: localOwnerAdminHeaders(),
       payload: {
-        overlay_content: "Use concise answers.\n",
+        overlay_content: "Replace the existing instructions.\n",
       },
     });
 
-    expect(updateResponse.statusCode).toBe(200);
-    await expect(readFile(path.join(memoryRoot, "AGENT-user.md"), "utf8")).resolves.toBe("Use concise answers.\n");
-    expect(readBootstrapPromptConfigMock).not.toHaveBeenCalled();
+    expect(updateResponse.statusCode).toBe(404);
+    await expect(readFile(overlay, "utf8")).resolves.toBe("Use concise answers.\n");
   });
 
   it("uses the request-time bootstrap prompt for message model requests", async () => {
-    vi.mocked(readBootstrapPromptConfigMock).mockResolvedValueOnce("Today's date is 2026-06-30.\n");
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "32768");
+    vi.mocked(buildBootstrapPromptConfigMock).mockReturnValueOnce("Today's date is 2026-06-30.\n");
     context = await createTestServer({
       authMode: "local-owner",
       adapterConfig: {
@@ -1056,8 +1275,8 @@ describe.sequential("gateway auth route integration", () => {
       },
     });
 
-    vi.mocked(readBootstrapPromptConfigMock).mockReset();
-    vi.mocked(readBootstrapPromptConfigMock).mockResolvedValue("Today's date is 2026-07-03.\n");
+    vi.mocked(buildBootstrapPromptConfigMock).mockReset();
+    vi.mocked(buildBootstrapPromptConfigMock).mockReturnValue("Today's date is 2026-07-03.\n");
 
     type ProviderRequestBody = { messages?: Array<{ role: string; content?: string }> };
     let providerRequestBody: ProviderRequestBody | null = null;
@@ -1090,7 +1309,7 @@ describe.sequential("gateway auth route integration", () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(readBootstrapPromptConfigMock).toHaveBeenCalledWith(path.join(context.tempRoot, "memory"));
+    expect(buildBootstrapPromptConfigMock).toHaveBeenCalledWith();
     expect(providerRequestBody).not.toBeNull();
     const capturedProviderRequestBody = providerRequestBody as unknown as ProviderRequestBody;
     expect(capturedProviderRequestBody.messages?.[0]).toMatchObject({
@@ -1098,6 +1317,216 @@ describe.sequential("gateway auth route integration", () => {
       content: expect.stringContaining("Today's date is 2026-07-03."),
     });
     expect(capturedProviderRequestBody.messages?.[0]?.content).not.toContain("2026-06-30");
+  });
+
+  it("keeps full messages in history, selects whole turns for the current model, and stops before dispatch when required", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", undefined);
+    vi.stubEnv("BRAINDRIVE_CONTEXT_RESPONSE_HEADROOM_TOKENS", "512");
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: { base_url: "https://provider.example/v1", model: "large", api_key_env: "TEST_API_KEY" },
+    });
+    mockPreferences = { ...mockPreferences, active_provider_profile: "fixture" };
+    const dispatched: Array<{ model: string; messages: Array<{ role: string; content: string }> }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (String(url).endsWith("/models")) {
+        return Response.json({ data: [
+          { id: "large", context_length: 32768 }, { id: "small", context_length: 4096 },
+        ] });
+      }
+      dispatched.push(JSON.parse(String(init?.body)));
+      return streamingProviderResponse("Saved reply.");
+    }));
+    const send = (content: string, conversation?: string) => context!.app.inject({
+      method: "POST",
+      url: "/message",
+      headers: { ...localOwnerAdminHeaders(), ...(conversation ? { "x-conversation-id": conversation } : {}) },
+      payload: { content },
+    });
+
+    const ownerText = "first ".repeat(3_200) + "END OF OWNER MESSAGE";
+    const first = await send(ownerText);
+    expect(first.body).toContain("event: done");
+    expect(first.body).not.toContain("event: context_notice");
+    expect(dispatched[0]?.messages.at(-1)?.content).toBe(ownerText);
+    const conversation = first.headers["x-conversation-id"] as string;
+
+    mockPreferences = { ...mockPreferences, provider_default_models: { fixture: "small" } };
+    const continued = await send("Continue.", conversation);
+    const noticePosition = continued.body.indexOf("event: context_notice");
+    expect(noticePosition).toBeGreaterThanOrEqual(0);
+    expect(noticePosition).toBeLessThan(continued.body.indexOf("event: text-delta"));
+    expect(continued.body).toContain('"omitted_turn_count":1');
+    expect(dispatched[1]?.model).toBe("small");
+    expect(dispatched[1]?.messages.at(1)).toMatchObject({
+      role: "user", content: expect.stringContaining("END OF OWNER MESSAGE"),
+    });
+    expect(dispatched[1]?.messages.slice(2)).toEqual([{ role: "user", content: "Continue." }]);
+    expect(continued.body).toContain('"action":"summarized"');
+    expect(continued.headers["x-context-window-warning"]).toBeUndefined();
+    const saved = await readFile(path.join(context.tempRoot, "memory", "conversations", conversation + ".md"), "utf8");
+    expect(saved).toContain(ownerText);
+
+    const overflow = await send(ownerText);
+    expect(overflow.body).toContain('"code":"context_overflow"');
+    expect(overflow.body).not.toContain("event: done");
+
+    mockPreferences = { ...mockPreferences, provider_default_models: { fixture: "unknown" } };
+    const unknown = await send("Hello.");
+    expect(unknown.body).toContain('"code":"context_limit_unknown"');
+    expect(dispatched).toHaveLength(2);
+  });
+
+  it("omits older history before a continuation and preserves the full live tool result", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "4096");
+    vi.stubEnv("BRAINDRIVE_CONTEXT_RESPONSE_HEADROOM_TOKENS", "512");
+    const content = "synthetic tool result ".repeat(425);
+    const read = vi.fn(async () => ({ content }));
+    vi.mocked(discoverTools).mockResolvedValueOnce([{
+      name: "read_fixture", description: "Read a synthetic fixture.", readOnly: true,
+      requiresApproval: false, inputSchema: { type: "object" }, execute: read,
+    }]);
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: { base_url: "https://provider.example/v1", model: "fixture-model", api_key_env: "TEST_API_KEY" },
+    });
+    const dispatched: Array<Array<{ role: string; content: string; tool_call_id?: string }>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      dispatched.push(JSON.parse(String(init?.body)).messages);
+      if (dispatched.length === 3) {
+        const tool_calls = [{
+          index: 0, id: "read-1", type: "function",
+          function: { name: "read_fixture", arguments: "{}" },
+        }];
+        return new Response(
+          `data: ${JSON.stringify({ choices: [{ delta: { tool_calls }, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`,
+          { headers: { "content-type": "text/event-stream" } }
+        );
+      }
+      return streamingProviderResponse();
+    }));
+    const send = (content: string, conversation?: string) => context!.app.inject({
+      method: "POST",
+      url: "/message",
+      headers: { ...localOwnerAdminHeaders(), ...(conversation ? { "x-conversation-id": conversation } : {}) },
+      payload: { content },
+    });
+
+    const oldest = "older words ".repeat(640) + "END OF OLDER TURN";
+    const first = await send(oldest);
+    expect(first.body).toContain("event: done");
+    const conversation = first.headers["x-conversation-id"] as string;
+    expect((await send("Keep this recent turn.", conversation)).body).toContain("event: done");
+
+    const continued = await send("Read the fixture.", conversation);
+    expect(continued.body).toContain("event: done");
+    expect(continued.body).not.toContain("event: error");
+    expect(continued.body).toContain('"omitted_turn_count":1');
+    expect(continued.body.indexOf("event: context_notice")).toBeGreaterThan(continued.body.indexOf("event: tool-result"));
+    expect(continued.body.indexOf("event: context_notice")).toBeLessThan(continued.body.indexOf("event: text-delta"));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(dispatched).toHaveLength(4);
+    expect(dispatched[2]?.[1]?.content).toBe(oldest);
+    expect(dispatched[3]?.at(1)?.content).toContain("END OF OLDER TURN");
+    expect(dispatched[3]?.slice(2)).toEqual([
+      { role: "user", content: "Keep this recent turn." },
+      { role: "assistant", content: "Done." },
+      { role: "user", content: "Read the fixture." },
+      expect.objectContaining({ role: "assistant", tool_calls: [expect.objectContaining({ id: "read-1" })] }),
+      { role: "tool", tool_call_id: "read-1", content: JSON.stringify({ status: "ok", output: { content } }) },
+    ]);
+    const saved = await readFile(path.join(context.tempRoot, "memory", "conversations", conversation + ".md"), "utf8");
+    expect(saved).toContain(oldest);
+    expect(saved).toContain(content);
+  });
+
+  it("flushes chat headers and records every timing phase before a delayed provider delta", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "32768");
+    const previousTiming = process.env.BRAINDRIVE_CHAT_TIMING;
+    const previousAuditSink = process.env.PAA_AUDIT_FILE_SINK_ENABLED;
+    process.env.BRAINDRIVE_CHAT_TIMING = "1";
+    process.env.PAA_AUDIT_FILE_SINK_ENABLED = "true";
+    try {
+      context = await createTestServer({
+        authMode: "local-owner",
+        adapterConfig: {
+          base_url: "https://provider.example/v1",
+          model: "test-model",
+          api_key_env: "TEST_API_KEY",
+          provider_id: "test-provider",
+        },
+      });
+      let providerResponseReady = false;
+      vi.stubGlobal("fetch", vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        providerResponseReady = true;
+        return streamingProviderResponse("Measured.");
+      }));
+      const origin = await context.app.listen({ host: "127.0.0.1", port: 0 });
+      const startedAt = performance.now();
+      const result = await new Promise<{
+        status: number;
+        headersAt: number;
+        firstBodyAt: number;
+        providerRespondedAtHeaders: boolean;
+      }>((resolve, reject) => {
+        const request = httpRequest(new URL("/message", origin), {
+          method: "POST",
+          headers: {
+            ...localOwnerAdminHeaders(),
+            "content-type": "application/json",
+            "content-length": String(Buffer.byteLength(JSON.stringify({ content: "Synthetic timing probe" }))),
+            "x-braindrive-chat-timing-id": "12345678-1234-1234-1234-123456789abc",
+          },
+        }, (response) => {
+          const headersAt = performance.now();
+          const providerRespondedAtHeaders = providerResponseReady;
+          let firstBodyAt = 0;
+          response.on("data", () => {
+            if (firstBodyAt === 0) firstBodyAt = performance.now();
+          });
+          response.on("end", () => resolve({
+            status: response.statusCode ?? 0,
+            headersAt,
+            firstBodyAt,
+            providerRespondedAtHeaders,
+          }));
+          response.on("error", reject);
+        });
+        request.on("error", reject);
+        request.end(JSON.stringify({ content: "Synthetic timing probe" }));
+      });
+
+      expect(result.status).toBe(200);
+      expect(result.headersAt - startedAt).toBeGreaterThanOrEqual(0);
+      expect(result.providerRespondedAtHeaders,
+        `headers arrived after provider response at ${(result.headersAt - startedAt).toFixed(1)}ms`).toBe(false);
+      expect(result.firstBodyAt - result.headersAt).toBeGreaterThanOrEqual(140);
+      const timingEvents = await readAuditEvents(context, "chat_timing.gateway_entry");
+      const eventNames = [
+        "chat_timing.gateway_entry",
+        "chat_timing.gateway_pre_stream",
+        "chat_timing.gateway_headers_written",
+        "chat_timing.provider_request_started",
+        "chat_timing.provider_response_headers",
+        "chat_timing.provider_first_delta",
+        "chat_timing.gateway_first_delta",
+        "chat_timing.gateway_first_sse_write",
+      ];
+      const auditEvents = await Promise.all(eventNames.map((eventName) => readAuditEvents(context!, eventName)));
+      expect(timingEvents).toHaveLength(1);
+      const recordedNames = auditEvents.flat().map((event) => event.event);
+      expect([...recordedNames].sort()).toEqual([...eventNames].sort());
+      expect(recordedNames.indexOf("chat_timing.gateway_headers_written"))
+        .toBeLessThan(recordedNames.indexOf("chat_timing.provider_request_started"));
+      expect(recordedNames.indexOf("chat_timing.provider_first_delta"))
+        .toBeLessThan(recordedNames.indexOf("chat_timing.gateway_first_sse_write"));
+    } finally {
+      if (typeof previousTiming === "string") process.env.BRAINDRIVE_CHAT_TIMING = previousTiming;
+      else delete process.env.BRAINDRIVE_CHAT_TIMING;
+      if (typeof previousAuditSink === "string") process.env.PAA_AUDIT_FILE_SINK_ENABLED = previousAuditSink;
+      else delete process.env.PAA_AUDIT_FILE_SINK_ENABLED;
+    }
   });
 
   it("requires onboarding when active provider credential is unset", async () => {
@@ -1128,6 +1557,203 @@ describe.sequential("gateway auth route integration", () => {
     });
   });
 
+  it("activates OpenRouter without credentials while keeping onboarding unresolved", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: providerActivationAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      default_model: "braindrive-models-default",
+      active_provider_profile: "braindrive-models",
+      provider_activation_revision: 2,
+    };
+
+    const response = await context.app.inject({
+      method: "PUT",
+      url: "/settings",
+      headers: localOwnerAdminHeaders(),
+      payload: { active_provider_profile: "openrouter" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(parseJson<{
+      active_provider_profile: string | null;
+      provider_activation_revision: number;
+    }>(response.body)).toMatchObject({
+      active_provider_profile: "openrouter",
+      provider_activation_revision: 3,
+    });
+    expect(mockPreferences.active_provider_profile).toBe("openrouter");
+    expect(mockPreferences.provider_activation_revision).toBe(3);
+    expect(mockPreferences.provider_credentials).toBeUndefined();
+
+    const onboardingResponse = await context.app.inject({
+      method: "GET",
+      url: "/settings/onboarding-status",
+      headers: localOwnerAdminHeaders(),
+    });
+    expect(onboardingResponse.statusCode).toBe(200);
+    expect(parseJson<{ onboarding_required: boolean }>(onboardingResponse.body).onboarding_required).toBe(true);
+  });
+
+  it("rejects unconfigured BrainDrive Models without changing provider intent", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: providerActivationAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      default_model: "",
+      active_provider_profile: "ollama",
+      provider_activation_revision: 2,
+    };
+
+    const response = await context.app.inject({
+      method: "PUT",
+      url: "/settings",
+      headers: localOwnerAdminHeaders(),
+      payload: { active_provider_profile: "braindrive-models" },
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(parseJson<{ code: string; error: string }>(response.body)).toEqual({
+      code: "provider_not_ready",
+      error: "Configure this provider before activating it",
+    });
+    expect(mockPreferences.active_provider_profile).toBe("ollama");
+    expect(mockPreferences.provider_activation_revision).toBe(2);
+  });
+
+  it("activates plain, vault-backed, environment-backed, and keyless providers with monotonic revisions", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: providerActivationAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      default_model: "braindrive-models-default",
+      active_provider_profile: "braindrive-models",
+      provider_activation_revision: 2,
+      provider_credentials: {
+        openrouter: {
+          mode: "plain",
+          required: false,
+        },
+      },
+    };
+
+    const activate = async (profile: string): Promise<number> => {
+      const response = await context!.app.inject({
+        method: "PUT",
+        url: "/settings",
+        headers: localOwnerAdminHeaders(),
+        payload: { active_provider_profile: profile },
+      });
+      expect(response.statusCode).toBe(200);
+      return parseJson<{ provider_activation_revision: number }>(response.body)
+        .provider_activation_revision;
+    };
+
+    await expect(activate("openrouter")).resolves.toBe(3);
+
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        openrouter: {
+          mode: "secret_ref",
+          secret_ref: "provider/openrouter/activation-test",
+          required: true,
+        },
+      },
+    };
+    await writeVaultSecret("provider/openrouter/activation-test", "sk-openrouter-vault-test");
+    await expect(activate("openrouter")).resolves.toBe(4);
+
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: undefined,
+    };
+    process.env.OPENROUTER_ACTIVATION_TEST_KEY = "sk-openrouter-environment-test";
+    try {
+      await expect(activate("openrouter")).resolves.toBe(5);
+    } finally {
+      delete process.env.OPENROUTER_ACTIVATION_TEST_KEY;
+    }
+
+    await expect(activate("ollama")).resolves.toBe(6);
+    expect(mockPreferences.active_provider_profile).toBe("ollama");
+
+    const events = await readAuditEvents(context, "settings.provider_activation_completed");
+    expect(events).toHaveLength(4);
+    expect(events.map((event) => event.details.source)).toEqual([
+      "explicit",
+      "explicit",
+      "explicit",
+      "explicit",
+    ]);
+    expect(events.at(-1)?.details).toMatchObject({
+      previous_profile: "openrouter",
+      target_profile: "ollama",
+      resulting_profile: "ollama",
+      previous_revision: 5,
+      resulting_revision: 6,
+      decision: "activated",
+    });
+  });
+
+  it("keeps unknown profiles rejected without advancing provider intent", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: providerActivationAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      active_provider_profile: "braindrive-models",
+      provider_activation_revision: 4,
+    };
+
+    const response = await context.app.inject({
+      method: "PUT",
+      url: "/settings",
+      headers: localOwnerAdminHeaders(),
+      payload: { active_provider_profile: "unknown-provider" },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(mockPreferences.active_provider_profile).toBe("braindrive-models");
+    expect(mockPreferences.provider_activation_revision).toBe(4);
+  });
+
+  it("returns a safe activation failure without falsely changing persisted state", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: providerActivationAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      active_provider_profile: "braindrive-models",
+      provider_activation_revision: 9,
+    };
+    mockSavePreferencesError = new Error("sensitive persistence backend detail");
+
+    const response = await context.app.inject({
+      method: "PUT",
+      url: "/settings",
+      headers: localOwnerAdminHeaders(),
+      payload: { active_provider_profile: "ollama" },
+    });
+
+    expect(response.statusCode).toBe(500);
+    expect(parseJson<{ code: string; error: string }>(response.body)).toEqual({
+      code: "provider_activation_failed",
+      error: "Unable to activate provider",
+    });
+    expect(response.body).not.toContain("sensitive persistence backend detail");
+    expect(mockPreferences.active_provider_profile).toBe("braindrive-models");
+    expect(mockPreferences.provider_activation_revision).toBe(9);
+  });
+
   it("applies credential updates immediately without requiring restart", async () => {
     context = await createTestServer({ authMode: "local-owner" });
 
@@ -1146,13 +1772,24 @@ describe.sequential("gateway auth route integration", () => {
     const saveBody = parseJson<{
       settings: {
         active_provider_profile: string | null;
+        provider_activation_revision: number;
         provider_profiles: Array<{ id: string; credential_mode: "plain" | "secret_ref" | "unset" }>;
       };
     }>(saveCredentialResponse.body);
     expect(saveBody.settings.active_provider_profile).toBe("default");
+    expect(saveBody.settings.provider_activation_revision).toBe(1);
+    expect(mockPreferences.provider_activation_revision).toBe(1);
     expect(saveBody.settings.provider_profiles.find((profile) => profile.id === "default")?.credential_mode).toBe(
       "secret_ref"
     );
+    const activationEvents = await readAuditEvents(context, "settings.provider_activation_completed");
+    expect(activationEvents.at(-1)?.details).toMatchObject({
+      source: "credential_save",
+      target_profile: "default",
+      resulting_profile: "default",
+      previous_revision: 0,
+      resulting_revision: 1,
+    });
 
     vi.mocked(loadPreferencesConfigMock).mockImplementationOnce(async () => {
       throw new Error("simulated transient read failure");
@@ -1173,6 +1810,108 @@ describe.sequential("gateway auth route integration", () => {
     expect(settingsBody.provider_profiles.find((profile) => profile.id === "default")?.credential_mode).toBe(
       "secret_ref"
     );
+  });
+
+  it("removes a stored provider credential from the vault and settings", async () => {
+    context = await createTestServer({ authMode: "local-owner" });
+    const secretRef = "provider/openrouter/api_key";
+    mockPreferences = {
+      ...mockPreferences,
+      active_provider_profile: "default",
+      provider_credentials: {
+        openrouter: {
+          mode: "secret_ref",
+          secret_ref: secretRef,
+          required: true,
+        },
+      },
+    };
+    await writeVaultSecret(secretRef, "sk-test-remove-me");
+
+    const response = await context.app.inject({
+      method: "DELETE",
+      url: "/settings/credentials",
+      headers: localOwnerAdminHeaders(),
+      payload: { provider_profile: "default" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(mockPreferences.provider_credentials?.openrouter).toBeUndefined();
+    expect(await readVaultSecret(secretRef)).toBeUndefined();
+    expect(response.body).not.toContain("sk-test-remove-me");
+    const body = parseJson<{
+      settings: {
+        active_provider_profile: string | null;
+        default_model: string;
+        provider_profiles: Array<{ id: string; credential_mode: "secret_ref" | "plain" | "unset" }>;
+      };
+      onboarding: {
+        onboarding_required: boolean;
+        active_provider_profile: string | null;
+        providers: Array<{
+          profile_id: string;
+          credential_mode: "secret_ref" | "plain" | "unset";
+          credential_resolved: boolean;
+          resolution_source: "env_ref" | "vault" | "none";
+          resolution_error: string | null;
+        }>;
+      };
+    }>(response.body);
+    expect(body.settings.active_provider_profile).toBe("default");
+    expect(body.settings.default_model).toBe("openai/gpt-4o-mini");
+    expect(body.settings.provider_profiles.find((profile) => profile.id === "default")?.credential_mode).toBe(
+      "unset"
+    );
+    expect(body.onboarding).toMatchObject({
+      onboarding_required: true,
+      active_provider_profile: "default",
+    });
+    expect(body.onboarding.providers.find((provider) => provider.profile_id === "default")).toMatchObject({
+      credential_mode: "unset",
+      credential_resolved: false,
+      resolution_source: "none",
+      resolution_error: "Provider credential is not configured",
+    });
+  });
+
+  it("does not activate a credential-save provider when preference persistence fails", async () => {
+    context = await createTestServer({ authMode: "local-owner" });
+    mockPreferences = {
+      ...mockPreferences,
+      active_provider_profile: "braindrive-models",
+      provider_activation_revision: 4,
+    };
+    mockSavePreferencesError = new Error("sensitive credential persistence detail");
+
+    const response = await context.app.inject({
+      method: "PUT",
+      url: "/settings/credentials",
+      headers: localOwnerAdminHeaders(),
+      payload: {
+        provider_profile: "default",
+        mode: "plain",
+        set_active_provider: true,
+      },
+    });
+
+    expect(response.statusCode).toBe(500);
+    expect(parseJson<{ code: string; error: string }>(response.body)).toEqual({
+      code: "provider_activation_failed",
+      error: "Unable to activate provider",
+    });
+    expect(response.body).not.toContain("sensitive credential persistence detail");
+    expect(mockPreferences.active_provider_profile).toBe("braindrive-models");
+    expect(mockPreferences.provider_activation_revision).toBe(4);
+
+    const events = await readAuditEvents(context, "settings.provider_activation_rejected");
+    expect(events.at(-1)?.details).toMatchObject({
+      source: "credential_save",
+      target_profile: "default",
+      current_profile: "braindrive-models",
+      current_revision: 4,
+      decision: "rejected",
+      error_code: "provider_activation_failed",
+    });
   });
 
   it("normalizes local Ollama server URLs to the OpenAI-compatible base URL", async () => {
@@ -1326,6 +2065,303 @@ describe.sequential("gateway auth route integration", () => {
     });
   });
 
+  it.each([
+    [200, { checkout_url: "https://checkout.stripe.com@untrusted.example.test/pay" }, 502, "checkout_invalid_link"],
+    [403, { detail: { code: "account_suspended", message: "upstream-private-detail" } }, 403, "account_suspended"],
+    [429, { detail: "upstream-private-detail" }, 429, "checkout_rate_limited"],
+  ])("leaves checkout inactive when the hosted session fails with %s", async (upstreamStatus, body, status, code) => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL) => {
+      if (String(url).endsWith("/credits/key/provision")) {
+        return Response.json({
+          api_key: "sk-checkout-test",
+          key_id: "token-checkout",
+          key_hash: "hash-checkout",
+          status: "active",
+        });
+      }
+      return Response.json(body, { status: upstreamStatus });
+    }));
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/credits/checkout",
+      headers: localOwnerAdminHeaders(),
+      payload: { amount: 5, email: "owner@example.com" },
+    });
+
+    expect(response.statusCode).toBe(status);
+    expect(parseJson(response.body)).toMatchObject({ code });
+    expect(response.body).not.toContain("upstream-private-detail");
+    expect(response.body).not.toContain("untrusted.example.test");
+    expect(mockPreferences.braindrive_models_key?.checkout_pending).toBe(false);
+    await expect(readVaultSecret("provider/ai-gateway/api_key")).resolves.toBe("sk-checkout-test");
+  });
+
+  it("discards a checkout link if the bound key changed while it was created", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    const secretRef = "provider/ai-gateway/api_key";
+    await writeVaultSecret(secretRef, "sk-original-checkout-key");
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL) => {
+      if (String(url).endsWith("/credits/status")) return Response.json({});
+      await writeVaultSecret(secretRef, "sk-replacement-checkout-key");
+      return Response.json({ checkout_url: "https://checkout.stripe.com/c/pay_old_key" });
+    }));
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/credits/checkout",
+      headers: localOwnerAdminHeaders(),
+      payload: { amount: 5, email: "owner@example.com" },
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(parseJson(response.body)).toMatchObject({ code: "checkout_key_changed" });
+    expect(response.body).not.toContain("pay_old_key");
+    expect(mockPreferences.braindrive_models_key?.checkout_pending).toBeFalsy();
+    await expect(readVaultSecret(secretRef)).resolves.toBe("sk-replacement-checkout-key");
+  });
+
+  it("returns a checkout-specific timeout when the hosted request stalls", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    const checkoutDeadline = new AbortController();
+    const deadline = vi.spyOn(AbortSignal, "timeout").mockReturnValue(checkoutDeadline.signal);
+    const hostedStarted = createDeferred<void>();
+    vi.stubGlobal("fetch", vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      expect(init?.signal).toBe(checkoutDeadline.signal);
+      return new Promise<Response>((_, reject) => {
+        checkoutDeadline.signal.addEventListener("abort", () => reject(checkoutDeadline.signal.reason), { once: true });
+        hostedStarted.resolve(undefined);
+      });
+    }));
+
+    try {
+      const response = context.app.inject({
+        method: "POST",
+        url: "/credits/checkout",
+        headers: localOwnerAdminHeaders(),
+        payload: { amount: 5, email: "owner@example.com" },
+      }).then((result) => result);
+      await hostedStarted.promise;
+      checkoutDeadline.abort();
+
+      const result = await response;
+      expect(deadline).toHaveBeenCalledWith(25_000);
+      expect(result.statusCode).toBe(504);
+      expect(parseJson(result.body)).toMatchObject({ code: "checkout_timeout" });
+      expect(mockPreferences.braindrive_models_key?.checkout_pending).toBeFalsy();
+    } finally {
+      deadline.mockRestore();
+    }
+  });
+
+  it("returns honest live Models diagnostics without exposing credentials", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-diagnostics-secret");
+
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      expect(String(url)).toBe("https://my.braindrive.ai/credits/diagnostics");
+      expect(init?.headers).toMatchObject({ Authorization: "Bearer sk-diagnostics-secret" });
+      return new Response(
+        JSON.stringify({
+          client_alias: "braindrive-models-default",
+          backing_route: "credits/v1/chat/completions",
+          provider: "braindrive-models",
+          model: "braindrive-models-default",
+          configuration_source: "managed",
+          process_start_time: "2026-11-10T12:00:00.000Z",
+          live_vs_disk_match: true,
+          verified: true,
+          verification_id: "verification-1",
+          api_key: "sk-must-not-leak",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await context.app.inject({
+      method: "GET",
+      url: "/credits/diagnostics",
+      headers: localOwnerAdminHeaders(),
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(parseJson(response.body)).toEqual({
+      client_alias: "braindrive-models-default",
+      backing_route: "credits/v1/chat/completions",
+      provider: "braindrive-models",
+      model: "braindrive-models-default",
+      configuration_source: "managed",
+      process_start_time: "2026-11-10T12:00:00.000Z",
+      live_vs_disk_match: true,
+      verified: true,
+      verification_id: "verification-1",
+    });
+    expect(response.body).not.toContain("sk-diagnostics-secret");
+    expect(response.body).not.toContain("sk-must-not-leak");
+  });
+
+  it("marks a live route mismatch unverified and reports missing diagnostics explicitly", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-diagnostics-mismatch");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            client_alias: "unexpected-alias",
+            backing_route: "credits/v1/chat/completions",
+            provider: "braindrive-models",
+            model: "braindrive-models-default",
+            configuration_source: "managed",
+            process_start_time: "2026-11-10T12:00:00.000Z",
+            verified: true,
+            live_vs_disk_match: true,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+      )
+    );
+
+    const mismatchResponse = await context.app.inject({
+      method: "GET",
+      url: "/credits/diagnostics",
+      headers: localOwnerAdminHeaders(),
+    });
+    expect(mismatchResponse.statusCode).toBe(200);
+    expect(parseJson<{ verified: boolean; live_vs_disk_match: boolean }>(mismatchResponse.body)).toMatchObject({
+      verified: false,
+      live_vs_disk_match: false,
+    });
+
+    await rm(path.join(context.tempRoot, "secrets", "vault.json"), { force: true });
+    const unavailableResponse = await context.app.inject({
+      method: "GET",
+      url: "/credits/diagnostics",
+      headers: localOwnerAdminHeaders(),
+    });
+    expect(unavailableResponse.statusCode).toBe(404);
+    expect(parseJson<{ verified: boolean; error_code: string }>(unavailableResponse.body)).toMatchObject({
+      verified: false,
+      error_code: "diagnostics_credential_unavailable",
+    });
+  });
+
+  it("exposes only an explicitly configured safe deployment record", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    const recordPath = path.join(context.tempRoot, "models-deployment.json");
+    await writeFile(
+      recordPath,
+      JSON.stringify({
+        deployment_id: "models-deployment-1",
+        approval_source: "model-evaluation-approval-1",
+        provider_route: "credits/v1/chat/completions",
+        model_route: "braindrive-models-default",
+        configuration_target: "credits-service",
+        pricing_assumptions: "prepaid USD budget",
+        verification_steps: ["GET /credits/diagnostics", "complete test chat"],
+        rollback_path: "restore last-known-good policy",
+        reevaluation_trigger: "provider or pricing policy change",
+        verification_status: "verified",
+        api_key: "sk-must-not-leak",
+      }),
+      "utf8"
+    );
+
+    const previousRecordPath = process.env.BRAINDRIVE_MODELS_DEPLOYMENT_RECORD;
+    process.env.BRAINDRIVE_MODELS_DEPLOYMENT_RECORD = recordPath;
+    try {
+      const response = await context.app.inject({
+        method: "GET",
+        url: "/credits/deployment",
+        headers: localOwnerAdminHeaders(),
+      });
+      expect(response.statusCode).toBe(200);
+      expect(parseJson(response.body)).toEqual({
+        verified: true,
+        record: {
+          deployment_id: "models-deployment-1",
+          approval_source: "model-evaluation-approval-1",
+          provider_route: "credits/v1/chat/completions",
+          model_route: "braindrive-models-default",
+          configuration_target: "credits-service",
+          pricing_assumptions: "prepaid USD budget",
+          verification_steps: ["GET /credits/diagnostics", "complete test chat"],
+          rollback_path: "restore last-known-good policy",
+          reevaluation_trigger: "provider or pricing policy change",
+          verification_status: "verified",
+        },
+      });
+      expect(response.body).not.toContain("sk-must-not-leak");
+    } finally {
+      if (typeof previousRecordPath === "string") {
+        process.env.BRAINDRIVE_MODELS_DEPLOYMENT_RECORD = previousRecordPath;
+      } else {
+        delete process.env.BRAINDRIVE_MODELS_DEPLOYMENT_RECORD;
+      }
+    }
+  });
+
+  it("rejects checkout amounts below the $5 minimum before contacting billing", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/credits/checkout",
+      headers: localOwnerAdminHeaders(),
+      payload: { amount: 4.99, email: "owner@example.com" },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.body).toContain("amount must be >= 5");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("preserves a valid existing BrainDrive Models vault key during checkout", async () => {
     context = await createTestServer({
       authMode: "local-owner",
@@ -1376,6 +2412,69 @@ describe.sequential("gateway auth route integration", () => {
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await expect(readVaultSecret("provider/ai-gateway/api_key")).resolves.toBe("sk-existing-paid-key");
+  });
+
+  it("returns only the browser-safe checkout contract even if the host adds success-poll fields", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-existing-safe-checkout");
+
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const requestUrl = String(url);
+      if (requestUrl.endsWith("/credits/status")) {
+        expect(init?.headers).toMatchObject({ Authorization: "Bearer sk-existing-safe-checkout" });
+        return new Response(JSON.stringify({ remaining_usd: 0, key_valid: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (requestUrl.endsWith("/credits/checkout")) {
+        expect(init?.headers).toMatchObject({ Authorization: "Bearer sk-existing-safe-checkout" });
+        expect(String(init?.body ?? "")).not.toContain("sk-existing-safe-checkout");
+        return new Response(
+          JSON.stringify({
+            checkout_url: "https://checkout.stripe.com/c/pay_safe",
+            purchase_status: "ready",
+            checkout_pending: false,
+            state: "completed_auto_bound",
+            mode: "auto_bound",
+            message_code: "completed_auto_bound",
+            key: "sk-host-must-not-reach-browser",
+            api_key: "sk-api-key-must-not-reach-browser",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/credits/checkout",
+      headers: localOwnerAdminHeaders(),
+      payload: { amount: 5, email: "owner@example.com" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(parseJson(response.body)).toEqual({
+      checkout_url: "https://checkout.stripe.com/c/pay_safe",
+      purchase_status: "activating",
+    });
+    expect(response.body).not.toContain("sk-host-must-not-reach-browser");
+    expect(response.body).not.toContain("completed_auto_bound");
   });
 
   it("preserves an existing zero-balance BrainDrive Models vault key during checkout", async () => {
@@ -1543,6 +2642,1453 @@ describe.sequential("gateway auth route integration", () => {
     });
     expect(checkoutResponse.statusCode).toBe(502);
   });
+
+  it.each(["ollama", "openrouter"] as const)(
+    "uses only the dedicated BrainDrive Models key for credits status while %s is active",
+    async (activeProvider) => {
+      context = await createTestServer({
+        authMode: "local-owner",
+        adapterConfig: brainDriveModelsAdapterConfig(),
+      });
+      mockPreferences = {
+        ...mockPreferences,
+        active_provider_profile: activeProvider,
+        provider_credentials: {
+          "braindrive-models": {
+            mode: "secret_ref",
+            secret_ref: "provider/ai-gateway/api_key",
+            required: true,
+          },
+          openrouter: {
+            mode: "secret_ref",
+            secret_ref: "provider/openrouter/byok",
+            required: true,
+          },
+        },
+        braindrive_models_key: {
+          install_public_id: "install-status-dedicated",
+          masked_key: "sk-...ated",
+          status: "ready",
+          checkout_pending: false,
+        },
+      };
+      await writeVaultSecret("provider/ai-gateway/api_key", "sk-dedicated-status-key");
+      await writeVaultSecret("provider/openrouter/byok", "sk-openrouter-status-key");
+      vi.mocked(resolveProviderCredentialForStartup).mockClear();
+      vi.mocked(resolveProviderCredentialForStartup).mockResolvedValue({
+        providerId: activeProvider,
+        secretRef: "provider/openrouter/byok",
+        source: "vault",
+        apiKey: "sk-openrouter-status-key",
+      });
+
+      const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+        expect(String(url)).toBe("https://my.braindrive.ai/credits/status");
+        expect(init?.headers).toMatchObject({ Authorization: "Bearer sk-dedicated-status-key" });
+        expect(JSON.stringify(init)).not.toContain("sk-openrouter-status-key");
+        return new Response(
+          JSON.stringify({ remaining_usd: 12, total_purchased_usd: 20, total_spent_usd: 8 }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const response = await context.app.inject({
+        method: "GET",
+        url: "/credits/status",
+        headers: localOwnerAdminHeaders(),
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(parseJson(response.body)).toMatchObject({
+        remaining_usd: 12,
+        key_valid: true,
+        purchase_status: "ready",
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(resolveProviderCredentialForStartup).not.toHaveBeenCalled();
+    }
+  );
+
+  it("maps host checkout_pending status to activating without clearing local pending", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+      braindrive_models_key: {
+        install_public_id: "install-host-pending",
+        masked_key: "sk-...ding",
+        status: "checkout_pending",
+        checkout_pending: true,
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-host-pending-key");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            remaining_usd: 0,
+            total_purchased_usd: 0,
+            total_spent_usd: 0,
+            checkout_pending: true,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+      )
+    );
+
+    const response = await context.app.inject({
+      method: "GET",
+      url: "/credits/status",
+      headers: localOwnerAdminHeaders(),
+    });
+
+    expect(parseJson(response.body)).toMatchObject({ purchase_status: "activating" });
+    expect(mockPreferences.braindrive_models_key).toMatchObject({
+      status: "checkout_pending",
+      checkout_pending: true,
+      last_error: null,
+    });
+  });
+
+  it("clears pending and returns ready only when the exact host status is funded", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+      braindrive_models_key: {
+        install_public_id: "install-funded",
+        masked_key: "sk-...nded",
+        status: "checkout_pending",
+        checkout_pending: true,
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-funded-status-key");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ remaining_usd: 6, total_purchased_usd: 10, total_spent_usd: 4 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      )
+    );
+
+    const response = await context.app.inject({
+      method: "GET",
+      url: "/credits/status",
+      headers: localOwnerAdminHeaders(),
+    });
+
+    expect(parseJson(response.body)).toMatchObject({ remaining_usd: 6, purchase_status: "ready" });
+    expect(mockPreferences.braindrive_models_key).toMatchObject({
+      status: "ready",
+      checkout_pending: false,
+      last_error: null,
+    });
+  });
+
+  it("clears pending and returns zero balance when host status is settled at zero", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+      braindrive_models_key: {
+        install_public_id: "install-zero-settled",
+        masked_key: "sk-...zero",
+        status: "checkout_pending",
+        checkout_pending: true,
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-zero-settled-key");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            remaining_usd: 0,
+            total_purchased_usd: 0,
+            total_spent_usd: 0,
+            checkout_pending: false,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+      )
+    );
+
+    const response = await context.app.inject({
+      method: "GET",
+      url: "/credits/status",
+      headers: localOwnerAdminHeaders(),
+    });
+
+    expect(parseJson(response.body)).toMatchObject({ purchase_status: "zero_balance" });
+    expect(mockPreferences.braindrive_models_key).toMatchObject({
+      status: "zero_balance",
+      checkout_pending: false,
+      last_error: null,
+    });
+  });
+
+  it("does not clear pending solely because historical purchases are nonzero", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+      braindrive_models_key: {
+        install_public_id: "install-history-pending",
+        masked_key: "sk-...tory",
+        status: "checkout_pending",
+        checkout_pending: true,
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-history-pending-key");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ remaining_usd: 0, total_purchased_usd: 50, total_spent_usd: 50 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      )
+    );
+
+    const response = await context.app.inject({
+      method: "GET",
+      url: "/credits/status",
+      headers: localOwnerAdminHeaders(),
+    });
+
+    expect(parseJson(response.body)).toMatchObject({ purchase_status: "activating" });
+    expect(mockPreferences.braindrive_models_key).toMatchObject({
+      status: "checkout_pending",
+      checkout_pending: true,
+    });
+  });
+
+  it("maps a missing dedicated secret with prior state to repair required", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+      braindrive_models_key: {
+        install_public_id: "install-missing-secret",
+        masked_key: "sk-...sing",
+        status: "ready",
+        checkout_pending: false,
+      },
+    };
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await context.app.inject({
+      method: "GET",
+      url: "/credits/status",
+      headers: localOwnerAdminHeaders(),
+    });
+
+    expect(parseJson(response.body)).toMatchObject({
+      key_valid: false,
+      purchase_status: "repair_required",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockPreferences.braindrive_models_key).toMatchObject({
+      status: "repair_required",
+      checkout_pending: false,
+      last_error: "missing_existing_key",
+    });
+  });
+
+  it("maps a missing dedicated secret without prior setup to zero balance without provisioning", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await context.app.inject({
+      method: "GET",
+      url: "/credits/status",
+      headers: localOwnerAdminHeaders(),
+    });
+
+    expect(parseJson(response.body)).toEqual({
+      remaining_usd: 0,
+      total_purchased_usd: 0,
+      total_spent_usd: 0,
+      purchase_status: "zero_balance",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockPreferences.braindrive_models_key).toBeUndefined();
+  });
+
+  it("maps a missing dedicated secret with only a provider credential reference to zero balance without repair", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+    };
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await context.app.inject({
+      method: "GET",
+      url: "/credits/status",
+      headers: localOwnerAdminHeaders(),
+    });
+
+    expect(parseJson(response.body)).toEqual({
+      remaining_usd: 0,
+      total_purchased_usd: 0,
+      total_spent_usd: 0,
+      purchase_status: "zero_balance",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockPreferences.braindrive_models_key).toBeUndefined();
+    expect(mockPreferences.provider_credentials?.["braindrive-models"]).toMatchObject({
+      mode: "secret_ref",
+      secret_ref: "provider/ai-gateway/api_key",
+    });
+  });
+
+  it("maps host rejection of the dedicated key to repair required", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+      braindrive_models_key: {
+        install_public_id: "install-rejected",
+        masked_key: "sk-...cted",
+        status: "ready",
+        checkout_pending: false,
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-rejected-status-key");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ key_valid: false }), { status: 403 })));
+
+    const response = await context.app.inject({
+      method: "GET",
+      url: "/credits/status",
+      headers: localOwnerAdminHeaders(),
+    });
+
+    expect(parseJson(response.body)).toMatchObject({
+      key_valid: false,
+      purchase_status: "repair_required",
+    });
+    expect(mockPreferences.braindrive_models_key).toMatchObject({
+      status: "repair_required",
+      checkout_pending: false,
+      last_error: "invalid_existing_key",
+    });
+  });
+
+  it.each(["timeout", "5xx", "malformed"] as const)(
+    "maps %s host status failure to unavailable while preserving pending metadata",
+    async (failureMode) => {
+      context = await createTestServer({
+        authMode: "local-owner",
+        adapterConfig: brainDriveModelsAdapterConfig(),
+      });
+      mockPreferences = {
+        ...mockPreferences,
+        provider_credentials: {
+          "braindrive-models": {
+            mode: "secret_ref",
+            secret_ref: "provider/ai-gateway/api_key",
+            required: true,
+          },
+        },
+        braindrive_models_key: {
+          install_public_id: `install-${failureMode}`,
+          masked_key: "sk-...able",
+          status: "checkout_pending",
+          checkout_pending: true,
+          last_error: null,
+        },
+      };
+      await writeVaultSecret("provider/ai-gateway/api_key", `sk-${failureMode}-status-key`);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          if (failureMode === "timeout") {
+            throw new DOMException("status timeout detail", "AbortError");
+          }
+          if (failureMode === "5xx") {
+            return new Response("host unavailable detail", { status: 503 });
+          }
+          return new Response(JSON.stringify({ total_purchased_usd: 10, total_spent_usd: 0 }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        })
+      );
+
+      const response = await context.app.inject({
+        method: "GET",
+        url: "/credits/status",
+        headers: localOwnerAdminHeaders(),
+      });
+
+      expect(parseJson(response.body)).toEqual({
+        remaining_usd: 0,
+        total_purchased_usd: 0,
+        total_spent_usd: 0,
+        purchase_status: "unavailable",
+      });
+      expect(response.body).not.toContain("status timeout detail");
+      expect(response.body).not.toContain("host unavailable detail");
+      expect(mockPreferences.braindrive_models_key).toMatchObject({
+        status: "checkout_pending",
+        checkout_pending: true,
+        last_error: null,
+      });
+    }
+  );
+
+  it("remains compatible with older host status responses without checkout_pending", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+      braindrive_models_key: {
+        install_public_id: "install-legacy-host",
+        masked_key: "sk-...gacy",
+        status: "ready",
+        checkout_pending: false,
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-legacy-host-status-key");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ remaining_usd: 3, total_purchased_usd: 10, total_spent_usd: 7 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      )
+    );
+
+    const response = await context.app.inject({
+      method: "GET",
+      url: "/credits/status",
+      headers: localOwnerAdminHeaders(),
+    });
+
+    expect(parseJson(response.body)).toMatchObject({
+      remaining_usd: 3,
+      key_valid: true,
+      purchase_status: "ready",
+    });
+  });
+
+  it("treats absent and managed hosted entitlement capability as disabled", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    const fetchMock = vi.fn(async () => new Response("not found", { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const localResponse = await context.app.inject({
+      method: "GET",
+      url: "/credits/entitlements/capability",
+      headers: localOwnerAdminHeaders(),
+    });
+    expect(localResponse.statusCode).toBe(200);
+    expect(parseJson(localResponse.body)).toEqual({ available: false, version: null });
+
+    await destroyTestServer(context);
+    context = await createTestServer({
+      authMode: "local-owner",
+      deploymentMode: "managed",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    fetchMock.mockClear();
+    const managedResponse = await context.app.inject({
+      method: "GET",
+      url: "/credits/entitlements/capability",
+      headers: localOwnerAdminHeaders(),
+    });
+    expect(parseJson(managedResponse.body)).toEqual({ available: false, version: null });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("vaults and records a claim key before using it as the hosted bearer, then returns only safe exact results", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "32768");
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    const rawKey = "sk-entitlement-vault-first";
+    let providerMessageUrl: string | null = null;
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const requestUrl = String(url);
+      if (requestUrl.endsWith("/credits/key/provision")) {
+        return new Response(
+          JSON.stringify({ api_key: rawKey, key_id: "claim-key", key_hash: "claim-hash" }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (requestUrl.endsWith("/credits/entitlements/claim")) {
+        await expect(readVaultSecret("provider/ai-gateway/api_key")).resolves.toBe(rawKey);
+        expect(mockPreferences.braindrive_models_key).toMatchObject({
+          install_public_id: expect.any(String),
+          checkout_pending: false,
+        });
+        expect(init?.headers).toMatchObject({ Authorization: `Bearer ${rawKey}` });
+        expect(JSON.parse(String(init?.body))).toEqual({
+          email: "recipient@example.com",
+          install_public_id: mockPreferences.braindrive_models_key?.install_public_id,
+        });
+        return new Response(
+          JSON.stringify({ operation_id: "operation-1", status: "completed", applied_cents: 2500 }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (requestUrl.endsWith("/credits/status")) {
+        expect(init?.headers).toMatchObject({ Authorization: `Bearer ${rawKey}` });
+        return new Response(
+          JSON.stringify({ remaining_usd: 25, total_purchased_usd: 25, total_spent_usd: 0 }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (requestUrl.endsWith("/chat/completions")) {
+        providerMessageUrl = requestUrl;
+        expect(init?.headers).toMatchObject({ authorization: `Bearer ${rawKey}` });
+        return streamingProviderResponse();
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/credits/entitlements/claim",
+      headers: localOwnerAdminHeaders(),
+      payload: { email: "recipient@example.com" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = parseJson<{
+      state: string;
+      operation_id: string;
+      applied_cents: number;
+      balance: Record<string, unknown>;
+      settings: {
+        active_provider_profile: string | null;
+        provider_activation_revision: number;
+      };
+    }>(response.body);
+    expect(body).toMatchObject({
+      state: "completed",
+      operation_id: "operation-1",
+      applied_cents: 2500,
+      balance: {
+        remaining_usd: 25,
+        total_purchased_usd: 25,
+        total_spent_usd: 0,
+        key_valid: true,
+        purchase_status: "ready",
+      },
+      settings: {
+        active_provider_profile: "braindrive-models",
+        provider_activation_revision: 1,
+      },
+    });
+    expect(response.body).not.toContain(rawKey);
+    expect(response.body.toLowerCase()).not.toContain("authorization");
+    expect(JSON.stringify(mockPreferences)).not.toContain(rawKey);
+    expect(JSON.stringify(mockPreferences)).not.toContain("recipient@example.com");
+    expect(mockPreferences.braindrive_models_entitlement).toMatchObject({
+      operation_id: "operation-1",
+      status: "completed",
+      applied_cents: 2500,
+      provider_activation_revision_at_start: 0,
+    });
+    expect(mockPreferences.active_provider_profile).toBe("braindrive-models");
+    expect(mockPreferences.provider_activation_revision).toBe(1);
+
+    vi.mocked(resolveProviderCredentialForStartup).mockResolvedValue({
+      providerId: "braindrive-models",
+      secretRef: "provider/ai-gateway/api_key",
+      source: "vault",
+      apiKey: rawKey,
+    });
+    const messageResponse = await context.app.inject({
+      method: "POST",
+      url: "/message",
+      headers: localOwnerAdminHeaders(),
+      payload: { content: "Use the claimed provider" },
+    });
+    expect(messageResponse.statusCode).toBe(200);
+    expect(providerMessageUrl).toBe("https://my.braindrive.ai/credits/v1/chat/completions");
+
+    const activationEvents = await readAuditEvents(context, "credits.entitlement_provider_activation");
+    expect(activationEvents.at(-1)?.details).toMatchObject({
+      source: "email_credit_claim",
+      operation_id: "operation-1",
+      claim_state: "completed",
+      previous_profile: null,
+      target_profile: "braindrive-models",
+      resulting_profile: "braindrive-models",
+      captured_revision: 0,
+      current_revision: 0,
+      resulting_revision: 1,
+      decision: "activated",
+      error_code: null,
+    });
+    const serializedEvent = JSON.stringify(activationEvents.at(-1));
+    expect(serializedEvent).not.toContain(rawKey);
+    expect(serializedEvent).not.toContain("recipient@example.com");
+    expect(serializedEvent.toLowerCase()).not.toContain("authorization");
+  });
+
+  it("refreshes only the persisted pending operation and a duplicate submit does not create another claim", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+      braindrive_models_key: {
+        install_public_id: "install-persisted",
+        masked_key: "sk-...sted",
+        status: "ready",
+        checkout_pending: false,
+      },
+      braindrive_models_entitlement: {
+        operation_id: "operation-persisted",
+        status: "pending",
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-operation-persisted");
+    let statusCalls = 0;
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const requestUrl = String(url);
+      if (requestUrl.endsWith("/credits/status")) {
+        statusCalls += 1;
+        return new Response(
+          JSON.stringify({
+            remaining_usd: statusCalls === 1 ? 0 : 10,
+            total_purchased_usd: statusCalls === 1 ? 0 : 10,
+            total_spent_usd: 0,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (requestUrl.endsWith("/credits/entitlements/operations/operation-persisted")) {
+        expect(init?.headers).toMatchObject({ Authorization: "Bearer sk-operation-persisted" });
+        return new Response(
+          JSON.stringify({ operation_id: "operation-persisted", status: "pending" }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (requestUrl.endsWith("/credits/entitlements/claim")) {
+        throw new Error("a persisted operation must never create a second claim");
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const refreshResponse = await context.app.inject({
+      method: "GET",
+      url: "/credits/entitlements/status?operation_id=operation-attacker",
+      headers: localOwnerAdminHeaders(),
+    });
+    expect(refreshResponse.statusCode).toBe(202);
+    expect(parseJson<{ operation_id: string }>(refreshResponse.body).operation_id).toBe("operation-persisted");
+
+    const duplicateResponse = await context.app.inject({
+      method: "POST",
+      url: "/credits/entitlements/claim",
+      headers: localOwnerAdminHeaders(),
+      payload: { email: "other@example.com" },
+    });
+    expect(duplicateResponse.statusCode).toBe(202);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/credits/entitlements/claim"))).toBe(false);
+  });
+
+  it("starts a new explicit claim after a completed operation and repairs a missing provider mapping", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      active_provider_profile: "braindrive-models",
+      provider_activation_revision: 2,
+      provider_credentials: undefined,
+      braindrive_models_key: {
+        install_public_id: "install-retest",
+        masked_key: "sk-...test",
+        status: "ready",
+        checkout_pending: false,
+      },
+      braindrive_models_entitlement: {
+        operation_id: "operation-first",
+        status: "completed",
+        applied_cents: 100,
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-existing-retest-key");
+    let statusCalls = 0;
+    let claimCalls = 0;
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const requestUrl = String(url);
+      if (requestUrl.endsWith("/credits/status")) {
+        statusCalls += 1;
+        return new Response(
+          JSON.stringify({
+            remaining_usd: statusCalls === 1 ? 1 : 2,
+            total_purchased_usd: statusCalls === 1 ? 1 : 2,
+            total_spent_usd: 0,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (requestUrl.endsWith("/credits/entitlements/claim")) {
+        claimCalls += 1;
+        expect(init?.headers).toMatchObject({
+          Authorization: "Bearer sk-existing-retest-key",
+        });
+        return new Response(
+          JSON.stringify({
+            operation_id: "operation-retest",
+            status: "completed",
+            applied_cents: 100,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (requestUrl.includes("/credits/entitlements/operations/")) {
+        throw new Error("a completed operation must not block an explicit retest");
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/credits/entitlements/claim",
+      headers: localOwnerAdminHeaders(),
+      payload: { email: "recipient@example.com" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(claimCalls).toBe(1);
+    expect(parseJson(response.body)).toMatchObject({
+      operation_id: "operation-retest",
+      settings: {
+        active_provider_profile: "braindrive-models",
+        provider_activation_revision: 3,
+      },
+    });
+    expect(mockPreferences.provider_credentials?.["braindrive-models"]).toEqual({
+      mode: "secret_ref",
+      secret_ref: "provider/ai-gateway/api_key",
+      required: true,
+    });
+    expect(mockPreferences.braindrive_models_entitlement).toMatchObject({
+      operation_id: "operation-retest",
+      status: "completed",
+      applied_cents: 100,
+      provider_activation_revision_at_start: 2,
+    });
+    expect(mockPreferences.provider_activation_revision).toBe(3);
+    const events = await readAuditEvents(context, "credits.entitlement_provider_activation");
+    expect(events.at(-1)?.details).toMatchObject({
+      operation_id: "operation-retest",
+      captured_revision: 2,
+      current_revision: 2,
+      resulting_revision: 3,
+      decision: "retained",
+    });
+  });
+
+  it("returns durable partial success when completion is proven but balance refresh fails", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+      braindrive_models_key: {
+        install_public_id: "install-partial",
+        masked_key: "sk-...tial",
+        status: "ready",
+        checkout_pending: false,
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-partial-success");
+    let statusCalls = 0;
+    let claimCalls = 0;
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      const requestUrl = String(url);
+      if (requestUrl.endsWith("/credits/status")) {
+        statusCalls += 1;
+        return statusCalls === 1
+          ? new Response(JSON.stringify({ remaining_usd: 0, total_purchased_usd: 0 }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          : new Response("balance backend detail", { status: 503 });
+      }
+      if (requestUrl.endsWith("/credits/entitlements/claim")) {
+        claimCalls += 1;
+        return new Response(
+          JSON.stringify({ operation_id: "operation-partial", status: "completed", applied_cents: 750 }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (requestUrl.endsWith("/credits/entitlements/operations/operation-partial")) {
+        return new Response(
+          JSON.stringify({ operation_id: "operation-partial", status: "completed", applied_cents: 750 }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/credits/entitlements/claim",
+      headers: localOwnerAdminHeaders(),
+      payload: { email: "recipient@example.com" },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(parseJson(response.body)).toMatchObject({
+      state: "partial_success",
+      operation_id: "operation-partial",
+      applied_cents: 750,
+      error_code: "balance_refresh_unavailable",
+      settings: {
+        active_provider_profile: "braindrive-models",
+        provider_activation_revision: 1,
+      },
+    });
+    expect(response.body).not.toContain("balance backend detail");
+    expect(mockPreferences.braindrive_models_entitlement).toMatchObject({
+      operation_id: "operation-partial",
+      status: "partial_success",
+      applied_cents: 750,
+      provider_activation_revision_at_start: 0,
+    });
+    expect(mockPreferences.provider_activation_revision).toBe(1);
+
+    await context.app.inject({
+      method: "POST",
+      url: "/credits/entitlements/claim",
+      headers: localOwnerAdminHeaders(),
+      payload: { email: "different@example.com" },
+    });
+    expect(claimCalls).toBe(1);
+    expect(mockPreferences.provider_activation_revision).toBe(1);
+  });
+
+  it("returns safe recovery evidence when claim-side provider activation persistence fails", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: providerActivationAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      active_provider_profile: "openrouter",
+      provider_activation_revision: 2,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+      braindrive_models_key: {
+        install_public_id: "install-activation-failure",
+        masked_key: "sk-...lure",
+        status: "ready",
+        checkout_pending: false,
+      },
+    };
+    const rawKey = "sk-claim-activation-failure";
+    await writeVaultSecret("provider/ai-gateway/api_key", rawKey);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL) => {
+        const requestUrl = String(url);
+        if (requestUrl.endsWith("/credits/entitlements/claim")) {
+          return new Response(
+            JSON.stringify({
+              operation_id: "operation-activation-failure",
+              status: "completed",
+              applied_cents: 500,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          );
+        }
+        if (requestUrl.endsWith("/credits/status")) {
+          return new Response(
+            JSON.stringify({
+              remaining_usd: 5,
+              total_purchased_usd: 5,
+              total_spent_usd: 0,
+              key_valid: true,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          );
+        }
+        return new Response("not found", { status: 404 });
+      })
+    );
+    mockSavePreferencesError = new Error("sensitive claim persistence detail");
+    mockSavePreferencesErrorWhen = (nextPreferences) =>
+      nextPreferences.active_provider_profile === "braindrive-models" &&
+      nextPreferences.provider_activation_revision === 3;
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/credits/entitlements/claim",
+      headers: localOwnerAdminHeaders(),
+      payload: { email: "activation-failure@example.com" },
+    });
+
+    expect(response.statusCode).toBe(500);
+    expect(parseJson<{ code: string; error: string }>(response.body)).toEqual({
+      code: "provider_activation_failed",
+      error: "Unable to activate BrainDrive Models",
+    });
+    expect(response.body).not.toContain("sensitive claim persistence detail");
+    expect(response.body).not.toContain(rawKey);
+    expect(mockPreferences.active_provider_profile).toBe("openrouter");
+    expect(mockPreferences.provider_activation_revision).toBe(2);
+    expect(mockPreferences.braindrive_models_entitlement).toMatchObject({
+      operation_id: "operation-activation-failure",
+      status: "completed",
+      applied_cents: 500,
+      provider_activation_revision_at_start: 2,
+    });
+
+    const events = await readAuditEvents(
+      context,
+      "credits.entitlement_provider_activation"
+    );
+    expect(events.at(-1)?.details).toMatchObject({
+      source: "email_credit_claim",
+      operation_id: "operation-activation-failure",
+      claim_state: "completed",
+      previous_profile: "openrouter",
+      target_profile: "braindrive-models",
+      resulting_profile: "openrouter",
+      captured_revision: 2,
+      current_revision: 2,
+      resulting_revision: 2,
+      decision: "failed",
+      error_code: "provider_activation_failed",
+    });
+    const serializedEvent = JSON.stringify(events.at(-1));
+    expect(serializedEvent).not.toContain(rawKey);
+    expect(serializedEvent).not.toContain("activation-failure@example.com");
+    expect(serializedEvent.toLowerCase()).not.toContain("authorization");
+  });
+
+  it.each([
+    [422, 400, "invalid_email"],
+    [404, 404, "no_available_credit"],
+    [429, 429, "throttled"],
+    [503, 503, "campaign_unavailable"],
+  ])("maps hosted claim status %i to safe local category %s", async (hostedStatus, localStatus, code) => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: brainDriveModelsAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      active_provider_profile: "ollama",
+      provider_activation_revision: 5,
+    };
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      const requestUrl = String(url);
+      if (requestUrl.endsWith("/credits/key/provision")) {
+        return new Response(JSON.stringify({ api_key: "sk-safe-error-mapping" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (requestUrl.endsWith("/credits/entitlements/claim")) {
+        return new Response("internal upstream detail must not escape", { status: hostedStatus });
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await context.app.inject({
+      method: "POST",
+      url: "/credits/entitlements/claim",
+      headers: localOwnerAdminHeaders(),
+      payload: { email: "recipient@example.com" },
+    });
+    expect(response.statusCode).toBe(localStatus);
+    expect(parseJson<{ code: string }>(response.body).code).toBe(code);
+    expect(response.body).not.toContain("internal upstream detail");
+    expect(mockPreferences.active_provider_profile).toBe("ollama");
+    expect(mockPreferences.provider_activation_revision).toBe(5);
+  });
+
+  it("preserves a later explicit provider when a deferred claim completes and routes the next message to it", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "32768");
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: providerActivationAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      default_model: "z-ai/glm-5.2",
+      active_provider_profile: "openrouter",
+      provider_activation_revision: 3,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+      braindrive_models_key: {
+        install_public_id: "install-concurrent",
+        masked_key: "sk-...rent",
+        status: "ready",
+        checkout_pending: false,
+      },
+    };
+    const rawKey = "sk-concurrent-claim-key";
+    await writeVaultSecret("provider/ai-gateway/api_key", rawKey);
+    const claimStarted = createDeferred<void>();
+    const claimResult = createDeferred<Response>();
+    let providerMessageUrl: string | null = null;
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      const requestUrl = String(url);
+      if (requestUrl.endsWith("/credits/status")) {
+        return new Response(
+          JSON.stringify({ remaining_usd: 25, total_purchased_usd: 25, total_spent_usd: 0 }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (requestUrl.endsWith("/credits/entitlements/claim")) {
+        claimStarted.resolve(undefined);
+        return claimResult.promise;
+      }
+      if (requestUrl.endsWith("/chat/completions")) {
+        providerMessageUrl = requestUrl;
+        return streamingProviderResponse("Ollama response");
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const claimRequest = context.app.inject({
+      method: "POST",
+      url: "/credits/entitlements/claim",
+      headers: localOwnerAdminHeaders(),
+      payload: { email: "concurrent@example.com" },
+    });
+    await claimStarted.promise;
+
+    const activationResponse = await context.app.inject({
+      method: "PUT",
+      url: "/settings",
+      headers: localOwnerAdminHeaders(),
+      payload: { active_provider_profile: "ollama" },
+    });
+    expect(activationResponse.statusCode).toBe(200);
+    expect(parseJson<{ provider_activation_revision: number }>(activationResponse.body).provider_activation_revision)
+      .toBe(4);
+
+    claimResult.resolve(
+      new Response(
+        JSON.stringify({ operation_id: "operation-concurrent", status: "completed", applied_cents: 500 }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+    const claimResponse = await claimRequest;
+    expect(claimResponse.statusCode).toBe(200);
+    expect(parseJson(claimResponse.body)).toMatchObject({
+      state: "completed",
+      settings: {
+        active_provider_profile: "ollama",
+        provider_activation_revision: 4,
+      },
+    });
+    expect(mockPreferences.braindrive_models_entitlement).toMatchObject({
+      operation_id: "operation-concurrent",
+      provider_activation_revision_at_start: 3,
+    });
+    expect(mockPreferences.active_provider_profile).toBe("ollama");
+    expect(mockPreferences.provider_activation_revision).toBe(4);
+
+    const messageResponse = await context.app.inject({
+      method: "POST",
+      url: "/message",
+      headers: localOwnerAdminHeaders(),
+      payload: { content: "Use my newer provider" },
+    });
+    expect(messageResponse.statusCode).toBe(200);
+    expect(providerMessageUrl).toBe("http://host.docker.internal:11434/v1/chat/completions");
+
+    const events = await readAuditEvents(context, "credits.entitlement_provider_activation");
+    expect(events.at(-1)?.details).toMatchObject({
+      operation_id: "operation-concurrent",
+      captured_revision: 3,
+      current_revision: 4,
+      resulting_revision: 4,
+      previous_profile: "ollama",
+      resulting_profile: "ollama",
+      decision: "preserved_newer_intent",
+    });
+  });
+
+  it("resumes a pending operation after server reconstruction with its original captured revision", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: providerActivationAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      active_provider_profile: "openrouter",
+      provider_activation_revision: 6,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+      braindrive_models_key: {
+        install_public_id: "install-restart",
+        masked_key: "sk-...tart",
+        status: "ready",
+        checkout_pending: false,
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-restart-claim-key");
+    let operationStatus: "pending" | "completed" = "pending";
+    let operationStatusCalls = 0;
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      const requestUrl = String(url);
+      if (requestUrl.endsWith("/credits/status")) {
+        return new Response(
+          JSON.stringify({ remaining_usd: 10, total_purchased_usd: 10, total_spent_usd: 0 }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (requestUrl.endsWith("/credits/entitlements/claim")) {
+        return new Response(
+          JSON.stringify({ operation_id: "operation-restart", status: "pending" }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (requestUrl.endsWith("/credits/entitlements/operations/operation-restart")) {
+        operationStatusCalls += 1;
+        return new Response(
+          JSON.stringify({
+            operation_id: "operation-restart",
+            status: operationStatus,
+            ...(operationStatus === "completed" ? { applied_cents: 1000 } : {}),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pendingResponse = await context.app.inject({
+      method: "POST",
+      url: "/credits/entitlements/claim",
+      headers: localOwnerAdminHeaders(),
+      payload: { email: "restart@example.com" },
+    });
+    expect(pendingResponse.statusCode).toBe(202);
+    expect(mockPreferences.braindrive_models_entitlement).toMatchObject({
+      operation_id: "operation-restart",
+      status: "pending",
+      provider_activation_revision_at_start: 6,
+    });
+    expect(mockPreferences.provider_activation_revision).toBe(6);
+
+    const activationResponse = await context.app.inject({
+      method: "PUT",
+      url: "/settings",
+      headers: localOwnerAdminHeaders(),
+      payload: { active_provider_profile: "ollama" },
+    });
+    expect(activationResponse.statusCode).toBe(200);
+    expect(mockPreferences.provider_activation_revision).toBe(7);
+
+    await restartTestServer(context);
+    operationStatus = "completed";
+
+    const completedResponse = await context.app.inject({
+      method: "GET",
+      url: "/credits/entitlements/status",
+      headers: localOwnerAdminHeaders(),
+    });
+    expect(completedResponse.statusCode).toBe(200);
+    expect(parseJson(completedResponse.body)).toMatchObject({
+      state: "completed",
+      settings: {
+        active_provider_profile: "ollama",
+        provider_activation_revision: 7,
+      },
+    });
+    expect(operationStatusCalls).toBe(1);
+    expect(mockPreferences.braindrive_models_entitlement?.provider_activation_revision_at_start).toBe(6);
+    expect(mockPreferences.active_provider_profile).toBe("ollama");
+    expect(mockPreferences.provider_activation_revision).toBe(7);
+  });
+
+  it("keeps replay and legacy completed operations idempotent without replacing current provider intent", async () => {
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: providerActivationAdapterConfig(),
+    });
+    mockPreferences = {
+      ...mockPreferences,
+      active_provider_profile: "openrouter",
+      provider_activation_revision: 4,
+      provider_credentials: {
+        "braindrive-models": {
+          mode: "secret_ref",
+          secret_ref: "provider/ai-gateway/api_key",
+          required: true,
+        },
+      },
+      braindrive_models_key: {
+        install_public_id: "install-legacy",
+        masked_key: "sk-...gacy",
+        status: "ready",
+        checkout_pending: false,
+      },
+      braindrive_models_entitlement: {
+        operation_id: "operation-legacy",
+        status: "completed",
+        applied_cents: 900,
+      },
+    };
+    await writeVaultSecret("provider/ai-gateway/api_key", "sk-legacy-claim-key");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL) => {
+        if (String(url).endsWith("/credits/status")) {
+          return new Response(
+            JSON.stringify({ remaining_usd: 9, total_purchased_usd: 9, total_spent_usd: 0 }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          );
+        }
+        return new Response("not found", { status: 404 });
+      })
+    );
+
+    const legacyResponse = await context.app.inject({
+      method: "GET",
+      url: "/credits/entitlements/status",
+      headers: localOwnerAdminHeaders(),
+    });
+    expect(legacyResponse.statusCode).toBe(200);
+    expect(parseJson(legacyResponse.body)).toMatchObject({
+      state: "completed",
+      settings: {
+        active_provider_profile: "openrouter",
+        provider_activation_revision: 4,
+      },
+    });
+    expect(mockPreferences.provider_activation_revision).toBe(4);
+
+    const legacyEvents = await readAuditEvents(context, "credits.entitlement_provider_activation");
+    expect(legacyEvents.at(-1)?.details).toMatchObject({
+      operation_id: "operation-legacy",
+      captured_revision: null,
+      current_revision: 4,
+      resulting_revision: 4,
+      decision: "skipped_missing_revision",
+    });
+
+    mockPreferences = {
+      ...mockPreferences,
+      active_provider_profile: "braindrive-models",
+      provider_activation_revision: 5,
+      braindrive_models_entitlement: {
+        ...mockPreferences.braindrive_models_entitlement,
+        provider_activation_revision_at_start: 4,
+      },
+    };
+    const replayResponse = await context.app.inject({
+      method: "GET",
+      url: "/credits/entitlements/status",
+      headers: localOwnerAdminHeaders(),
+    });
+    expect(replayResponse.statusCode).toBe(200);
+    expect(parseJson(replayResponse.body)).toMatchObject({
+      settings: {
+        active_provider_profile: "braindrive-models",
+        provider_activation_revision: 5,
+      },
+    });
+    expect(mockPreferences.provider_activation_revision).toBe(5);
+
+    const replayEvents = await readAuditEvents(context, "credits.entitlement_provider_activation");
+    expect(replayEvents.at(-1)?.details.decision).toBe("already_applied");
+  });
+
+  it.each(["network", "malformed"] as const)(
+    "keeps provider intent unchanged for a %s hosted claim failure",
+    async (failureMode) => {
+      context = await createTestServer({
+        authMode: "local-owner",
+        adapterConfig: providerActivationAdapterConfig(),
+      });
+      mockPreferences = {
+        ...mockPreferences,
+        active_provider_profile: "ollama",
+        provider_activation_revision: 8,
+        provider_credentials: {
+          "braindrive-models": {
+            mode: "secret_ref",
+            secret_ref: "provider/ai-gateway/api_key",
+            required: true,
+          },
+        },
+        braindrive_models_key: {
+          install_public_id: "install-failure",
+          masked_key: "sk-...lure",
+          status: "ready",
+          checkout_pending: false,
+        },
+      };
+      await writeVaultSecret("provider/ai-gateway/api_key", "sk-hosted-failure-key");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string | URL) => {
+          const requestUrl = String(url);
+          if (requestUrl.endsWith("/credits/status")) {
+            return new Response(JSON.stringify({ remaining_usd: 0, total_purchased_usd: 0 }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          if (requestUrl.endsWith("/credits/entitlements/claim")) {
+            if (failureMode === "network") {
+              throw new Error("upstream network detail");
+            }
+            return new Response(JSON.stringify({ status: "completed", applied_cents: 500 }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          return new Response("not found", { status: 404 });
+        })
+      );
+
+      const response = await context.app.inject({
+        method: "POST",
+        url: "/credits/entitlements/claim",
+        headers: localOwnerAdminHeaders(),
+        payload: { email: "failure@example.com" },
+      });
+
+      expect(response.statusCode).toBe(503);
+      expect(parseJson<{ code: string }>(response.body).code).toBe("campaign_unavailable");
+      expect(response.body).not.toContain("upstream network detail");
+      expect(mockPreferences.active_provider_profile).toBe("ollama");
+      expect(mockPreferences.provider_activation_revision).toBe(8);
+    }
+  );
 
   it("persists memory backup settings and returns a safe payload", async () => {
     context = await createTestServer({ authMode: "local-owner" });
@@ -1803,6 +4349,19 @@ describe.sequential("gateway auth route integration", () => {
     expect(body.logout_required).toBe(true);
     const setCookieHeader = response.headers["set-cookie"];
     expect(typeof setCookieHeader === "string" ? setCookieHeader : "").toContain("Max-Age=0");
+
+    const oldSession = await context.app.inject({
+      method: "GET",
+      url: "/session",
+      headers: { authorization: `Bearer ${tokenPayload.access_token}` },
+    });
+    expect(oldSession.statusCode).toBe(401);
+    const signIn = await context.app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: { identifier: "owner", password: "password123" },
+    });
+    expect(signIn.statusCode).toBe(200);
   });
 
   it("round-trips memory backup save then restore through the settings API", async () => {

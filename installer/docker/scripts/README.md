@@ -1,5 +1,7 @@
 # Installer Docker Scripts Reference
 
+Developer orientation: start with the [developer index](../../../docs/developers/README.md) and [repository map](../../../docs/developers/repository-map.md). This page remains the canonical operational reference for script behavior and side effects.
+
 ## Canonical Location
 
 - Canonical script directory: `installer/docker/scripts`
@@ -16,8 +18,8 @@
 
 - Baseline for lifecycle scripts: Docker with Compose plugin (`docker compose`).
 - For remote metadata/update flows: `curl` (shell) or `Invoke-WebRequest` (PowerShell).
-- For signed-manifest flows: `cosign` (or auto-install via upgrade script where enabled).
-- For manifest parsing in shell upgrade flow: `node` or `python3`.
+- For signed-manifest flows: `cosign` (or auto-install via install/upgrade scripts where enabled).
+- For manifest parsing in shell install/upgrade flows: `node` or `python3`.
 
 ## File Inventory (Kept)
 
@@ -44,6 +46,10 @@
 - `preflight-production-build.sh`
 - `publish-release-images.sh`
 - `publish-release-images.ps1`
+- `release-resolution.sh`
+- `release-resolution.ps1`
+- `release-trust.sh`
+- `release-trust.ps1`
 - `release-production.sh`
 - `reset-new-user.sh`
 - `reset-new-user.ps1`
@@ -57,6 +63,10 @@
 - `start.ps1`
 - `stop.sh`
 - `stop.ps1`
+- `uninstall.sh`
+- `uninstall.ps1`
+- `preserved-env.sh`
+- `preserved-env.ps1`
 - `support-bundle.sh`
 - `support-bundle.ps1`
 - `upgrade.sh`
@@ -74,6 +84,20 @@ Notes:
 - `install/start/stop` support `dev`.
 - `check-update/upgrade` support `local|prod`.
 
+## Development lifecycle command contracts
+
+The [Docker development journey](../../../docs/developers/setup/docker-development.md) owns setup order and the provider-independent success baseline. This page owns exact script effects.
+
+| Script | Working directory | Prerequisites / mode | Credentials | Side effects | Expected / failure | Cleanup / recovery | Tier |
+|---|---|---|---|---|---|---|---|
+| `./installer/docker/scripts/install.sh dev` | Repository root | Docker + Compose; first run with no existing `.env`; authority over configured bind and UID/GID | Generates a local secrets-encryption key; no model-provider credential | Creates protected `.env`, network, volumes, image/build state and containers; recursively changes ownership of memory/secrets/dependency targets; runs `npm install` from bind-mounted workspaces; exposes Vite/proxied API; may open browser | App healthy and web running; classify prerequisite, build, mount/ownership, package, port/network, or health failure | Stop with the dev stop script; preserve `.env`, volumes, and data; restore ownership only for a verified target using known prior state | B |
+| `./installer/docker/scripts/start.sh dev` | Repository root | Existing initialization; Docker + Compose; authority over configured bind and UID/GID | No model-provider credential for baseline; never print `.env` | Ensures network/volumes, starts/reuses/recreates services; on container startup changes target ownership and runs `npm install`; exposes Vite/proxied API; may open browser | Compose app healthy and web running; classify Compose/config/build/mount/ownership/package/port/network/health | Restore prior service state; preserve existing volumes/data; restore ownership only for the exact verified target | B |
+| `./installer/docker/scripts/stop.sh dev` | Repository root | Existing dev Compose project | None | Stops services; preserves containers, volumes, `.env`, and bind-mounted data | Services show stopped; classify Docker/Compose failure | Restart only if the prior state or task requires it | B |
+
+`reset-new-user`, restore/import, volume removal, production, release, signing, and publishing operations are Tier C for developer-documentation evidence. They are never implicit cleanup for the commands above.
+
+The PowerShell install/start/stop scripts route required native Docker commands through `native-command.ps1`, which captures `$LASTEXITCODE` immediately and throws before any completion output on failure. WSL static contract tests cover that source behavior, but they are not native Windows execution evidence; a controlled Windows run is still required before citing these entry points as passing platform evidence.
+
 ## Script Catalog
 
 ### install (`install.sh`, `install.ps1`)
@@ -82,8 +106,11 @@ What it does:
 - First-run setup only.
 - Creates `.env` from `.env.example`.
 - Generates `PAA_SECRETS_MASTER_KEY_B64` if missing.
+- Restricts `.env` to the current user (`chmod 600`) on Unix.
+- In `prod`, generates `PAA_AUTH_BOOTSTRAP_TOKEN` if missing and disables unrestricted first signup.
+- In `local` and `prod`, fetches signed release metadata, verifies it with cosign, and resolves immutable image refs before pulling.
 - Starts stack according to mode.
-- In `prod`, validates `DOMAIN` and digest-ref pairing (`BRAINDRIVE_APP_REF` and `BRAINDRIVE_EDGE_REF`).
+- In `prod`, validates `DOMAIN`.
 
 Usage:
 - Shell: `./installer/docker/scripts/install.sh [local|prod|dev]`
@@ -95,20 +122,22 @@ Arguments:
 Key behavior:
 - Fails if `.env` already exists (protects existing account/secrets state).
 - `dev` builds images.
-- `local` and `prod` pull images.
+- `local` and `prod` pull only after release resolution succeeds; verification failures stop the install.
+- Required native Docker commands fail closed before access or completion output.
 - On Apple Silicon macOS, shell install defaults local/prod pulls to `linux/amd64` unless `BRAINDRIVE_DOCKER_PLATFORM` is set.
 - Always prints the access URL and attempts a best-effort browser auto-open on the host.
 
 Env/config touched:
-- Reads: `DOMAIN`, `BRAINDRIVE_APP_REF`, `BRAINDRIVE_EDGE_REF`, `BRAINDRIVE_DOCKER_PLATFORM`, `BRAINDRIVE_LOCAL_BIND_HOST`, `BRAINDRIVE_DEV_BIND_HOST`, `BRAINDRIVE_DEV_PORT`
-- Writes: `.env`, `PAA_SECRETS_MASTER_KEY_B64` when missing
+- Reads: `DOMAIN`, `BRAINDRIVE_APP_REF`, `BRAINDRIVE_EDGE_REF`, release manifest/signature/key settings, `BRAINDRIVE_DOCKER_PLATFORM`, `BRAINDRIVE_LOCAL_BIND_HOST`, `BRAINDRIVE_DEV_BIND_HOST`, `BRAINDRIVE_DEV_PORT`, `BRAINDRIVE_DEV_PROJECT_NAME`, and dev volume/image names from `.env`
+- Writes: `.env`, `PAA_SECRETS_MASTER_KEY_B64` when missing; in `prod`, `PAA_AUTH_BOOTSTRAP_TOKEN` and `PAA_AUTH_ALLOW_FIRST_SIGNUP_ANY_IP=false`
 
 ### start (`start.sh`, `start.ps1`)
 
 What it does:
 - Starts services for selected mode.
 - Runs startup update policy check for `local` and `prod` before `docker compose up -d`.
-- Creates required volumes in `dev` mode.
+- Creates the selected external secrets volume in `dev` mode; Compose creates the selected memory and dependency volumes.
+- In `prod`, generates a missing signup bootstrap token before Compose validation so existing installations continue to start safely.
 
 Usage:
 - Shell: `./installer/docker/scripts/start.sh [local|prod|dev]`
@@ -120,10 +149,11 @@ Arguments:
 Key behavior:
 - `prod` requires `.env` and real `DOMAIN`.
 - If `check-update` returns fail-closed errors, startup halts.
+- Required native Docker commands fail closed before access or completion output.
 - Always prints the access URL and attempts a best-effort browser auto-open on the host.
 
 Env/config read:
-- `BRAINDRIVE_LOCAL_BIND_HOST`, `BRAINDRIVE_DEV_BIND_HOST`, `BRAINDRIVE_DEV_PORT`, `DOMAIN`, `BRAINDRIVE_DOCKER_PLATFORM`
+- `BRAINDRIVE_LOCAL_BIND_HOST`, `BRAINDRIVE_DEV_BIND_HOST`, `BRAINDRIVE_DEV_PORT`, `BRAINDRIVE_DEV_SECRETS_VOLUME`, `DOMAIN`, `BRAINDRIVE_DOCKER_PLATFORM`
 
 ### stop (`stop.sh`, `stop.ps1`)
 
@@ -137,11 +167,31 @@ Usage:
 Arguments:
 - `Mode` (default: `local`)
 
+Key behavior:
+- Both the stop command and status query fail closed before completion output.
+
+### uninstall (`uninstall.sh`, `uninstall.ps1`)
+
+What it does:
+- Removes the selected Docker Compose stack, its images, and the installer folder.
+- Requires the owner to choose whether Docker volumes and installer settings are kept or removed; interactive use defaults to keeping data.
+- With keep-data, saves `.env` in the user config directory so a later install restores the settings. With remove-data, removes Docker volumes and the saved settings file.
+
+Usage:
+- Shell: `./installer/docker/scripts/uninstall.sh [local|prod|dev] [--keep-data|--remove-data] [--yes]`
+- PowerShell: `./installer/docker/scripts/uninstall.ps1 [-Mode local|prod|dev] [-KeepData|-RemoveData] [-Yes]`
+
+Safety:
+- `--yes` / `-Yes` skips only the typed uninstall confirmation; it does not choose a data policy. Specify `--keep-data` or `--remove-data` for non-interactive use.
+- A conflicting preexisting saved `.env` stops uninstall before the Docker stack is removed.
+- This Docker command does not uninstall the native desktop app or clean up its Tailscale connection.
+
 ### upgrade (`upgrade.sh`, `upgrade.ps1`)
 
 What it does:
 - Performs upgrade flow for `local|prod`.
 - Fetches remote metadata, resolves target refs, validates signatures (if required), then pulls and restarts.
+- Before a non-dry-run `prod` upgrade, generates a missing signup bootstrap token and disables unrestricted first signup.
 
 Usage:
 - Shell: `./installer/docker/scripts/upgrade.sh [local|prod]`
@@ -236,6 +286,7 @@ Arguments:
 Behavior:
 - If all URLs missing, script exits successfully with skip message.
 - If some URLs are set but not all three, script fails.
+- Downloads into temporary files and verifies `cosign.pub` against the embedded BrainDrive key fingerprint before replacing cached metadata.
 
 Required URL trio (set together):
 - `BRAINDRIVE_RELEASE_MANIFEST_URL`
@@ -368,7 +419,7 @@ Arguments:
 
 Env vars:
 - `REPO_ROOT` (shell only override)
-- `REGISTRY` (default `ghcr.io/braindrive-ai`)
+- `REGISTRY` (default `ghcr.io/braindriveai`)
 - `APP_IMAGE` (default `${REGISTRY}/braindrive-app`)
 - `EDGE_IMAGE` (default `${REGISTRY}/braindrive-edge`)
 
@@ -381,7 +432,9 @@ What it does:
 - Optionally builds production Docker images (`Dockerfile.app` and `Dockerfile.edge`) with local test tags.
 
 Usage:
-- Shell: `./installer/docker/scripts/preflight-production-build.sh [options]`
+- Shell from repository root: `bash ./installer/docker/scripts/preflight-production-build.sh [options]`
+
+The helper is tracked mode `100644`, so direct `./...` execution is not the repository contract. The `bash ... --help` path is safe to inspect; running preflight itself may replace ignored dependency trees and build local images. See [Release and version truth](../../../docs/developers/releases.md#release-readiness-boundary).
 
 Options:
 - `--app-image <name>` (default `braindrive-preflight-app`)
@@ -405,7 +458,7 @@ Arguments:
 - `Version`: required tag
 
 Env vars:
-- `REGISTRY` (default `ghcr.io/braindrive-ai`)
+- `REGISTRY` (default `ghcr.io/braindriveai`)
 - `APP_IMAGE` (default `${REGISTRY}/braindrive-app`)
 - `EDGE_IMAGE` (default `${REGISTRY}/braindrive-edge`)
 
@@ -419,14 +472,17 @@ What it does:
 - image build/publish and digest ref capture
 - optional `latest` tag move
 - release manifest generate/sign/verify
+- pinned installer archive generation plus `SHA256SUMS`
 - final GitHub Release upload checklist output
 
 Usage:
-- Shell: `./installer/docker/scripts/release-production.sh [options]`
+- Shell from repository root: `bash ./installer/docker/scripts/release-production.sh [options]`
+
+The helper is tracked mode `100644`. `bash ... --help` is the only routine public-safe probe; the release flow is a restricted, state-changing operation and requires separate release-maintainer authority. See [Release and version truth](../../../docs/developers/releases.md#restricted-maintainer-boundary).
 
 Options:
 - `--package-version <yy.m.d[.n]>` (default: today's local date, for example `26.4.16`; same-day patch releases can use `26.6.23.1`)
-- `--image-tag <tag>` (default: `v<package-version>`)
+- `--image-tag <tag>` (default: `<package-version>`)
 - `--channel <name>` (default: `stable`)
 - `--app-image <repo>` (default: `ghcr.io/braindriveai/braindrive-app`)
 - `--edge-image <repo>` (default: `ghcr.io/braindriveai/braindrive-edge`)
@@ -438,8 +494,10 @@ Options:
 
 Versioning rule enforced:
 - `PACKAGE_VERSION` must use `YY.M.D` or `YY.M.D.N`.
-- `IMAGE_TAG` must exactly equal `v${PACKAGE_VERSION}`.
+- `IMAGE_TAG` must exactly equal `PACKAGE_VERSION`.
 - Generated manifest must include `channels.<channel> == PACKAGE_VERSION` and `releases[PACKAGE_VERSION]`.
+- Bootstrap scripts are updated to the same release tag.
+- Release assets include `braindrive-installer-<tag>.tar.gz`, `SHA256SUMS`, `releases.json`, `releases.json.sig`, and `cosign.pub`.
 
 ### generate-release-manifest (`generate-release-manifest.sh`, `generate-release-manifest.ps1`)
 
@@ -479,13 +537,13 @@ Env vars:
 - `COSIGN_PASSWORD` (recommended in non-interactive/CI flows for encrypted keys)
 - `BRAINDRIVE_COSIGN_BIN` (optional explicit cosign binary path)
 - `BRAINDRIVE_AUTO_INSTALL_COSIGN` (shell script only; default `true`)
-- `BRAINDRIVE_COSIGN_VERSION` (shell script only; optional version pin, default `latest`)
+- `BRAINDRIVE_COSIGN_VERSION` (shell script only; auto-install requires pinned `v3.0.6`)
 - `BRAINDRIVE_COSIGN_BIN_DIR` (shell script only; optional auto-install target dir, default `$HOME/.local/bin`)
 
 ### verify-release-manifest (`verify-release-manifest.sh`, `verify-release-manifest.ps1`)
 
 What it does:
-- Verifies detached manifest signature using cosign public key.
+- Verifies the public key against BrainDrive's embedded SHA-256 fingerprint, then verifies the detached manifest signature.
 
 Usage:
 - Shell: `./installer/docker/scripts/verify-release-manifest.sh [manifest-path] [signature-path] [public-key-path]`
@@ -499,7 +557,7 @@ Arguments:
 Env vars:
 - `BRAINDRIVE_COSIGN_BIN` (optional explicit cosign binary path)
 - `BRAINDRIVE_AUTO_INSTALL_COSIGN` (shell script only; default `true`)
-- `BRAINDRIVE_COSIGN_VERSION` (shell script only; optional version pin, default `latest`)
+- `BRAINDRIVE_COSIGN_VERSION` (shell script only; auto-install requires pinned `v3.0.6`)
 - `BRAINDRIVE_COSIGN_BIN_DIR` (shell script only; optional auto-install target dir, default `$HOME/.local/bin`)
 
 ### smoke-test-release (`smoke-test-release.sh`, `smoke-test-release.ps1`)

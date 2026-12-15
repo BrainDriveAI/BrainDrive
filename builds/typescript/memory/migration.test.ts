@@ -1,12 +1,13 @@
 import path from "node:path";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { exportMemoryArchive } from "../git.js";
+import { ensureGitReady, exportMemoryArchive } from "../git.js";
+import { exportMemoryDownload } from "./export.js";
 import { exportMigrationArchive, importMigrationArchive } from "./migration.js";
 
 const execFileAsync = promisify(execFile);
@@ -21,6 +22,36 @@ async function writeFixtureMemory(memoryRoot: string, marker: string): Promise<v
 }
 
 describe("memory migration archive", () => {
+  it("cleans up browser downloads after successful reads and abandoned streams", async () => {
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), "paa-download-test-"));
+    const memoryRoot = path.join(tempRoot, "memory");
+    const staging = path.join(tempRoot, "staging");
+    try {
+      await writeFixtureMemory(memoryRoot, "download");
+      await mkdir(staging);
+      vi.stubEnv("TMPDIR", staging);
+      vi.stubEnv("TEMP", staging);
+      vi.stubEnv("TMP", staging);
+      vi.stubEnv("PAA_SECRETS_HOME", path.join(tempRoot, "secrets"));
+
+      const [completed, abandoned] = await Promise.all([
+        exportMemoryDownload(memoryRoot),
+        exportMemoryDownload(memoryRoot),
+      ]);
+      const chunks: Buffer[] = [];
+      for await (const chunk of completed.stream) chunks.push(Buffer.from(chunk));
+      expect(Buffer.concat(chunks).subarray(0, 2)).toEqual(Buffer.from([0x1f, 0x8b]));
+      expect(await readdir(staging)).toHaveLength(1);
+
+      abandoned.stream.destroy();
+      await vi.waitFor(async () => expect(await readdir(staging)).toEqual([]));
+      expect(await readdir(memoryRoot)).not.toContain("exports");
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it("exports and imports memory plus secrets", async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), "paa-migration-test-"));
     const sourceMemory = path.join(tempRoot, "source-memory");
@@ -47,12 +78,26 @@ describe("memory migration archive", () => {
       await writeFile(sourceSecretsPaths.keyPath, '{"key_id":"k1","key_b64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}\n', "utf8");
       await writeFile(targetSecretsPaths.vaultPath, '{"entries":{}}\n', "utf8");
       await writeFile(targetSecretsPaths.keyPath, '{"key_id":"old","key_b64":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="}\n', "utf8");
+      await ensureGitReady(targetMemory);
+      const git = async (...args: string[]) => (await execFileAsync("git", ["-C", targetMemory, ...args])).stdout.trim();
+      const previous = await git("rev-parse", "HEAD");
 
       const exported = await exportMigrationArchive(sourceMemory, {
         secretsPaths: sourceSecretsPaths,
       });
 
       await writeFile(path.join(targetMemory, "documents", "old-file.md"), "stale\n", "utf8");
+      const indexLock = path.join(targetMemory, ".git", "index.lock");
+      await writeFile(indexLock, "");
+      await expect(importMigrationArchive(exported.archive_path, {
+        memoryRoot: targetMemory,
+        secretsPaths: targetSecretsPaths,
+      })).rejects.toThrow(/index\.lock/u);
+      expect(await readFile(path.join(targetMemory, "documents", "old-file.md"), "utf8")).toBe("stale\n");
+      expect(await readFile(targetSecretsPaths.vaultPath, "utf8")).toBe('{"entries":{}}\n');
+      expect(await git("rev-parse", "HEAD")).toBe(previous);
+      await rm(indexLock);
+
       const imported = await importMigrationArchive(exported.archive_path, {
         memoryRoot: targetMemory,
         secretsPaths: targetSecretsPaths,
@@ -70,6 +115,9 @@ describe("memory migration archive", () => {
 
       const importedVault = await readFile(targetSecretsPaths.vaultPath, "utf8");
       expect(importedVault).toContain("provider/openrouter/api_key");
+      expect(await git("rev-parse", "HEAD^")).toBe(previous);
+      expect(await git("log", "-1", "--format=%s")).toBe("Import Memory download");
+      expect(await git("show", "HEAD:AGENT.md")).toBe("# source-model");
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }
@@ -128,6 +176,7 @@ describe("memory migration archive", () => {
     try {
       await writeFixtureMemory(sourceMemory, "source-model");
       await writeFixtureMemory(targetMemory, "target-model");
+      await ensureGitReady(targetMemory);
       await mkdir(protectedObjectDir, { recursive: true });
       await writeFile(path.join(protectedObjectDir, "539fb90d1ed07a267a221557d2e0f9e60a5bc7"), "git object\n", "utf8");
       await chmod(protectedObjectDir, 0o555);

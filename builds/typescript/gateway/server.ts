@@ -1,21 +1,25 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, open as openFile, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
+import type { FastifyReply, FastifyRequest, RouteHandlerMethod } from "fastify";
 import { z } from "zod";
 
 import { createGatewayAdapter } from "../adapters/gateway.js";
+import { canonicalizeRootAgentProjectId, ROOT_AGENT_CANONICAL_ID } from "../memory/root-agent.js";
 import {
   createModelAdapter,
   resolveAdapterConfigForPreferences,
   resolveEffectiveAdapterConfig,
 } from "../adapters/index.js";
-import type { ProviderModel } from "../adapters/base.js";
+import type { ModelAdapter, ProviderModel } from "../adapters/base.js";
+import { contextBudgetError, readContextLimit, resolveContextWindowSettings } from "../context-budget.js";
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import { authMiddleware } from "../auth/middleware.js";
+import { createLocalPaaAuthService } from "../auth/policy.js";
 import {
   AccountAlreadyInitializedError,
   AccountInitializationLockedError,
@@ -28,19 +32,21 @@ import {
   InvalidRefreshTokenError,
   RefreshReplayDetectedError,
 } from "../auth/local-jwt-auth.js";
-import { evaluateSignupBootstrapAccess } from "../auth/signup-bootstrap.js";
+import { evaluateSignupBootstrapAccess, isLoopbackIp } from "../auth/signup-bootstrap.js";
 import {
   ensureSystemAppConfig,
   loadAdapterConfig,
   loadPreferences,
   loadRuntimeConfig,
   ensureMemoryLayout,
-  readBootstrapPrompt,
+  buildBootstrapPrompt,
+  readPreferencesSnapshot,
   savePreferences,
 } from "../config.js";
 import type {
   AdapterConfig,
   ApprovalMode,
+  ApprovalRequest,
   ClientMessageRequest,
   ConversationDetail,
   ConversationMessage,
@@ -53,44 +59,60 @@ import { runAgentLoop, type ToolExecutionGuard } from "../engine/loop.js";
 import { classifyProviderError } from "../engine/errors.js";
 import { formatSseEvent } from "../engine/stream.js";
 import { ToolExecutor } from "../engine/tool-executor.js";
-import { commitMemoryChange, ensureGitReady } from "../git.js";
-import { auditLog, configureAuditFileSink, disableAuditFileSink } from "../logger.js";
+import { ensureGitReady, withWorkFileLock, WorkFileConflictError } from "../git.js";
+import { auditLog, auditLogRequired, configureAuditFileSink, disableAuditFileSink } from "../logger.js";
 import { ensureAuthState, saveAuthState } from "../memory/auth-state.js";
 import type { ConversationRepository } from "../memory/conversation-repository.js";
+import { createConversationRecallTool } from "../memory-tools/conversation-recall.js";
 import { MarkdownConversationStore } from "../memory/conversation-store-markdown.js";
-import { exportMemory } from "../memory/export.js";
+import { exportMemoryDownload } from "../memory/export.js";
+import { readYourPages } from "../memory/your-pages.js";
 import { createPromptAuditRecorder } from "../memory/prompt-audit-store.js";
 import { restoreMemoryBackup } from "../memory/backup-restore.js";
 import { importMigrationArchive } from "../memory/migration.js";
+import { resolveMemoryPath } from "../memory/paths.js";
 import {
   createSupportBundle,
   listSupportBundles,
   resolveSupportBundleDownloadPath,
 } from "../memory/support-bundle.js";
 import { discoverTools } from "../tools.js";
-import { ApprovalStore } from "../engine/approval-store.js";
+import { ApprovalStore } from "../auth/approval-store.js";
 import { resolveProviderCredentialForStartup } from "../secrets/resolver.js";
 import { initializeMasterKey, loadMasterKey } from "../secrets/key-provider.js";
 import { resolveSecretsPaths } from "../secrets/paths.js";
-import { getVaultSecret, upsertVaultSecret } from "../secrets/vault.js";
+import { deleteVaultSecret, getVaultSecret, upsertVaultSecret } from "../secrets/vault.js";
 import { GatewayConversationService } from "./conversations.js";
 import {
+  BRAINDRIVE_MODELS_PROVIDER_ID,
   BrainDriveModelsProvisioningError,
+  ensureBrainDriveModelsClaimKey,
   ensureBrainDriveModelsCheckoutKey,
+  resolveBrainDriveModelsSecretRef,
 } from "./credits-provisioning.js";
 import { createMemoryBackupScheduler } from "./memory-backup-scheduler.js";
-import { GatewayProjectService, isProjectMetadata, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
+import {
+  decideClaimProviderActivation,
+  decideExplicitProviderActivation,
+  normalizeProviderActivationRevision,
+} from "./provider-activation.js";
+import { ExpertPageFileError, GatewayProjectService, isProjectMetadata, projectFileRevision, ProjectNameConflictError, ProtectedProjectError, type GatewayProjectFile } from "./projects.js";
+import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
+import { EXPERT_STARTER_PATH, writeMemoryFileAtomically } from "../memory/expert-setup.js";
+import { createModelSettingsHistory } from "./model-settings-history.js";
+import { ToolExecutionFailure } from "../tool-error.js";
+import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
+import { createExpertBuilderContextTool } from "../memory-tools/expert-builder-context.js";
+import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
+import { createChatMemoryGuard } from "../memory-tools/chat-policy.js";
+import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { GatewaySkillService } from "./skills.js";
 import { prepareContextWindow, type PreparedContextWindow } from "./context-window.js";
 
 const approvalDecisionSchema = z.object({
-  decision: z.enum(["approved", "denied"]),
-});
-
-const projectCreateSchema = z.object({
-  name: z.string().trim().min(1),
-  icon: z.string().trim().min(1).optional(),
-});
+  decision: z.enum(["approved", "denied", "cancelled"]),
+  reason: z.string().optional(),
+}).strict();
 
 const projectRenameSchema = z.object({
   name: z.string().trim().min(1),
@@ -98,16 +120,15 @@ const projectRenameSchema = z.object({
 
 const fileContentWriteSchema = z.object({
   content: z.string(),
+  expected_revision: z.string().regex(/^[0-9a-f]{64}$/u).optional(),
 });
-
-const rootAgentUpdateSchema = z
-  .object({
-    overlay_content: z.string(),
-  })
-  .strict();
 
 const RETIRED_DOCUMENT_PROCESSING_MESSAGE =
   "Document processing has been retired in this build while BrainDrive redesigns file handling. No file was saved or processed.";
+const CREDITS_STATUS_TIMEOUT_MS = 10_000;
+const CREDITS_CHECKOUT_TIMEOUT_MS = 25_000;
+const BRAINDRIVE_MODELS_DEFAULT_ALIAS = "braindrive-models-default";
+const GATEWAY_PROCESS_STARTED_AT = new Date().toISOString();
 
 const skillCreateSchema = z
   .object({
@@ -187,6 +208,12 @@ const settingsCredentialsUpdateSchema = z
     }
   });
 
+const settingsCredentialsDeleteSchema = z
+  .object({
+    provider_profile: z.string().trim().min(1),
+  })
+  .strict();
+
 const memoryBackupFrequencySchema = z.enum(["manual", "after_changes", "hourly", "daily"]);
 
 const settingsMemoryBackupUpdateSchema = z
@@ -227,6 +254,23 @@ const authCredentialsSchema = z
   })
   .strict();
 
+const modelsRecoveryRestoreSchema = z
+  .object({ recovery_copy: z.string().trim().min(1).max(4096) })
+  .strict();
+
+const modelsSupportReplacementSchema = z
+  .object({
+    approval_id: z.string().trim().min(1).max(128),
+    reason: z.string().trim().min(1).max(1000),
+  })
+  .strict();
+
+const localPasswordResetSchema = z
+  .object({
+    password: z.string().min(8),
+  })
+  .strict();
+
 const supportBundleCreateSchema = z
   .object({
     window_hours: z.number().int().min(1).max(24 * 30).optional(),
@@ -246,6 +290,7 @@ const BASE_PUBLIC_ROUTES = new Set([
   "/auth/bootstrap-status",
   "/auth/signup",
   "/auth/login",
+  "/auth/recover",
   "/auth/refresh",
 ]);
 
@@ -330,6 +375,7 @@ export async function buildServer(rootDir = process.cwd()) {
   const tools = await discoverTools(rootDir, runtimeConfig.memory_root, runtimeConfig.tool_sources);
 
   auditLog("startup.phase", { phase: "memory" });
+  const bundledExperts = await loadBundledExperts(rootDir);
   await ensureMemoryLayout(rootDir, runtimeConfig.memory_root);
   await ensureGitReady(runtimeConfig.memory_root);
   const appConfigSync = await ensureSystemAppConfig(
@@ -361,9 +407,23 @@ export async function buildServer(rootDir = process.cwd()) {
       return livePreferencesCache;
     }
   };
-  const saveLivePreferences = async (nextPreferences: Preferences): Promise<void> => {
-    await savePreferences(runtimeConfig.memory_root, nextPreferences);
+  const saveLivePreferences = async (nextPreferences: Preferences, history?: { expected: string; message: string }): Promise<void> => {
+    await savePreferences(runtimeConfig.memory_root, nextPreferences, history);
     livePreferencesCache = nextPreferences;
+  };
+  let providerIntentMutationTail = Promise.resolve();
+  const withProviderIntentMutation = async <T>(mutation: () => Promise<T>): Promise<T> => {
+    const previousMutation = providerIntentMutationTail;
+    let releaseMutation!: () => void;
+    providerIntentMutationTail = new Promise<void>((resolve) => {
+      releaseMutation = resolve;
+    });
+    await previousMutation;
+    try {
+      return await mutation();
+    } finally {
+      releaseMutation();
+    }
   };
   let authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });
   auditLog("startup.phase", { phase: "secrets" });
@@ -444,14 +504,25 @@ export async function buildServer(rootDir = process.cwd()) {
     }
   });
   const approvalStore = new ApprovalStore();
-  const toolExecutor = new ToolExecutor(tools);
-  const conversations = new GatewayConversationService(createConversationRepository(runtimeConfig));
-  const projects = new GatewayProjectService(runtimeConfig.memory_root, { rootDir });
+  let discoveredContextLimit: { selection: string; expires: number; limit: Promise<number | undefined> } | undefined;
+  const conversationRepository = createConversationRepository(runtimeConfig);
+  const conversations = new GatewayConversationService(conversationRepository);
+  const projects = new GatewayProjectService(runtimeConfig.memory_root, {
+    rootDir,
+    rememberConversationPage: (conversationId, pageId) => conversations.rememberPage(conversationId, pageId),
+  });
+  const experts = new GatewayExpertService(runtimeConfig.memory_root, projects, bundledExperts);
+  await experts.recoverInterruptedInstalls();
+  if (bundledExperts) {
+    await experts.provisionBundled(bundledExperts, false);
+  }
   const skills = new GatewaySkillService(runtimeConfig.memory_root);
   const signupRateLimiter = new FixedWindowRateLimiter(5, 5 * 60 * 1000);
   const loginRateLimiter = new FixedWindowRateLimiter(10, 5 * 60 * 1000);
+  const recoveryRateLimiter = new FixedWindowRateLimiter(5, 5 * 60 * 1000);
   const refreshRateLimiter = new FixedWindowRateLimiter(30, 5 * 60 * 1000);
   const signupBootstrapToken = process.env.PAA_AUTH_BOOTSTRAP_TOKEN?.trim();
+  const signupLocalEdgeBindHost = process.env.PAA_AUTH_LOCAL_EDGE_BIND_HOST;
   const allowFirstSignupFromAnyIp = readBooleanEnv(process.env.PAA_AUTH_ALLOW_FIRST_SIGNUP_ANY_IP, false);
   const persistAuthState = async (nextState: typeof authState): Promise<void> => {
     authState = await saveAuthState(runtimeConfig.memory_root, nextState);
@@ -464,7 +535,66 @@ export async function buildServer(rootDir = process.cwd()) {
           persistAuthState,
         })
       : null;
+  const authService = createLocalPaaAuthService(() => authState, runtimeConfig.memory_root);
+  const chatMemoryGuard = createChatMemoryGuard(runtimeConfig.memory_root);
+  const listBuilderExperts = async () => {
+    const { projects: current } = await projects.listProjects();
+    return current.filter((page) => page.expert_instance_id).map((page) => page.name);
+  };
   let migrationInProgress = false;
+  let activeMemoryWork = 0;
+  // Use an atomic OS lock as well as the in-process flag so a second worker
+  // cannot enter memory replacement while another worker is importing.
+  const migrationLockPath = path.join(
+    tmpdir(),
+    `braindrive-migration-${createHash("sha256")
+      .update(runtimeConfig.memory_root)
+      .digest("hex")
+      .slice(0, 24)}.lock`,
+  );
+  let migrationLockHandle: Awaited<ReturnType<typeof openFile>> | null = null;
+  const acquireMigrationLock = async (): Promise<"acquired" | "migration_in_progress" | "memory_work_in_progress"> => {
+    if (migrationInProgress) return "migration_in_progress";
+    if (activeMemoryWork > 0) return "memory_work_in_progress";
+    migrationInProgress = true;
+    try {
+      migrationLockHandle = await openFile(migrationLockPath, "wx", 0o600);
+      return "acquired";
+    } catch (error) {
+      migrationInProgress = false;
+      if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+        return "migration_in_progress";
+      }
+      throw error;
+    }
+  };
+  const releaseMigrationLock = async (): Promise<void> => {
+    migrationInProgress = false;
+    const handle = migrationLockHandle;
+    migrationLockHandle = null;
+    await handle?.close();
+    await rm(migrationLockPath, { force: true });
+  };
+  function withMemoryWork(handler: RouteHandlerMethod): RouteHandlerMethod {
+    return async function (request, reply) {
+      if (migrationInProgress) {
+        return reply.code(423).send({ error: "migration_in_progress" });
+      }
+      activeMemoryWork += 1;
+      try {
+        return await handler.call(this, request, reply);
+      } finally {
+        activeMemoryWork -= 1;
+      }
+    };
+  }
+  function sendRestoreConflict(reply: FastifyReply, conflict: "migration_in_progress" | "memory_work_in_progress") {
+    return reply.code(409).send({
+      error: conflict === "memory_work_in_progress"
+        ? "Finish or stop the active chat or Expert action, then try restoring Memory again."
+        : conflict,
+    });
+  }
   const memoryBackupScheduler = createMemoryBackupScheduler({
     memoryRoot: runtimeConfig.memory_root,
     isMigrationInProgress: () => migrationInProgress,
@@ -489,12 +619,16 @@ export async function buildServer(rootDir = process.cwd()) {
       return;
     }
 
-    if (!authState.account_initialized && !allowFirstSignupFromAnyIp) {
+    if (
+      !authState.account_initialized &&
+      (Boolean(signupBootstrapToken) || !allowFirstSignupFromAnyIp)
+    ) {
       const signupAccess = evaluateSignupBootstrapAccess(
         {
           ip: clientIpForRequest(request, internalTransportToken),
           headers: request.headers as Record<string, unknown>,
           isBrowserAccess: isBrowserAccessRequest(request.headers, internalTransportToken),
+          localEdgeBindHost: signupLocalEdgeBindHost,
         },
         signupBootstrapToken
       );
@@ -587,6 +721,47 @@ export async function buildServer(rootDir = process.cwd()) {
     }
   });
 
+  app.post("/auth/recover", async (request, reply) => {
+    if (!localJwtAuthService) {
+      reply.code(404).send({ error: "Not found" });
+      return;
+    }
+
+    const clientIp = clientIpForRequest(request, internalTransportToken);
+    if (!isLoopbackIp(clientIp)) {
+      auditLog("auth.password_reset.denied", {
+        reason: "recovery_local_only",
+        ip: clientIp,
+      });
+      reply.code(403).send({ error: "recovery_local_only" });
+      return;
+    }
+
+    if (!recoveryRateLimiter.allow(rateLimitKeyForRequest(request, internalTransportToken))) {
+      reply.code(429).send({ error: "too_many_attempts" });
+      return;
+    }
+
+    const parsed = localPasswordResetSchema.safeParse(request.body);
+    if (!parsed.success) {
+      sendInvalidRequest(reply, "/auth/recover", parsed.error.issues.length);
+      return;
+    }
+
+    try {
+      await localJwtAuthService.resetPassword(parsed.data.password);
+      reply.header("set-cookie", serializeRefreshCookieClear(isSecureRequest(request)));
+      reply.send({ ok: true });
+    } catch (error) {
+      if (error instanceof InvalidCredentialsError) {
+        reply.code(400).send({ error: "invalid_credentials" });
+        return;
+      }
+
+      throw error;
+    }
+  });
+
   app.post("/auth/refresh", async (request, reply) => {
     if (!localJwtAuthService) {
       reply.code(404).send({ error: "Not found" });
@@ -649,6 +824,7 @@ export async function buildServer(rootDir = process.cwd()) {
     await authMiddleware(request, reply, {
       mode: runtimeConfig.auth_mode,
       getAuthState: () => authState,
+      authService,
       authenticateLocalJwtAccessToken: localJwtAuthService
         ? async (accessToken: string) => localJwtAuthService.authenticateAccessToken(accessToken)
         : undefined,
@@ -675,7 +851,8 @@ export async function buildServer(rootDir = process.cwd()) {
     reply.code(423).send({ error: "migration_in_progress" });
   });
 
-  app.post("/message", async (request, reply) => {
+  app.post("/message", withMemoryWork(async (request, reply) => {
+    const messageRouteStartedAt = performance.now();
     const normalizedRequest = gatewayAdapter.normalizeMessageRequest(request.body, request.headers["x-conversation-id"]);
     if (!normalizedRequest.ok) {
       sendInvalidRequest(reply, "/message", normalizedRequest.failure.issueCount);
@@ -684,30 +861,131 @@ export async function buildServer(rootDir = process.cwd()) {
 
     const body: ClientMessageRequest = {
       content: normalizedRequest.request.content,
+      retry_failure_id: normalizedRequest.request.retryFailureId,
       ...(normalizedRequest.request.metadata ? { metadata: normalizedRequest.request.metadata } : {}),
     };
     const requestedConversationId = normalizedRequest.request.requestedConversationId;
+    if (body.retry_failure_id && !requestedConversationId) {
+      reply.code(400).send({ error: "Open the original conversation to retry this message." });
+      return;
+    }
+    const conversationId = requestedConversationId ?? randomUUID();
+    return conversations.runTurn(conversationId, async () => {
+      if (reply.raw.destroyed) return;
+      return runMessageTurn(request, reply, body, conversationId, !requestedConversationId, messageRouteStartedAt);
+    });
+  }));
 
-    if (requestedConversationId && !conversations.hasConversation(requestedConversationId)) {
+  async function runMessageTurn(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    body: ClientMessageRequest,
+    conversationId: string,
+    isNew: boolean,
+    messageRouteStartedAt: number,
+  ) {
+    const requestedPageId = isProjectMetadata(body.metadata)
+      ? canonicalizeRootAgentProjectId(body.metadata.project)
+      : null;
+    let storedPageId = isNew ? undefined : conversations.getPage(conversationId);
+    if (storedPageId === null) {
       auditLog("contract.error", {
         route: "/message",
         status: 404,
         reason: "conversation_not_found",
-        conversation_id: requestedConversationId,
+        conversation_id: conversationId,
       });
       reply.code(404).send({ error: "Conversation not found" });
       return;
     }
-
-    const { conversationId, message: currentUserMessage } = conversations.persistUserMessage(requestedConversationId, body);
-    const projectId = isProjectMetadata(body.metadata) ? body.metadata.project.trim() : null;
-    if (isProjectMetadata(body.metadata)) {
-      await projects.attachConversation(body.metadata.project.trim(), conversationId);
+    if (!isNew && storedPageId === undefined) {
+      const { projects: activePages } = await projects.listProjects();
+      // A legacy transcript has no page recorded in its frontmatter.
+      const links = activePages.filter((page) => page.conversation_id === conversationId);
+      if (links.length > 1) {
+        return reply.code(409).send({ error: "This older conversation is linked to multiple pages. Start a new chat." });
+      }
+      storedPageId = links[0]?.id ?? ROOT_AGENT_CANONICAL_ID;
     }
+    if (requestedPageId && storedPageId && requestedPageId !== storedPageId) {
+      return reply.code(409).send({ error: "Open this conversation on its original page, or start a new chat here." });
+    }
+    const pageId = storedPageId ?? requestedPageId ?? ROOT_AGENT_CANONICAL_ID;
+    const projectId = requestedPageId ?? (pageId === ROOT_AGENT_CANONICAL_ID ? null : pageId);
+
+    const correlationId = request.paaAuthContext?.correlation_id ?? crypto.randomUUID();
+    const chatTimingEnabled = process.env.BRAINDRIVE_CHAT_TIMING === "1";
+    const requestedTimingId = request.headers["x-braindrive-chat-timing-id"];
+    const browserTimingId = chatTimingEnabled && typeof requestedTimingId === "string" &&
+      /^[0-9a-f-]{36}$/i.test(requestedTimingId) ? requestedTimingId : undefined;
+    const browserTimingDetails = browserTimingId ? { browser_timing_id: browserTimingId } : {};
+    if (chatTimingEnabled) {
+      auditLog("chat_timing.gateway_entry", {
+        correlation_id: correlationId,
+        ...browserTimingDetails,
+        elapsed_ms: Number((performance.now() - messageRouteStartedAt).toFixed(2)),
+      });
+    }
+
+    const activePage = projectId ? await projects.getProject(projectId) : null;
+    if (projectId && !activePage) {
+      reply.code(404).send({ error: "Page not found" });
+      return;
+    }
+    const currentUserMessage = body.retry_failure_id
+      ? conversations.takeRetry(conversationId, body.retry_failure_id, body.content)
+      : conversations.persistUserMessage(conversationId, body, pageId, isNew);
+    if (!currentUserMessage) {
+      reply.code(409).send({ error: "This message is no longer available to retry. Reopen the conversation to see its current state." });
+      return;
+    }
+    if (activePage) {
+      await projects.attachConversation(activePage.id, conversationId);
+    }
+    const isExpertTurn = activePage?.expert_instance_id !== undefined;
+    const isStarterTurn = activePage?.expert_instance_id === null;
+    let expertContext: Awaited<ReturnType<GatewayExpertService["chatContext"]>> | undefined;
+    const scopedExpertId = activePage?.expert_instance_id ? activePage.id : undefined;
+    if (scopedExpertId) {
+      try {
+        expertContext = await experts.chatContext(scopedExpertId);
+      } catch {
+        reply.code(409).send({ error: "This Expert's package is damaged. Open Page Settings to review it." });
+        return;
+      }
+    }
+    const contextTool = scopedExpertId && expertContext
+      ? createExpertContextTool(scopedExpertId, expertContext, () => experts.sharedGuidance())
+      : undefined;
+    const recallTool = createConversationRecallTool(conversationId, currentUserMessage.id,
+      () => conversationRepository.getConversation(conversationId)?.messages ?? []);
+    const skillSaveContext = expertContext;
+    const chatTools = isStarterTurn
+      ? [createExpertBuilderContextTool(listBuilderExperts, body.metadata?.expert_creation), expertDraftTool(experts, activePage.id)]
+      : [
+          ...tools.filter((tool) => !scopedExpertId || !tool.userReplacement),
+          ...(contextTool ? [contextTool] : []),
+          recallTool,
+          ...(scopedExpertId && skillSaveContext && request.paaAuthContext?.actor.type === "owner"
+            ? createExpertSkillSaveTool(body.metadata?.expert_skill_action, scopedExpertId,
+                (draft) => experts.addChatSkill(scopedExpertId, draft, skillSaveContext.packageRevision))
+            : []),
+          createExpertSkillTool(() => scopedExpertId ? experts.settings(scopedExpertId) : Promise.resolve(null)),
+          expertInstructionChangeTool(experts, scopedExpertId, expertContext),
+          expertFileRestoreTool(projects, scopedExpertId, pageId === ROOT_AGENT_CANONICAL_ID ? modelSettingsHistory : undefined),
+        ];
+    const livePreferences = await loadLivePreferences();
+    const alwaysSend = contextTool
+      ? [contextTool.name, recallTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
+      : undefined;
+    const turnExecutor = new ToolExecutor(chatTools, { authService, requireDurableAudit: true, alwaysSend });
+    const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);
+    const starterInstructions = isStarterTurn ? await experts.starterGuidance() : "";
     const conversationSkillIds = conversations.getConversationSkills(conversationId) ?? [];
     const projectSkillIds = projectId ? (await projects.getProjectSkills(projectId)) ?? [] : [];
-    const systemPrompt = await readBootstrapPrompt(runtimeConfig.memory_root);
-    const promptWithSkills = await skills.composePromptWithSkills(systemPrompt, [...projectSkillIds, ...conversationSkillIds]);
+    const bootstrapPrompt = buildBootstrapPrompt();
+    const skillIds = isExpertTurn ? [] : [...projectSkillIds, ...conversationSkillIds];
+    const promptWithSkills = await skills.composePromptWithSkills("", skillIds);
 
     auditLog("skills.apply", {
       conversation_id: conversationId,
@@ -717,104 +995,22 @@ export async function buildServer(rootDir = process.cwd()) {
       truncated: promptWithSkills.truncated,
     });
 
-    // Inject project context so the AI knows which project it's operating in.
-    // Without this, the AI sees the base prompt but doesn't know which project
-    // files to read — it would read all projects and behave like the root agent.
-    const projectFiles = projectId ? (await projects.listProjectFiles(projectId))?.files ?? [] : [];
-    const projectContext = projectId
+    // The Expert context tool supplies the installed instructions and owner files on request.
+    const projectFiles = projectId && !contextTool ? (await projects.listProjectFiles(projectId))?.files ?? [] : [];
+    // The empty Starter page has no project files or instructions to load.
+    const projectContext = projectId && !contextTool && (!isStarterTurn || projectFiles.length > 0)
       ? buildProjectChatContext(projectId, projectFiles)
       : "";
-    const finalPrompt = promptWithSkills.prompt + projectContext;
+    const starterGuidance = !isStarterTurn && !contextTool && existsSync(starterFile)
+      ? `\n\nWhen the owner asks to create or change an Expert, use memory_read on ${EXPERT_STARTER_PATH} for the shared BrainDrive Starter guidance. Follow the host's available actions and approval rules.`
+      : "";
+    const finalPrompt = promptWithSkills.prompt + projectContext + starterGuidance +
+      (starterInstructions ? `\n\n# BrainDrive Starter\n${starterInstructions}` : "");
 
-    const correlationId = crypto.randomUUID();
-    const contextWindow = await prepareContextWindow({
-      memoryRoot: runtimeConfig.memory_root,
-      conversationId,
-      correlationId,
-      messages: conversations.buildConversationMessages(conversationId, finalPrompt),
-      tools: toolExecutor.listTools(request.authContext),
-    });
-
-    auditLog("context.window", {
-      conversation_id: conversationId,
-      estimated_prompt_tokens_before: contextWindow.usage.estimatedPromptTokensBefore,
-      estimated_prompt_tokens_after: contextWindow.usage.estimatedPromptTokensAfter,
-      budget_tokens: contextWindow.usage.budgetTokens,
-      ratio_before: Number(contextWindow.usage.ratioBefore.toFixed(3)),
-      ratio_after: Number(contextWindow.usage.ratioAfter.toFixed(3)),
-      warning_threshold: contextWindow.usage.threshold,
-      dropped_units: contextWindow.usage.droppedUnits,
-      dropped_messages: contextWindow.usage.droppedMessages,
-      summary_applied: contextWindow.usage.summaryApplied,
-      summary_artifact_path: contextWindow.usage.summaryArtifactPath,
-      summary_artifact_write_error: contextWindow.usage.summaryArtifactWriteError,
-    });
-
-    const engineRequest = gatewayAdapter.buildEngineRequest({
-      conversationId,
-      correlationId,
-      messages: contextWindow.messages,
-      ...(body.metadata ? { clientMetadata: body.metadata } : {}),
-    });
-
-    const livePreferences = await loadLivePreferences();
-    const promptAuditRecorder = createPromptAuditRecorder({
-      memoryRoot: runtimeConfig.memory_root,
-      preferences: livePreferences,
-      traceId: crypto.randomUUID(),
-      conversationId,
-      correlationId,
-    });
-    await promptAuditRecorder?.append("prompt_audit.trace_started", {
-      route: "/message",
-      project_id: projectId,
-      requested_conversation_id: requestedConversationId ?? null,
-      enabled_detail: promptAuditRecorder.detail,
-    });
-    await promptAuditRecorder?.append("prompt_audit.assembly", await buildPromptAuditAssembly({
-      memoryRoot: runtimeConfig.memory_root,
-      conversationId,
-      projectId,
-      projectFiles,
-      projectContext,
-      currentUserMessage,
-      conversation: conversations.detail(conversationId),
-      requestedProjectSkillIds: projectSkillIds,
-      requestedConversationSkillIds: conversationSkillIds,
-      promptWithSkills,
-      finalSystemPrompt: contextWindow.messages[0]?.role === "system" ? contextWindow.messages[0].content : finalPrompt,
-      contextWindow,
-      engineRequest,
-      includeSourceSnapshots: promptAuditRecorder.preferences.include_source_snapshots,
-    }));
-
-    const streamHeaders: Record<string, string> = {
-      ...buildDesktopCorsHeaders(request.headers.origin, desktopCorsOrigin, Boolean(desktopApiToken)),
-      "content-type": "text/event-stream",
-      "cache-control": "no-cache",
-      connection: "keep-alive",
-      "x-conversation-id": conversationId,
-    };
-    if (contextWindow.warning) {
-      streamHeaders["x-context-window-warning"] = "1";
-      streamHeaders["x-context-window-estimated-tokens"] = String(contextWindow.warning.estimated_tokens);
-      streamHeaders["x-context-window-budget-tokens"] = String(contextWindow.warning.budget_tokens);
-      streamHeaders["x-context-window-ratio"] = String(contextWindow.warning.ratio);
-      streamHeaders["x-context-window-threshold"] = String(contextWindow.warning.threshold);
-      streamHeaders["x-context-window-managed"] = contextWindow.warning.managed ? "1" : "0";
-      streamHeaders["x-context-window-message"] = contextWindow.warning.message;
-    }
-
-    reply.raw.writeHead(200, streamHeaders);
-
-    let assistantBuffer = "";
-    let currentAssistantMessageId = crypto.randomUUID();
-    let lastPersistedAssistantMessageId: string | null = null;
-    let traceStatus: "started" | "completed" | "error" = "started";
-    const pendingToolCalls = new Map<string, { name: string; input: Record<string, unknown> }>();
-
+    const liveAdapterConfig = resolveEffectiveAdapterConfig(adapterConfig, livePreferences);
+    let modelAdapter: ModelAdapter | undefined;
+    let providerSetupError: unknown;
     try {
-      const liveAdapterConfig = resolveEffectiveAdapterConfig(adapterConfig, livePreferences);
       const liveProviderCredential = await resolveProviderCredentialForStartup(
         runtimeConfig.provider_adapter,
         liveAdapterConfig,
@@ -828,21 +1024,173 @@ export async function buildServer(rootDir = process.cwd()) {
           secret_ref: liveProviderCredential.secretRef,
         });
       }
-      const modelAdapter = createModelAdapter(runtimeConfig.provider_adapter, adapterConfig, livePreferences, {
+      modelAdapter = createModelAdapter(runtimeConfig.provider_adapter, adapterConfig, livePreferences, {
         apiKey: liveProviderCredential?.apiKey,
       });
+    } catch (error) {
+      providerSetupError = error;
+    }
 
-      for await (const event of runAgentLoop(
+    let modelContextLimit = readContextLimit(liveAdapterConfig.model_context_limits?.[liveAdapterConfig.model]);
+    if (!modelContextLimit && !readContextLimit(process.env.BRAINDRIVE_CONTEXT_WINDOW_TOKENS) && modelAdapter?.listModels) {
+      const selection = JSON.stringify([
+        livePreferences.active_provider_profile ?? adapterConfig.default_provider_profile, liveAdapterConfig.base_url, liveAdapterConfig.model,
+      ]);
+      if (discoveredContextLimit?.selection !== selection || discoveredContextLimit.expires <= Date.now()) {
+        const limit = modelAdapter.listModels(AbortSignal.timeout(1_500)).then((models) =>
+          readContextLimit(models.find(({ id }) => id === liveAdapterConfig.model)?.context_length),
+        ).catch(() => undefined);
+        discoveredContextLimit = { selection, expires: Date.now() + 60_000, limit };
+      }
+      modelContextLimit = await discoveredContextLimit.limit;
+    }
+    const contextBudget = resolveContextWindowSettings(modelContextLimit);
+    const fullContext = conversations.buildConversationMessages(conversationId, finalPrompt);
+    const contextWindow = prepareContextWindow({
+      settings: contextBudget,
+      messages: fullContext,
+      bootstrapPrompt,
+      tools: turnExecutor.listTools(request.authContext),
+    });
+
+    auditLog("context.window", {
+      conversation_id: conversationId,
+      estimated_prompt_tokens_before: contextWindow.usage.estimatedPromptTokensBefore,
+      estimated_prompt_tokens_after: contextWindow.usage.estimatedPromptTokensAfter,
+      budget_tokens: contextWindow.usage.budgetTokens,
+      ratio_before: Number(contextWindow.usage.ratioBefore.toFixed(3)),
+      ratio_after: Number(contextWindow.usage.ratioAfter.toFixed(3)),
+      warning_threshold: contextWindow.usage.threshold,
+      dropped_units: contextWindow.usage.droppedUnits,
+      dropped_messages: contextWindow.usage.droppedMessages,
+      failure: contextWindow.failure,
+    });
+
+    const engineRequest = gatewayAdapter.buildEngineRequest({
+      conversationId,
+      correlationId,
+      messages: contextWindow.messages,
+      ...(body.metadata ? { clientMetadata: body.metadata } : {}),
+    });
+    engineRequest.auth_context = request.paaAuthContext;
+    if (contextWindow.summary) engineRequest.context_summary = contextWindow.summary;
+
+    const promptAuditRecorder = createPromptAuditRecorder({
+      memoryRoot: runtimeConfig.memory_root,
+      preferences: livePreferences,
+      traceId: crypto.randomUUID(),
+      conversationId,
+      correlationId,
+    });
+    await promptAuditRecorder?.append("prompt_audit.trace_started", {
+      route: "/message",
+      project_id: projectId,
+      requested_conversation_id: isNew ? null : conversationId,
+      enabled_detail: promptAuditRecorder.detail,
+    });
+    await promptAuditRecorder?.append("prompt_audit.assembly", await buildPromptAuditAssembly({
+      memoryRoot: runtimeConfig.memory_root,
+      conversationId,
+      projectId,
+      projectFiles,
+      projectContext,
+      currentUserMessage,
+      conversation: conversations.detail(conversationId),
+      requestedProjectSkillIds: projectSkillIds,
+      requestedConversationSkillIds: conversationSkillIds,
+      promptWithSkills,
+      bootstrapPrompt,
+      finalSystemPrompt: bootstrapPrompt + (contextWindow.messages[0]?.role === "system" ? contextWindow.messages[0].content : finalPrompt),
+      contextWindow,
+      engineRequest,
+      includeSourceSnapshots: promptAuditRecorder.preferences.include_source_snapshots,
+    }));
+
+    const streamHeaders: Record<string, string> = {
+      ...buildDesktopCorsHeaders(request.headers.origin, desktopCorsOrigin, Boolean(desktopApiToken)),
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
+      "x-conversation-id": conversationId,
+    };
+    if (chatTimingEnabled) {
+      auditLog("chat_timing.gateway_pre_stream", {
+        correlation_id: correlationId,
+        ...browserTimingDetails,
+        elapsed_ms: Number((performance.now() - messageRouteStartedAt).toFixed(2)),
+      });
+    }
+    const streamClosed = new AbortController();
+    reply.raw.once("close", () => {
+      if (!reply.raw.writableFinished) streamClosed.abort();
+    });
+    reply.raw.writeHead(200, streamHeaders);
+    reply.raw.flushHeaders();
+    if (chatTimingEnabled) {
+      auditLog("chat_timing.gateway_headers_written", {
+        correlation_id: correlationId,
+        ...browserTimingDetails,
+        elapsed_ms: Number((performance.now() - messageRouteStartedAt).toFixed(2)),
+      });
+    }
+
+    let assistantBuffer = "";
+    let currentAssistantMessageId = crypto.randomUUID();
+    let lastPersistedAssistantMessageId: string | null = null;
+    let traceStatus: "started" | "completed" | "error" = "started";
+    const pendingToolCalls = new Map<string, { name: string; input: Record<string, unknown> }>();
+    const pendingReviews = new Map<string, ApprovalRequest>();
+    let toolRequested = false;
+    let gatewayFirstDeltaTimed = false;
+    let gatewayFirstSseWriteTimed = false;
+    let reportedOmissions = 0;
+    const publishContextNotice = (prepared: PreparedContextWindow) => {
+      if (prepared.usage.droppedUnits <= reportedOmissions || reply.raw.destroyed) return;
+      reportedOmissions = prepared.usage.droppedUnits;
+      reply.raw.write(formatSseEvent({
+        type: "context_notice",
+        action: prepared.summary ? "summarized" : "omitted",
+        omitted_turn_count: reportedOmissions,
+        message: prepared.summary
+          ? "Earlier messages were summarized. Your full conversation is still available."
+          : "Some earlier messages are outside the model’s current context. Your full conversation is still available.",
+      }));
+    };
+
+    try {
+      if (!modelAdapter) throw providerSetupError;
+      publishContextNotice(contextWindow);
+      const events = contextWindow.failure || !contextBudget
+        ? [contextBudgetError(contextWindow.failure ?? "context_limit_unknown")]
+        : runAgentLoop(
         modelAdapter,
-        toolExecutor,
+        turnExecutor,
         approvalStore,
         engineRequest,
         request.authContext,
         {
           memoryRoot: runtimeConfig.memory_root,
-          approvalMode: livePreferences.approval_mode,
+          bootstrapPrompt,
+          contextBudget,
+          refreshWorkingContext(tools, liveMessageTokens) {
+            const prepared = prepareContextWindow({
+              settings: contextBudget, messages: fullContext, bootstrapPrompt, tools, liveMessageTokens,
+            });
+            if (prepared.failure) return undefined;
+            auditLog("context.window.continuation", {
+              conversation_id: conversationId,
+              dropped_units: prepared.usage.droppedUnits,
+              estimated_prompt_tokens_after: prepared.usage.estimatedPromptTokensAfter,
+              budget_tokens: prepared.usage.budgetTokens,
+            });
+            publishContextNotice(prepared);
+            return { messages: prepared.messages, summary: prepared.summary };
+          },
+          signal: streamClosed.signal,
+          approvalMode: isStarterTurn ? "ask-on-write" : livePreferences.approval_mode,
           safetyIterationLimit: runtimeConfig.safety_iteration_limit,
-          toolExecutionGuard: createBrainDriveMemorySafetyGuard(projectId, conversations.detail(conversationId)),
+          toolExecutionGuard: chatMemoryGuard,
+          authService,
           ...(promptAuditRecorder
             ? {
                 promptAudit: {
@@ -854,8 +1202,10 @@ export async function buildServer(rootDir = process.cwd()) {
               }
             : {}),
         }
-      )) {
+      );
+      for await (const event of events) {
         if (event.type === "tool-call") {
+          toolRequested = true;
           pendingToolCalls.set(event.id, {
             name: event.name,
             input: event.input,
@@ -864,10 +1214,31 @@ export async function buildServer(rootDir = process.cwd()) {
 
         if (event.type === "text-delta") {
           assistantBuffer += event.delta;
+          if (chatTimingEnabled && !gatewayFirstDeltaTimed) {
+            gatewayFirstDeltaTimed = true;
+            auditLog("chat_timing.gateway_first_delta", {
+              correlation_id: correlationId,
+              ...browserTimingDetails,
+              elapsed_ms: Number((performance.now() - messageRouteStartedAt).toFixed(2)),
+            });
+          }
         }
 
         if (event.type === "error") {
           traceStatus = "error";
+          const failure = {
+            id: randomUUID(),
+            user_message_id: currentUserMessage.id,
+            code: event.code,
+            message: event.message,
+            reason: event.reason,
+            retryable: event.code === "provider_error" && !toolRequested && !assistantBuffer.trim(),
+          };
+          conversations.recordFailure(conversationId, failure);
+          if (!reply.raw.destroyed) {
+            reply.raw.write(formatSseEvent({ ...event, conversation_id: conversationId, failure }));
+          }
+          continue;
         }
 
         if (event.type === "done") {
@@ -896,11 +1267,36 @@ export async function buildServer(rootDir = process.cwd()) {
           );
         }
 
+        if (event.type === "approval-request") {
+          pendingReviews.set(event.request_id, event);
+        }
+        if (event.type === "approval-result") {
+          const review = pendingReviews.get(event.request_id);
+          pendingReviews.delete(event.request_id);
+          if (review) {
+            conversations.saveReview(conversationId, {
+              request_id: event.request_id,
+              tool_name: review.tool_name,
+              tool_call_id: review.tool_call_id,
+              decision: event.decision,
+              decided_at: event.decided_at,
+            });
+          }
+        }
+
         const outgoingEvent = gatewayAdapter.toClientStreamEvent(event, {
           conversationId,
           messageId: lastPersistedAssistantMessageId ?? currentAssistantMessageId,
         });
-        reply.raw.write(formatSseEvent(outgoingEvent));
+        if (!reply.raw.destroyed) reply.raw.write(formatSseEvent(outgoingEvent));
+        if (chatTimingEnabled && event.type === "text-delta" && !gatewayFirstSseWriteTimed) {
+          gatewayFirstSseWriteTimed = true;
+          auditLog("chat_timing.gateway_first_sse_write", {
+            correlation_id: correlationId,
+            ...browserTimingDetails,
+            elapsed_ms: Number((performance.now() - messageRouteStartedAt).toFixed(2)),
+          });
+        }
       }
 
       if (assistantBuffer.trim().length > 0) {
@@ -926,9 +1322,9 @@ export async function buildServer(rootDir = process.cwd()) {
     }
 
     return reply;
-  });
+  }
 
-  app.post("/approvals/:requestId", async (request, reply) => {
+  const submitApproval: RouteHandlerMethod = async (request, reply) => {
     const params = request.params as { requestId: string };
     const parsedBody = approvalDecisionSchema.safeParse(request.body);
     if (!parsedBody.success) {
@@ -948,8 +1344,15 @@ export async function buildServer(rootDir = process.cwd()) {
       reply.code(403).send({ error: "Forbidden" });
       return;
     }
-    const approval = approvalStore.resolve(params.requestId, body.decision);
-    if (!approval) {
+    const actorId = request.paaAuthContext?.actor.id ?? request.authContext.actorId;
+    const approval = approvalStore.resolve(params.requestId, body.decision, actorId, body.reason);
+    if (approval.status === "forbidden") {
+      return reply.code(403).send({ error: "Forbidden" });
+    }
+    if (approval.status === "conflict") {
+      return reply.code(409).send({ error: "The approval was already decided or expired." });
+    }
+    if (approval.status === "not_found") {
       auditLog("contract.error", {
         route: "/approvals/:requestId",
         status: 404,
@@ -959,8 +1362,10 @@ export async function buildServer(rootDir = process.cwd()) {
       return;
     }
 
-    reply.send({ request_id: params.requestId, decision: body.decision });
-  });
+    if (approval.status === "resolved") return reply.send(approval.outcome);
+  };
+  app.post("/approvals/:requestId/decision", submitApproval);
+  app.post("/approvals/:requestId", submitApproval);
 
   app.get("/conversations", async (request) => {
     const query = request.query as { limit?: string; offset?: string };
@@ -1065,6 +1470,11 @@ export async function buildServer(rootDir = process.cwd()) {
 
   // Credits API base: use managed gateway when available, otherwise production credits server
   const creditsApiBase = managedApiBase || "https://my.braindrive.ai";
+  const brainDriveModelsProfile =
+    adapterConfig.provider_profiles?.[BRAINDRIVE_MODELS_PROVIDER_ID] ??
+    (adapterConfig.provider_id === BRAINDRIVE_MODELS_PROVIDER_ID ? adapterConfig : undefined);
+  const configuredModelsAlias = brainDriveModelsProfile?.model?.trim() || BRAINDRIVE_MODELS_DEFAULT_ALIAS;
+  const configuredModelsProvider = brainDriveModelsProfile?.provider_id?.trim() || BRAINDRIVE_MODELS_PROVIDER_ID;
   const loadGatewayVaultSecret = async (secretRef: string): Promise<string | undefined> => {
     const paths = resolveSecretsPaths();
     try {
@@ -1089,19 +1499,192 @@ export async function buildServer(rootDir = process.cwd()) {
     }
     await upsertVaultSecret(secretRef, plaintext, masterKey, paths);
   };
+  const saveBrainDriveModelsProvisioningPreferences = async (
+    candidatePreferences: Preferences
+  ): Promise<void> => {
+    await withProviderIntentMutation(async () => {
+      const latestPreferences = await loadLivePreferences();
+      const candidateCredential =
+        candidatePreferences.provider_credentials?.[BRAINDRIVE_MODELS_PROVIDER_ID];
+      const nextPreferences: Preferences = {
+        ...latestPreferences,
+        ...(candidateCredential
+          ? {
+              provider_credentials: {
+                ...(latestPreferences.provider_credentials ?? {}),
+                [BRAINDRIVE_MODELS_PROVIDER_ID]: candidateCredential,
+              },
+            }
+          : {}),
+        ...(candidatePreferences.braindrive_models_key
+          ? { braindrive_models_key: candidatePreferences.braindrive_models_key }
+          : {}),
+      };
+      await saveLivePreferences(nextPreferences);
+    });
+  };
 
-  app.get("/credits/status", async (request, reply) => {
+  const deliverBrainDriveModelsPurchaseEmail = async (input: {
+    preferences: Preferences;
+    apiKey: string;
+    totalPurchasedUsd: number;
+    remainingUsd: number;
+  }): Promise<{ status: "sent" | "deduplicated" | "unconfigured" | "failed"; amountUsd?: number }> => {
+    const sinkUrl = process.env.BRAINDRIVE_MODELS_EMAIL_SINK_URL?.trim();
+    if (!sinkUrl) {
+      return { status: "unconfigured" };
+    }
+
+    const metadata = input.preferences.braindrive_models_key ?? {};
+    const previousTotal = metadata.purchase_email_total_usd ?? 0;
+    const amountUsd = Number((input.totalPurchasedUsd - previousTotal).toFixed(2));
+    if (amountUsd <= 0 && metadata.purchase_email_sent_at) {
+      return { status: "deduplicated" };
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(sinkUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "braindrive_models_purchase",
+          amount_usd: amountUsd,
+          balance_usd: input.remainingUsd,
+          first_purchase: previousTotal <= 0,
+          recovery_copy: previousTotal <= 0 ? input.apiKey : undefined,
+          recovery_copy_label: previousTotal <= 0 ? "BrainDrive Models recovery copy" : undefined,
+          recovery_copy_instructions: previousTotal <= 0
+            ? "Keep this private. Use it only if the local BrainDrive Models credential is lost."
+            : undefined,
+          event_id: `purchase-${input.totalPurchasedUsd.toFixed(2)}`,
+        }),
+      });
+    } catch {
+      auditLog("credits.purchase_email.failed", { status: "transport_error" });
+      return { status: "failed" };
+    }
+    if (!response.ok) {
+      auditLog("credits.purchase_email.failed", { status: response.status });
+      return { status: "failed" };
+    }
+
+    const sentAt = new Date().toISOString();
+    await saveBrainDriveModelsProvisioningPreferences({
+      ...input.preferences,
+      braindrive_models_key: {
+        ...metadata,
+        purchase_email_total_usd: input.totalPurchasedUsd,
+        purchase_email_balance_usd: input.remainingUsd,
+        purchase_email_sent_at: sentAt,
+      },
+    });
+    auditLog("credits.purchase_email.sent", {
+      amount_usd: amountUsd,
+      balance_usd: input.remainingUsd,
+      first_purchase: previousTotal <= 0,
+    });
+    return { status: "sent", amountUsd };
+  };
+
+  const resolveProviderActivationReadiness = async (
+    preferences: Preferences,
+    profileId: string
+  ): Promise<{ ready: true; source: "keyless" | "plain" | "environment" | "vault" | "optional" } | {
+    ready: false;
+    source: "missing_required_credential";
+  }> => {
+    const profile = resolveAdapterProfile(adapterConfig, profileId);
+    const providerId = (profile.provider_id ?? profileId).trim();
+    if (providerId.toLowerCase() === "ollama") {
+      return { ready: true, source: "keyless" };
+    }
+
+    const configuredEnvironmentValue = process.env[profile.api_key_env]?.trim();
+    if (configuredEnvironmentValue) {
+      return { ready: true, source: "environment" };
+    }
+
+    const credential = preferences.provider_credentials?.[providerId];
+    if (credential?.mode === "plain") {
+      return { ready: true, source: "plain" };
+    }
+    if (credential?.mode === "secret_ref") {
+      const referencedEnvironmentValue = credential.env_ref
+        ? process.env[credential.env_ref]?.trim()
+        : undefined;
+      if (referencedEnvironmentValue) {
+        return { ready: true, source: "environment" };
+      }
+      let vaultValue: string | undefined;
+      try {
+        vaultValue = await loadGatewayVaultSecret(credential.secret_ref);
+      } catch {
+        return { ready: false, source: "missing_required_credential" };
+      }
+      if (vaultValue?.trim()) {
+        return { ready: true, source: "vault" };
+      }
+      if (credential.required === false) {
+        return { ready: true, source: "optional" };
+      }
+    }
+
+    return { ready: false, source: "missing_required_credential" };
+  };
+
+  const checkProviderSelection = async (preferences: Preferences, provider: string) => {
+    const readiness = await resolveProviderActivationReadiness(preferences, provider);
+    const providerId = (resolveAdapterProfile(adapterConfig, provider).provider_id ?? provider).trim().toLowerCase();
+    return { allowed: readiness.ready || providerId === "openrouter", source: readiness.source };
+  };
+
+  const modelSettingsHistory = createModelSettingsHistory({
+    memoryRoot: runtimeConfig.memory_root,
+    defaultProfile: adapterConfig.default_provider_profile ?? listProviderProfiles(adapterConfig)[0]?.id,
+    withProviderMutation: withProviderIntentMutation,
+    save: saveLivePreferences,
+    validateSelection: async (next, provider) => {
+      if ([...Object.keys(next.provider_default_models ?? {}), ...(provider ? [provider] : [])]
+        .some((id) => !isKnownProviderProfile(adapterConfig, id))) {
+        throw new ToolExecutionFailure("invalid_input", "This version selects a provider that is no longer configured.");
+      }
+      if (provider && !(await checkProviderSelection(next, provider)).allowed) {
+        throw new ToolExecutionFailure("invalid_input", "Configure the saved provider before restoring this selection.");
+      }
+    },
+  });
+
+  app.get("/credits/status", async () => {
     try {
       const currentPreferences = await loadLivePreferences();
-      const currentAdapterConfig = resolveAdapterConfigForPreferences(adapterConfig, currentPreferences);
-      const credential = await resolveProviderCredentialForStartup(
-        runtimeConfig.provider_adapter, currentAdapterConfig, currentPreferences
-      );
-      if (!credential?.apiKey) {
-        return { remaining_usd: 0, total_purchased_usd: 0, total_spent_usd: 0, purchase_status: "repair_required" };
+      const metadata = currentPreferences.braindrive_models_key;
+      const secretRef = resolveBrainDriveModelsSecretRef(currentPreferences);
+      const dedicatedKey = (await loadGatewayVaultSecret(secretRef))?.trim();
+      if (!dedicatedKey) {
+        if (hasPriorBrainDriveModelsLocalState(currentPreferences)) {
+          await saveBrainDriveModelsProvisioningPreferences({
+            ...currentPreferences,
+            braindrive_models_key: {
+              ...(metadata ?? {}),
+              status: "repair_required",
+              checkout_pending: false,
+              last_attempt_at: new Date().toISOString(),
+              last_error: "missing_existing_key",
+            },
+          });
+          return {
+            remaining_usd: 0,
+            total_purchased_usd: 0,
+            total_spent_usd: 0,
+            key_valid: false,
+            purchase_status: "repair_required",
+          };
+        }
+        return { remaining_usd: 0, total_purchased_usd: 0, total_spent_usd: 0, purchase_status: "zero_balance" };
       }
-      const resp = await fetch(`${creditsApiBase}/credits/status`, {
-        headers: { Authorization: `Bearer ${credential.apiKey}` },
+      const resp = await fetchCreditsStatus(`${creditsApiBase}/credits/status`, {
+        headers: { Authorization: `Bearer ${dedicatedKey}` },
       });
       if (!resp.ok) {
         const isAuthError = resp.status === 401 || resp.status === 403;
@@ -1116,7 +1699,7 @@ export async function buildServer(rootDir = process.cwd()) {
               last_error: "invalid_existing_key",
             },
           };
-          await saveLivePreferences(nextPreferences);
+          await saveBrainDriveModelsProvisioningPreferences(nextPreferences);
         }
         return {
           remaining_usd: 0, total_purchased_usd: 0, total_spent_usd: 0,
@@ -1124,22 +1707,38 @@ export async function buildServer(rootDir = process.cwd()) {
           purchase_status: isAuthError ? "repair_required" : "unavailable",
         };
       }
-      const data = (await resp.json()) as Record<string, unknown>;
-      const remainingUsd = numberFromUnknown(data.remaining_usd);
-      const totalPurchasedUsd = numberFromUnknown(data.total_purchased_usd);
-      const hasFundedBalance = remainingUsd > 0 || totalPurchasedUsd > 0;
-      const metadata = currentPreferences.braindrive_models_key;
-      const purchaseStatus = metadata?.checkout_pending && !hasFundedBalance
+      const parsed = await parseCreditsStatusResponse(resp);
+      if (!parsed.ok) {
+        return { remaining_usd: 0, total_purchased_usd: 0, total_spent_usd: 0, purchase_status: "unavailable" };
+      }
+      const data = parsed.data;
+      const remainingUsd = parsed.remainingUsd;
+      const hostCheckoutPending = parsed.checkoutPending;
+      const purchaseStatus = hostCheckoutPending || (metadata?.checkout_pending && !parsed.checkoutPendingPresent && remainingUsd <= 0)
         ? "activating"
-        : hasFundedBalance
+        : remainingUsd > 0
           ? "ready"
           : "zero_balance";
       const persistedStatus = purchaseStatus === "activating" ? "checkout_pending" : purchaseStatus;
-      if (metadata?.checkout_pending || metadata?.status !== persistedStatus) {
-        await saveLivePreferences({
-          ...currentPreferences,
+      const totalPurchasedUsd = finiteNumberFromUnknown(data.total_purchased_usd) ?? 0;
+      let purchaseEmail: { status: "sent" | "deduplicated" | "unconfigured" | "failed"; amountUsd?: number } = {
+        status: "unconfigured",
+      };
+      if (totalPurchasedUsd > 0 && purchaseStatus !== "activating") {
+        purchaseEmail = await deliverBrainDriveModelsPurchaseEmail({
+          preferences: currentPreferences,
+          apiKey: dedicatedKey,
+          totalPurchasedUsd,
+          remainingUsd,
+        });
+      }
+      const latestPreferences = await loadLivePreferences();
+      const latestMetadata = latestPreferences.braindrive_models_key;
+      if (latestMetadata?.checkout_pending || latestMetadata?.status !== persistedStatus) {
+        await saveBrainDriveModelsProvisioningPreferences({
+          ...latestPreferences,
           braindrive_models_key: {
-            ...(metadata ?? {}),
+            ...(latestMetadata ?? {}),
             status: persistedStatus,
             checkout_pending: purchaseStatus === "activating",
             last_attempt_at: new Date().toISOString(),
@@ -1147,36 +1746,875 @@ export async function buildServer(rootDir = process.cwd()) {
           },
         });
       }
-      return { ...data, key_valid: true, purchase_status: purchaseStatus };
+      return {
+        ...data,
+        key_valid: true,
+        purchase_status: purchaseStatus,
+        purchase_email: purchaseEmail,
+      };
     } catch {
       return { remaining_usd: 0, total_purchased_usd: 0, total_spent_usd: 0, purchase_status: "unavailable" };
     }
   });
 
+  app.post("/credits/recovery/restore", async (request, reply) => {
+    authorize(request.authContext, "administration");
+    const parsed = modelsRecoveryRestoreSchema.safeParse(request.body);
+    if (!parsed.success) {
+      reply.code(400).send({ error: "A recovery copy is required" });
+      return;
+    }
+
+    try {
+      const response = await fetch(`${creditsApiBase}/credits/recovery/restore`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recovery_copy: parsed.data.recovery_copy }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!response.ok || typeof payload.api_key !== "string" || payload.api_key.trim().length === 0) {
+        reply.code(response.status === 404 ? 400 : 502).send({
+          error: response.status === 404 ? "The recovery copy could not be restored" : "Recovery service unavailable",
+          code: response.status === 404 ? "recovery_copy_invalid" : "recovery_service_unavailable",
+        });
+        return;
+      }
+
+      const currentPreferences = await loadLivePreferences();
+      const secretRef = resolveBrainDriveModelsSecretRef(currentPreferences);
+      await saveGatewayVaultSecret(secretRef, payload.api_key);
+      const now = new Date().toISOString();
+      await saveBrainDriveModelsProvisioningPreferences({
+        ...currentPreferences,
+        provider_credentials: {
+          ...(currentPreferences.provider_credentials ?? {}),
+          [BRAINDRIVE_MODELS_PROVIDER_ID]: {
+            mode: "secret_ref",
+            secret_ref: secretRef,
+            required: true,
+          },
+        },
+        braindrive_models_key: {
+          ...(currentPreferences.braindrive_models_key ?? {}),
+          ...(typeof payload.key_id === "string" ? { key_id: payload.key_id } : {}),
+          ...(typeof payload.key_hash === "string" ? { key_hash: payload.key_hash } : {}),
+          masked_key: `${payload.api_key.slice(0, 4)}…${payload.api_key.slice(-4)}`,
+          status: "ready",
+          checkout_pending: false,
+          last_attempt_at: now,
+          last_error: null,
+        },
+      });
+      auditLog("credits.recovery_restored", { restored: true });
+      reply.send({
+        restored: true,
+        balance: typeof payload.balance === "object" && payload.balance !== null ? payload.balance : null,
+      });
+    } catch {
+      reply.code(502).send({ error: "Recovery service unavailable", code: "recovery_service_unavailable" });
+    }
+  });
+
+  app.post("/credits/support/replace", async (request, reply) => {
+    authorize(request.authContext, "administration");
+    const parsed = modelsSupportReplacementSchema.safeParse(request.body);
+    if (!parsed.success) {
+      reply.code(400).send({ error: "An approval id and replacement reason are required" });
+      return;
+    }
+    const supportToken = process.env.BRAINDRIVE_MODELS_SUPPORT_TOKEN?.trim();
+    if (!supportToken) {
+      reply.code(503).send({ error: "Support replacement is unavailable", code: "support_replacement_unconfigured" });
+      return;
+    }
+
+    auditLogRequired("credits.support_replacement_requested", {
+      approval_id: parsed.data.approval_id,
+      reason: parsed.data.reason,
+    });
+    try {
+      const response = await fetch(`${creditsApiBase}/credits/support/replace`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-BrainDrive-Support-Token": supportToken,
+        },
+        body: JSON.stringify({
+          approval_id: parsed.data.approval_id,
+          reason: parsed.data.reason,
+        }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!response.ok || typeof payload.api_key !== "string" || payload.api_key.trim().length === 0) {
+        reply.code(response.status === 401 || response.status === 403 ? 403 : 502).send({
+          error: "Support replacement could not be completed",
+          code: response.status === 401 || response.status === 403
+            ? "support_replacement_denied"
+            : "support_replacement_unavailable",
+        });
+        return;
+      }
+
+      const currentPreferences = await loadLivePreferences();
+      const secretRef = resolveBrainDriveModelsSecretRef(currentPreferences);
+      await saveGatewayVaultSecret(secretRef, payload.api_key);
+      const now = new Date().toISOString();
+      await saveBrainDriveModelsProvisioningPreferences({
+        ...currentPreferences,
+        provider_credentials: {
+          ...(currentPreferences.provider_credentials ?? {}),
+          [BRAINDRIVE_MODELS_PROVIDER_ID]: {
+            mode: "secret_ref",
+            secret_ref: secretRef,
+            required: true,
+          },
+        },
+        braindrive_models_key: {
+          ...(currentPreferences.braindrive_models_key ?? {}),
+          ...(typeof payload.key_id === "string" ? { key_id: payload.key_id } : {}),
+          ...(typeof payload.key_hash === "string" ? { key_hash: payload.key_hash } : {}),
+          masked_key: `${payload.api_key.slice(0, 4)}…${payload.api_key.slice(-4)}`,
+          status: "ready",
+          checkout_pending: false,
+          last_attempt_at: now,
+          last_error: null,
+        },
+      });
+      auditLogRequired("credits.support_replacement_completed", {
+        approval_id: parsed.data.approval_id,
+        old_credential_revoked: payload.old_key_revoked === true,
+        audit_id: typeof payload.audit_id === "string" ? payload.audit_id : null,
+      });
+      reply.send({
+        replaced: true,
+        old_credential_revoked: payload.old_key_revoked === true,
+        balance: typeof payload.balance === "object" && payload.balance !== null ? payload.balance : null,
+        audit_id: typeof payload.audit_id === "string" ? payload.audit_id : null,
+      });
+    } catch {
+      reply.code(502).send({ error: "Support replacement unavailable", code: "support_replacement_unavailable" });
+    }
+  });
+
+  app.get("/credits/diagnostics", async (_request, reply) => {
+    const unavailable = (statusCode: number, errorCode: string, message: string) => {
+      reply.code(statusCode).send({
+        client_alias: configuredModelsAlias,
+        backing_route: null,
+        provider: configuredModelsProvider,
+        configuration_source: "adapter_config",
+        process_start_time: GATEWAY_PROCESS_STARTED_AT,
+        live_vs_disk_match: null,
+        verified: false,
+        error_code: errorCode,
+        error: message,
+      });
+    };
+
+    try {
+      const preferences = await loadLivePreferences();
+      const secretRef = resolveBrainDriveModelsSecretRef(preferences);
+      const apiKey = (await loadGatewayVaultSecret(secretRef))?.trim();
+      if (!apiKey) {
+        unavailable(404, "diagnostics_credential_unavailable", "Live BrainDrive Models diagnostics are unavailable");
+        return;
+      }
+
+      const response = await fetchCreditsStatus(`${creditsApiBase}/credits/diagnostics`, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+      });
+      if (!response.ok) {
+        unavailable(
+          response.status === 404 ? 404 : 503,
+          "diagnostics_unavailable",
+          "Live BrainDrive Models diagnostics are unavailable"
+        );
+        return;
+      }
+
+      const payload = await parseModelsDiagnosticsResponse(response);
+      if (!payload) {
+        unavailable(503, "diagnostics_invalid", "Live diagnostics returned an incomplete response");
+        return;
+      }
+
+      const expected = {
+        clientAlias: configuredModelsAlias,
+        provider: configuredModelsProvider,
+        model: configuredModelsAlias,
+      };
+      const liveValuesPresent =
+        payload.clientAlias !== null && payload.provider !== null && payload.model !== null;
+      const computedMatch = liveValuesPresent
+        ? payload.clientAlias === expected.clientAlias &&
+          payload.provider === expected.provider &&
+          payload.model === expected.model
+        : null;
+      const liveVsDiskMatch =
+        payload.liveVsDiskMatch !== null ? payload.liveVsDiskMatch && computedMatch !== false : computedMatch;
+
+      reply.send({
+        client_alias: payload.clientAlias ?? configuredModelsAlias,
+        backing_route: payload.backingRoute,
+        provider: payload.provider,
+        model: payload.model,
+        configuration_source: payload.configurationSource,
+        process_start_time: payload.processStartTime,
+        live_vs_disk_match: liveVsDiskMatch,
+        verified: payload.verified === true && liveVsDiskMatch !== false,
+        ...(payload.verificationId ? { verification_id: payload.verificationId } : {}),
+        ...(payload.error ? { error: payload.error } : {}),
+      });
+    } catch {
+      unavailable(503, "diagnostics_unavailable", "Live BrainDrive Models diagnostics are unavailable");
+    }
+  });
+
+  app.get("/credits/deployment", async (_request, reply) => {
+    const configuredPath = process.env.BRAINDRIVE_MODELS_DEPLOYMENT_RECORD?.trim();
+    if (!configuredPath) {
+      reply.code(404).send({ verified: false, error_code: "deployment_record_unavailable" });
+      return;
+    }
+
+    const recordPath = path.isAbsolute(configuredPath)
+      ? configuredPath
+      : path.resolve(rootDir, configuredPath);
+    try {
+      const record = JSON.parse(await readFile(recordPath, "utf8")) as unknown;
+      const safeRecord = sanitizeModelsDeploymentRecord(record);
+      if (!safeRecord) {
+        reply.code(404).send({ verified: false, error_code: "deployment_record_invalid" });
+        return;
+      }
+      reply.send({
+        verified: safeRecord.verification_status === "verified",
+        record: safeRecord,
+      });
+    } catch {
+      reply.code(404).send({ verified: false, error_code: "deployment_record_unavailable" });
+    }
+  });
+
+  type EntitlementOperation = {
+    operationId: string;
+    status: "pending" | "completed";
+    appliedCents?: number;
+  };
+
+  const parseEntitlementOperation = (value: unknown): EntitlementOperation | null => {
+    if (!value || typeof value !== "object") {
+      return null;
+    }
+    const record = value as Record<string, unknown>;
+    const operationId = typeof record.operation_id === "string" ? record.operation_id.trim() : "";
+    const status = record.status === "pending" || record.status === "completed" ? record.status : null;
+    const appliedCents =
+      typeof record.applied_cents === "number" &&
+      Number.isSafeInteger(record.applied_cents) &&
+      record.applied_cents >= 0
+        ? record.applied_cents
+        : undefined;
+    if (!operationId || operationId.length > 128 || !status || (status === "completed" && appliedCents === undefined)) {
+      return null;
+    }
+    return { operationId, status, ...(appliedCents !== undefined ? { appliedCents } : {}) };
+  };
+
+  const saveEntitlementOperation = async (
+    operation: EntitlementOperation,
+    status: "pending" | "completed" | "partial_success",
+    lastError: string | null = null,
+    providerActivationRevisionAtStart?: number
+  ): Promise<Preferences> => {
+    return withProviderIntentMutation(async () => {
+      const preferences = await loadLivePreferences();
+      const capturedRevision =
+        providerActivationRevisionAtStart ??
+        preferences.braindrive_models_entitlement?.provider_activation_revision_at_start;
+      const nextPreferences: Preferences = {
+        ...preferences,
+        braindrive_models_entitlement: {
+          operation_id: operation.operationId,
+          status,
+          ...(operation.appliedCents !== undefined ? { applied_cents: operation.appliedCents } : {}),
+          ...(capturedRevision !== undefined
+            ? { provider_activation_revision_at_start: capturedRevision }
+            : {}),
+          last_attempt_at: new Date().toISOString(),
+          last_error: lastError,
+        },
+      };
+      await saveLivePreferences(nextPreferences);
+      return nextPreferences;
+    });
+  };
+
+  const applyEntitlementProviderActivation = async (
+    operationId: string,
+    claimState: "completed" | "partial_success"
+  ): Promise<Preferences> =>
+    withProviderIntentMutation(async () => {
+      const currentPreferences = await loadLivePreferences();
+      const previousProfile = currentPreferences.active_provider_profile;
+      const currentRevision = normalizeProviderActivationRevision(
+        currentPreferences.provider_activation_revision
+      );
+      const capturedRevision =
+        currentPreferences.braindrive_models_entitlement
+          ?.provider_activation_revision_at_start;
+      const activation = decideClaimProviderActivation({
+        currentProviderProfile: previousProfile,
+        currentRevision,
+        revisionAtClaimStart: capturedRevision,
+        targetProviderProfile: BRAINDRIVE_MODELS_PROVIDER_ID,
+      });
+
+      let resultingPreferences = currentPreferences;
+      if (activation.shouldPersist) {
+        resultingPreferences = {
+          ...currentPreferences,
+          active_provider_profile: BRAINDRIVE_MODELS_PROVIDER_ID,
+          provider_activation_revision: activation.providerActivationRevision,
+        };
+        const effectiveModel =
+          resultingPreferences.provider_default_models?.[BRAINDRIVE_MODELS_PROVIDER_ID] ??
+          adapterConfig.provider_profiles?.[BRAINDRIVE_MODELS_PROVIDER_ID]?.model;
+        if (effectiveModel) {
+          resultingPreferences.default_model = effectiveModel;
+        }
+        try {
+          await saveLivePreferences(resultingPreferences);
+        } catch {
+          auditLog("credits.entitlement_provider_activation", {
+            source: "email_credit_claim",
+            operation_id: operationId,
+            claim_state: claimState,
+            previous_profile: previousProfile ?? null,
+            target_profile: BRAINDRIVE_MODELS_PROVIDER_ID,
+            resulting_profile: previousProfile ?? null,
+            captured_revision: capturedRevision ?? null,
+            current_revision: currentRevision,
+            resulting_revision: currentRevision,
+            decision: "failed",
+            error_code: "provider_activation_failed",
+          });
+          throw new Error("provider_activation_failed");
+        }
+      }
+
+      auditLog("credits.entitlement_provider_activation", {
+        source: "email_credit_claim",
+        operation_id: operationId,
+        claim_state: claimState,
+        previous_profile: previousProfile ?? null,
+        target_profile: BRAINDRIVE_MODELS_PROVIDER_ID,
+        resulting_profile: resultingPreferences.active_provider_profile ?? null,
+        captured_revision: capturedRevision ?? null,
+        current_revision: currentRevision,
+        resulting_revision: normalizeProviderActivationRevision(
+          resultingPreferences.provider_activation_revision
+        ),
+        decision: activation.decision,
+        error_code: null,
+      });
+      return resultingPreferences;
+    });
+
+  const loadEntitlementBalance = async (apiKey: string): Promise<Record<string, unknown> | null> => {
+    const response = await fetch(`${creditsApiBase}/credits/status`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!response.ok) {
+      return null;
+    }
+    const data = (await response.json()) as Record<string, unknown>;
+    const remainingUsd = numberFromUnknown(data.remaining_usd);
+    const totalPurchasedUsd = numberFromUnknown(data.total_purchased_usd);
+    const totalSpentUsd = numberFromUnknown(data.total_spent_usd);
+    return {
+      remaining_usd: remainingUsd,
+      total_purchased_usd: totalPurchasedUsd,
+      total_spent_usd: totalSpentUsd,
+      key_valid: true,
+      purchase_status: remainingUsd > 0 || totalPurchasedUsd > 0 ? "ready" : "zero_balance",
+    };
+  };
+
+  const entitlementError = (
+    reply: FastifyReply,
+    status: number,
+    code: string,
+    message: string
+  ) => {
+    reply.code(status).send({ error: message, code });
+  };
+
+  const refreshEntitlementOperation = async (
+    preferences: Preferences
+  ): Promise<
+    | { ok: true; statusCode: 200 | 202; payload: Record<string, unknown> }
+    | { ok: false; statusCode: number; code: string; message: string }
+  > => {
+    const saved = preferences.braindrive_models_entitlement;
+    const operationId = saved?.operation_id?.trim();
+    if (!operationId || operationId.length > 128) {
+      return { ok: false, statusCode: 404, code: "no_claim_operation", message: "No email credit claim is in progress" };
+    }
+
+    if (
+      saved &&
+      (saved.status === "completed" || saved.status === "partial_success") &&
+      saved.applied_cents !== undefined
+    ) {
+      const existingKey = await loadGatewayVaultSecret(resolveBrainDriveModelsSecretRef(preferences));
+      if (!existingKey?.trim()) {
+        return { ok: false, statusCode: 409, code: "key_repair_required", message: "BrainDrive Models key needs repair" };
+      }
+      const operation: EntitlementOperation = {
+        operationId,
+        status: "completed",
+        appliedCents: saved.applied_cents,
+      };
+      const balance = await loadEntitlementBalance(existingKey.trim());
+      if (!balance) {
+        await saveEntitlementOperation(
+          operation,
+          "partial_success",
+          "balance_refresh_unavailable",
+          saved.provider_activation_revision_at_start
+        );
+        let finalPreferences;
+        try {
+          finalPreferences = await applyEntitlementProviderActivation(
+            operationId,
+            "partial_success"
+          );
+        } catch {
+          return {
+            ok: false,
+            statusCode: 500,
+            code: "provider_activation_failed",
+            message: "Unable to activate BrainDrive Models",
+          };
+        }
+        return {
+          ok: true,
+          statusCode: 200,
+          payload: {
+            state: "partial_success",
+            operation_id: operationId,
+            applied_cents: saved.applied_cents,
+            error_code: "balance_refresh_unavailable",
+            settings: buildSettingsPayload(adapterConfig, finalPreferences),
+          },
+        };
+      }
+      await saveEntitlementOperation(
+        operation,
+        "completed",
+        null,
+        saved.provider_activation_revision_at_start
+      );
+      let finalPreferences;
+      try {
+        finalPreferences = await applyEntitlementProviderActivation(operationId, "completed");
+      } catch {
+        return {
+          ok: false,
+          statusCode: 500,
+          code: "provider_activation_failed",
+          message: "Unable to activate BrainDrive Models",
+        };
+      }
+      return {
+        ok: true,
+        statusCode: 200,
+        payload: {
+          state: "completed",
+          operation_id: operationId,
+          applied_cents: saved.applied_cents,
+          balance,
+          settings: buildSettingsPayload(adapterConfig, finalPreferences),
+        },
+      };
+    }
+
+    let readiness;
+    try {
+      readiness = await ensureBrainDriveModelsClaimKey({
+        creditsApiBase,
+        preferences,
+        loadVaultSecret: loadGatewayVaultSecret,
+        saveVaultSecret: saveGatewayVaultSecret,
+        savePreferences: saveBrainDriveModelsProvisioningPreferences,
+      });
+    } catch (error) {
+      if (error instanceof BrainDriveModelsProvisioningError && error.code === "repair_required") {
+        return { ok: false, statusCode: 409, code: "key_repair_required", message: "BrainDrive Models key needs repair" };
+      }
+      return { ok: false, statusCode: 502, code: "key_preparation_failed", message: "Unable to prepare BrainDrive Models" };
+    }
+
+    const requestId = randomUUID();
+    const response = await fetch(
+      `${creditsApiBase}/credits/entitlements/operations/${encodeURIComponent(operationId)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${readiness.apiKey}`,
+          "X-Request-ID": requestId,
+          "X-Correlation-ID": requestId,
+        },
+      }
+    );
+    if (response.status === 401 || response.status === 403) {
+      await saveBrainDriveModelsProvisioningPreferences({
+        ...readiness.preferences,
+        braindrive_models_key: {
+          ...(readiness.preferences.braindrive_models_key ?? {}),
+          status: "repair_required",
+          checkout_pending: false,
+          last_attempt_at: new Date().toISOString(),
+          last_error: "invalid_existing_key",
+        },
+      });
+      return { ok: false, statusCode: 409, code: "key_repair_required", message: "BrainDrive Models key needs repair" };
+    }
+    if (!response.ok) {
+      const code = response.status === 429 ? "throttled" : "campaign_unavailable";
+      return {
+        ok: false,
+        statusCode: response.status === 429 ? 429 : 503,
+        code,
+        message: response.status === 429 ? "Please wait before refreshing" : "Email credit service is unavailable",
+      };
+    }
+
+    const operation = parseEntitlementOperation(await response.json());
+    if (!operation || operation.operationId !== operationId) {
+      return { ok: false, statusCode: 503, code: "campaign_unavailable", message: "Email credit service is unavailable" };
+    }
+    if (operation.status === "pending") {
+      await saveEntitlementOperation(
+        operation,
+        "pending",
+        null,
+        saved?.provider_activation_revision_at_start
+      );
+      return {
+        ok: true,
+        statusCode: 202,
+        payload: {
+          state: "pending",
+          operation_id: operation.operationId,
+          ...(operation.appliedCents !== undefined ? { applied_cents: operation.appliedCents } : {}),
+          error_code: "pending_reconciliation",
+        },
+      };
+    }
+
+    await saveEntitlementOperation(
+      operation,
+      "completed",
+      null,
+      saved?.provider_activation_revision_at_start
+    );
+    const balance = await loadEntitlementBalance(readiness.apiKey);
+    if (!balance) {
+      await saveEntitlementOperation(
+        operation,
+        "partial_success",
+        "balance_refresh_unavailable",
+        saved?.provider_activation_revision_at_start
+      );
+      let finalPreferences;
+      try {
+        finalPreferences = await applyEntitlementProviderActivation(
+          operation.operationId,
+          "partial_success"
+        );
+      } catch {
+        return {
+          ok: false,
+          statusCode: 500,
+          code: "provider_activation_failed",
+          message: "Unable to activate BrainDrive Models",
+        };
+      }
+      return {
+        ok: true,
+        statusCode: 200,
+        payload: {
+          state: "partial_success",
+          operation_id: operation.operationId,
+          applied_cents: operation.appliedCents,
+          error_code: "balance_refresh_unavailable",
+          settings: buildSettingsPayload(adapterConfig, finalPreferences),
+        },
+      };
+    }
+    let finalPreferences;
+    try {
+      finalPreferences = await applyEntitlementProviderActivation(
+        operation.operationId,
+        "completed"
+      );
+    } catch {
+      return {
+        ok: false,
+        statusCode: 500,
+        code: "provider_activation_failed",
+        message: "Unable to activate BrainDrive Models",
+      };
+    }
+    return {
+      ok: true,
+      statusCode: 200,
+      payload: {
+        state: "completed",
+        operation_id: operation.operationId,
+        applied_cents: operation.appliedCents,
+        balance,
+        settings: buildSettingsPayload(adapterConfig, finalPreferences),
+      },
+    };
+  };
+
+  app.get("/credits/entitlements/capability", async (_request, reply) => {
+    if (isManaged) {
+      return { available: false, version: null };
+    }
+    try {
+      const response = await fetch(`${creditsApiBase}/credits/entitlements/capability`);
+      if (!response.ok) {
+        return { available: false, version: null };
+      }
+      const data = (await response.json()) as Record<string, unknown>;
+      if (data.available !== true) {
+        return { available: false, version: null };
+      }
+      return { available: true, version: typeof data.version === "string" ? data.version : null };
+    } catch {
+      reply.code(200);
+      return { available: false, version: null };
+    }
+  });
+
+  app.post("/credits/entitlements/claim", async (request, reply) => {
+    const bodySchema = z.object({ email: z.string().trim().email().max(320) }).strict();
+    const parsed = bodySchema.safeParse(request.body);
+    if (!parsed.success || isSyntheticLocalEmail(parsed.success ? parsed.data.email : "")) {
+      entitlementError(reply, 400, "invalid_email", "Enter a valid email address");
+      return;
+    }
+    if (isManaged) {
+      entitlementError(reply, 404, "campaign_unavailable", "Email credit is unavailable");
+      return;
+    }
+
+    const initialPreferences = await loadLivePreferences();
+    const claimStartRevision = normalizeProviderActivationRevision(
+      initialPreferences.provider_activation_revision
+    );
+    const savedOperation = initialPreferences.braindrive_models_entitlement;
+    const hasUnfinishedOperation = Boolean(
+      savedOperation?.operation_id
+      && savedOperation.status !== "completed"
+      && savedOperation.status !== "partial_success"
+    );
+    if (hasUnfinishedOperation) {
+      const refreshed = await refreshEntitlementOperation(initialPreferences);
+      if (!refreshed.ok) {
+        entitlementError(reply, refreshed.statusCode, refreshed.code, refreshed.message);
+        return;
+      }
+      reply.code(refreshed.statusCode).send(refreshed.payload);
+      return;
+    }
+
+    let readiness;
+    try {
+      readiness = await ensureBrainDriveModelsClaimKey({
+        creditsApiBase,
+        preferences: initialPreferences,
+        loadVaultSecret: loadGatewayVaultSecret,
+        saveVaultSecret: saveGatewayVaultSecret,
+        savePreferences: saveBrainDriveModelsProvisioningPreferences,
+      });
+    } catch (error) {
+      if (error instanceof BrainDriveModelsProvisioningError) {
+        auditLog("credits.entitlement_key_unavailable", { code: error.code, status: error.status ?? null });
+        if (error.code === "repair_required") {
+          entitlementError(reply, 409, "key_repair_required", "BrainDrive Models key needs repair");
+          return;
+        }
+      }
+      entitlementError(reply, 502, "key_preparation_failed", "Unable to prepare BrainDrive Models");
+      return;
+    }
+
+    const requestId = randomUUID();
+    let response: Response;
+    try {
+      response = await fetch(`${creditsApiBase}/credits/entitlements/claim`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${readiness.apiKey}`,
+          "X-Request-ID": requestId,
+          "X-Correlation-ID": requestId,
+        },
+        body: JSON.stringify({
+          email: parsed.data.email,
+          install_public_id: readiness.installPublicId,
+        }),
+      });
+    } catch {
+      entitlementError(reply, 503, "campaign_unavailable", "Email credit service is unavailable");
+      return;
+    }
+
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        await saveBrainDriveModelsProvisioningPreferences({
+          ...readiness.preferences,
+          braindrive_models_key: {
+            ...(readiness.preferences.braindrive_models_key ?? {}),
+            status: "repair_required",
+            checkout_pending: false,
+            last_attempt_at: new Date().toISOString(),
+            last_error: "invalid_existing_key",
+          },
+        });
+        entitlementError(reply, 409, "key_repair_required", "BrainDrive Models key needs repair");
+      } else if (response.status === 422) {
+        entitlementError(reply, 400, "invalid_email", "Enter a valid email address");
+      } else if (response.status === 404) {
+        entitlementError(reply, 404, "no_available_credit", "No available email credit was found");
+      } else if (response.status === 429) {
+        entitlementError(reply, 429, "throttled", "Please wait before trying again");
+      } else {
+        entitlementError(reply, 503, "campaign_unavailable", "Email credit service is unavailable");
+      }
+      return;
+    }
+
+    const operation = parseEntitlementOperation(await response.json());
+    if (!operation) {
+      entitlementError(reply, 503, "campaign_unavailable", "Email credit service is unavailable");
+      return;
+    }
+    if (operation.status === "pending") {
+      await saveEntitlementOperation(operation, "pending", null, claimStartRevision);
+      reply.code(202).send({
+        state: "pending",
+        operation_id: operation.operationId,
+        ...(operation.appliedCents !== undefined ? { applied_cents: operation.appliedCents } : {}),
+        error_code: "pending_reconciliation",
+      });
+      return;
+    }
+
+    await saveEntitlementOperation(operation, "completed", null, claimStartRevision);
+    const balance = await loadEntitlementBalance(readiness.apiKey);
+    if (!balance) {
+      await saveEntitlementOperation(
+        operation,
+        "partial_success",
+        "balance_refresh_unavailable",
+        claimStartRevision
+      );
+      let finalPreferences;
+      try {
+        finalPreferences = await applyEntitlementProviderActivation(
+          operation.operationId,
+          "partial_success"
+        );
+      } catch {
+        entitlementError(
+          reply,
+          500,
+          "provider_activation_failed",
+          "Unable to activate BrainDrive Models"
+        );
+        return;
+      }
+      reply.send({
+        state: "partial_success",
+        operation_id: operation.operationId,
+        applied_cents: operation.appliedCents,
+        error_code: "balance_refresh_unavailable",
+        settings: buildSettingsPayload(adapterConfig, finalPreferences),
+      });
+      return;
+    }
+    let finalPreferences;
+    try {
+      finalPreferences = await applyEntitlementProviderActivation(
+        operation.operationId,
+        "completed"
+      );
+    } catch {
+      entitlementError(
+        reply,
+        500,
+        "provider_activation_failed",
+        "Unable to activate BrainDrive Models"
+      );
+      return;
+    }
+    reply.send({
+      state: "completed",
+      operation_id: operation.operationId,
+      applied_cents: operation.appliedCents,
+      balance,
+      settings: buildSettingsPayload(adapterConfig, finalPreferences),
+    });
+  });
+
+  app.get("/credits/entitlements/status", async (_request, reply) => {
+    if (isManaged) {
+      entitlementError(reply, 404, "campaign_unavailable", "Email credit is unavailable");
+      return;
+    }
+    const refreshed = await refreshEntitlementOperation(await loadLivePreferences());
+    if (!refreshed.ok) {
+      entitlementError(reply, refreshed.statusCode, refreshed.code, refreshed.message);
+      return;
+    }
+    reply.code(refreshed.statusCode).send(refreshed.payload);
+  });
+
   app.post("/credits/checkout", async (request, reply) => {
     const bodySchema = z.object({
-      amount: z.number().min(1),
+      amount: z.number().min(5),
       email: z.string().email(),
     });
     const parsed = bodySchema.safeParse(request.body);
     if (!parsed.success) {
-      reply.code(400).send({ error: "Invalid request: amount must be >= 1 and a valid email is required" });
+      reply.code(400).send({ error: "Invalid request: amount must be >= 5 and a valid email is required" });
       return;
     }
     if (isSyntheticLocalEmail(parsed.data.email)) {
       reply.code(400).send({ error: "Invalid request: a deliverable checkout email is required" });
       return;
     }
+    const deadline = AbortSignal.timeout(CREDITS_CHECKOUT_TIMEOUT_MS);
+    let stage: "prepare_key" | "create_session" = "prepare_key";
+    const startedAt = performance.now();
     try {
       const checkoutKey = await ensureBrainDriveModelsCheckoutKey({
         creditsApiBase,
+        signal: deadline,
         preferences: await loadLivePreferences(),
         loadVaultSecret: loadGatewayVaultSecret,
         saveVaultSecret: saveGatewayVaultSecret,
-        savePreferences: saveLivePreferences,
+        savePreferences: saveBrainDriveModelsProvisioningPreferences,
       });
+      stage = "create_session";
       const resp = await fetch(`${creditsApiBase}/credits/checkout`, {
         method: "POST",
+        signal: deadline,
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${checkoutKey.apiKey}`,
@@ -1184,12 +2622,47 @@ export async function buildServer(rootDir = process.cwd()) {
         body: JSON.stringify({ amount: parsed.data.amount, email: parsed.data.email }),
       });
       if (!resp.ok) {
-        reply.code(resp.status).send({ error: "Checkout service unavailable" });
+        const failure = await readHostedCheckoutFailure(resp);
+        deadline.throwIfAborted();
+        auditLog("credits.checkout", { stage, status: resp.status, code: failure.code, elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(failure.status).send({ error: failure.message, code: failure.code });
         return;
       }
       const data = (await resp.json()) as Record<string, unknown>;
-      return { ...data, purchase_status: "activating" };
+      const checkoutUrl = typeof data.checkout_url === "string" ? data.checkout_url : "";
+      if (!isHostedCheckoutUrl(checkoutUrl)) {
+        auditLog("credits.checkout", { stage, status: 502, code: "checkout_invalid_link", elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(502).send({ error: "Checkout returned an unexpected payment link", code: "checkout_invalid_link" });
+        return;
+      }
+      const keyStillCurrent = await withProviderIntentMutation(async () => {
+        const latestPreferences = await loadLivePreferences();
+        const secretRef = resolveBrainDriveModelsSecretRef(latestPreferences);
+        const currentKey = await loadGatewayVaultSecret(secretRef);
+        if (currentKey?.trim() !== checkoutKey.apiKey) return false;
+        await saveLivePreferences({
+          ...latestPreferences,
+          braindrive_models_key: {
+            ...latestPreferences.braindrive_models_key,
+            checkout_pending: true,
+            last_attempt_at: new Date().toISOString(),
+          },
+        }).catch(() => auditLog("credits.checkout_metadata_unavailable", { stage }));
+        return true;
+      });
+      if (!keyStillCurrent) {
+        auditLog("credits.checkout", { stage, status: 409, code: "checkout_key_changed", elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(409).send({ error: "The BrainDrive Models key changed during checkout preparation", code: "checkout_key_changed" });
+        return;
+      }
+      auditLog("credits.checkout", { stage, status: 200, elapsed_ms: Math.round(performance.now() - startedAt) });
+      return { checkout_url: checkoutUrl, purchase_status: "activating" };
     } catch (error) {
+      if (deadline.aborted) {
+        auditLog("credits.checkout", { stage, status: 504, code: "checkout_timeout", elapsed_ms: Math.round(performance.now() - startedAt) });
+        reply.code(504).send({ error: "Checkout preparation timed out", code: "checkout_timeout" });
+        return;
+      }
       if (error instanceof BrainDriveModelsProvisioningError) {
         auditLog("credits.checkout_key_unavailable", {
           code: error.code,
@@ -1208,7 +2681,8 @@ export async function buildServer(rootDir = process.cwd()) {
         });
         return;
       }
-      reply.code(502).send({ error: "Checkout service unreachable" });
+      auditLog("credits.checkout", { stage, status: 502, code: "checkout_unavailable", elapsed_ms: Math.round(performance.now() - startedAt) });
+      reply.code(502).send({ error: "Checkout service unreachable", code: "checkout_unavailable" });
     }
   });
 
@@ -1223,50 +2697,45 @@ export async function buildServer(rootDir = process.cwd()) {
     return { content };
   });
 
-  app.put("/profile", async (request) => {
+  app.put("/profile", async (request, reply) => {
     authorize(request.authContext, "memory_access");
     const body = request.body as { content?: string };
     if (typeof body?.content !== "string") {
       throw new Error("Invalid request body");
     }
-    const profileDir = path.join(runtimeConfig.memory_root, "me");
-    const profilePath = path.join(profileDir, "profile.md");
-    const { mkdir, writeFile: writeFileAsync } = await import("node:fs/promises");
-    await mkdir(profileDir, { recursive: true });
-    await writeFileAsync(profilePath, body.content, "utf8");
-    await commitMemoryChange(runtimeConfig.memory_root, "Update owner profile via UI").catch(() => {});
+    const memoryRoot = runtimeConfig.memory_root;
+    const profilePath = path.join(memoryRoot, "me", "profile.md");
+    const content = Buffer.from(body.content);
+    try {
+      await withWorkFileLock(memoryRoot, profilePath, async () => {
+        const before = await readExistingFile(profilePath);
+        const previous = before && await stat(profilePath);
+        await writeMemoryFileAtomically(profilePath, content, { mode: previous ? previous.mode & 0o777 : undefined });
+        await recordWorkFileChange(memoryRoot, profilePath, before, content, "Update owner profile via UI", previous || undefined);
+      });
+    } catch (error) {
+      if (error instanceof WorkFileConflictError || error instanceof WorkFileHistoryError) {
+        return reply.code(error instanceof WorkFileConflictError ? 409 : 503).send({ error: error.message });
+      }
+      throw error;
+    }
     return { ok: true };
   });
 
   app.get("/agent", async (request, reply) => {
     authorize(request.authContext, "memory_access");
     const managedPath = path.join(runtimeConfig.memory_root, "AGENT.md");
-    const overlayPath = path.join(runtimeConfig.memory_root, "AGENT-user.md");
     if (!existsSync(managedPath)) {
       reply.code(404).send({ error: "Agent not found" });
       return;
     }
 
     const managedContent = await readFile(managedPath, "utf8");
-    const overlayContent = existsSync(overlayPath) ? await readFile(overlayPath, "utf8") : null;
+    const pagesIndex = await readYourPages(runtimeConfig.memory_root);
     return {
       managed_content: managedContent,
-      overlay_content: overlayContent,
+      ...(pagesIndex === null ? {} : { pages_index: pagesIndex }),
     };
-  });
-
-  app.put("/agent", async (request, reply) => {
-    authorize(request.authContext, "memory_access");
-    const parsed = rootAgentUpdateSchema.safeParse(request.body);
-    if (!parsed.success) {
-      sendInvalidRequest(reply, "/agent", parsed.error.issues.length);
-      return;
-    }
-
-    const overlayPath = path.join(runtimeConfig.memory_root, "AGENT-user.md");
-    await writeFile(overlayPath, parsed.data.overlay_content, "utf8");
-    await commitMemoryChange(runtimeConfig.memory_root, "Update global agent overlay via UI").catch(() => {});
-    return { ok: true };
   });
 
   app.get("/settings", async (request) => {
@@ -1547,60 +3016,170 @@ export async function buildServer(rootDir = process.cwd()) {
     }
 
     const body = parsed.data;
-    const currentPreferences = await loadLivePreferences();
-    const nextPreferences = { ...currentPreferences };
-
-    if (body.default_model !== undefined) {
-      nextPreferences.default_model = body.default_model;
-      const activeProfile =
-        (body.active_provider_profile ?? nextPreferences.active_provider_profile) ||
-        adapterConfig.default_provider_profile ||
-        listProviderProfiles(adapterConfig)[0]?.id;
-      if (activeProfile) {
-        const models = { ...nextPreferences.provider_default_models };
-        models[activeProfile] = body.default_model;
-        nextPreferences.provider_default_models = models;
+    if (body.active_provider_profile !== undefined) {
+      if (
+        body.active_provider_profile !== null &&
+        !isKnownProviderProfile(adapterConfig, body.active_provider_profile)
+      ) {
+        sendInvalidRequest(reply, "/settings", 1);
+        return;
       }
     }
 
-    if (body.active_provider_profile !== undefined) {
-      if (body.active_provider_profile === null) {
-        delete nextPreferences.active_provider_profile;
-      } else if (!isKnownProviderProfile(adapterConfig, body.active_provider_profile)) {
-        sendInvalidRequest(reply, "/settings", 1);
-        return;
-      } else {
-        nextPreferences.active_provider_profile = body.active_provider_profile;
-        // When switching providers, sync default_model to the new provider's
-        // per-provider default so display stays consistent. Model IDs are
-        // provider-specific — the global default_model should reflect the
-        // active provider's selection.
-        if (body.default_model === undefined) {
-          const newProviderModel = nextPreferences.provider_default_models?.[body.active_provider_profile];
-          const profileConfig = adapterConfig.provider_profiles?.[body.active_provider_profile];
-          const effectiveModel = newProviderModel ?? profileConfig?.model;
-          if (effectiveModel) {
-            nextPreferences.default_model = effectiveModel;
+    if (
+      body.provider_base_url !== undefined &&
+      !isKnownProviderProfile(adapterConfig, body.provider_base_url.provider_profile)
+    ) {
+      sendInvalidRequest(reply, "/settings", 1);
+      return;
+    }
+
+    const applySettingsUpdate = (currentPreferences: Preferences): Preferences => {
+      const nextPreferences: Preferences = { ...currentPreferences };
+      if (body.default_model !== undefined) {
+        nextPreferences.default_model = body.default_model;
+        const activeProfile =
+          (body.active_provider_profile ?? nextPreferences.active_provider_profile) ||
+          adapterConfig.default_provider_profile ||
+          listProviderProfiles(adapterConfig)[0]?.id;
+        if (activeProfile) {
+          const models = { ...nextPreferences.provider_default_models };
+          models[activeProfile] = body.default_model;
+          nextPreferences.provider_default_models = models;
+        }
+      }
+
+      if (body.active_provider_profile !== undefined) {
+        if (body.active_provider_profile === null) {
+          delete nextPreferences.active_provider_profile;
+        } else {
+          nextPreferences.active_provider_profile = body.active_provider_profile;
+          if (body.default_model === undefined) {
+            const newProviderModel =
+              nextPreferences.provider_default_models?.[body.active_provider_profile];
+            const profileConfig =
+              adapterConfig.provider_profiles?.[body.active_provider_profile];
+            const effectiveModel = newProviderModel ?? profileConfig?.model;
+            if (effectiveModel) {
+              nextPreferences.default_model = effectiveModel;
+            }
           }
         }
       }
-    }
 
-    if (body.provider_base_url !== undefined) {
-      const { provider_profile, base_url } = body.provider_base_url;
-      if (!isKnownProviderProfile(adapterConfig, provider_profile)) {
-        sendInvalidRequest(reply, "/settings", 1);
-        return;
+      if (body.provider_base_url !== undefined) {
+        const { provider_profile, base_url } = body.provider_base_url;
+        const profileConfig = resolveAdapterProfile(adapterConfig, provider_profile);
+        const urls = { ...nextPreferences.provider_base_urls };
+        urls[provider_profile] =
+          profileConfig.provider_id?.toLowerCase() === "ollama"
+            ? normalizeOllamaOpenAIBaseUrl(base_url)
+            : base_url;
+        nextPreferences.provider_base_urls = urls;
       }
-      const profileConfig = resolveAdapterProfile(adapterConfig, provider_profile);
-      const urls = { ...nextPreferences.provider_base_urls };
-      urls[provider_profile] =
-        profileConfig.provider_id?.toLowerCase() === "ollama" ? normalizeOllamaOpenAIBaseUrl(base_url) : base_url;
-      nextPreferences.provider_base_urls = urls;
+      return nextPreferences;
+    };
+
+    if (body.active_provider_profile === undefined) {
+      try {
+        const nextPreferences = await withProviderIntentMutation(async () => {
+          const current = await readPreferencesSnapshot(runtimeConfig.memory_root);
+          const next = applySettingsUpdate(current.preferences);
+          await saveLivePreferences(next, { expected: current.raw, message: "Update model settings" });
+          return next;
+        });
+        reply.send(buildSettingsPayload(adapterConfig, nextPreferences));
+      } catch (error) {
+        if (error instanceof ToolExecutionFailure) {
+          return reply.code(409).send({ error: error.message, code: "settings_changed" });
+        }
+        if (error instanceof WorkFileHistoryError) {
+          return reply.code(503).send({ error: error.message, code: "settings_history_unavailable" });
+        }
+        throw error;
+      }
+      return;
     }
 
-    await saveLivePreferences(nextPreferences);
-    reply.send(buildSettingsPayload(adapterConfig, nextPreferences));
+    const targetProfile = body.active_provider_profile ?? undefined;
+    const activationResult = await withProviderIntentMutation(async () => {
+      const { raw, preferences: currentPreferences } = await readPreferencesSnapshot(runtimeConfig.memory_root);
+      if (targetProfile) {
+        const readiness = await checkProviderSelection(currentPreferences, targetProfile);
+        if (!readiness.allowed) {
+          auditLog("settings.provider_activation_rejected", {
+            actor_id: request.authContext.actorId,
+            source: "explicit",
+            target_profile: targetProfile,
+            current_profile: currentPreferences.active_provider_profile ?? null,
+            current_revision: normalizeProviderActivationRevision(
+              currentPreferences.provider_activation_revision
+            ),
+            decision: "rejected",
+            readiness: readiness.source,
+            error_code: "provider_not_ready",
+          });
+          return { kind: "not_ready" as const };
+        }
+      }
+
+      const activation = decideExplicitProviderActivation({
+        currentProviderProfile: currentPreferences.active_provider_profile,
+        currentRevision: currentPreferences.provider_activation_revision,
+        targetProviderProfile: targetProfile,
+      });
+      const nextPreferences = applySettingsUpdate(currentPreferences);
+      nextPreferences.provider_activation_revision =
+        activation.providerActivationRevision;
+      try {
+        await saveLivePreferences(nextPreferences, { expected: raw, message: "Update model settings" });
+      } catch (error) {
+        auditLog("settings.provider_activation_rejected", {
+          actor_id: request.authContext.actorId,
+          source: "explicit",
+          target_profile: targetProfile ?? null,
+          current_profile: currentPreferences.active_provider_profile ?? null,
+          current_revision: activation.previousProviderActivationRevision,
+          decision: "rejected",
+          readiness: targetProfile ? "ready" : "not_applicable",
+          error_code: "provider_activation_failed",
+        });
+        return { kind: "save_failed" as const, error };
+      }
+      auditLog("settings.provider_activation_completed", {
+        actor_id: request.authContext.actorId,
+        source: "explicit",
+        previous_profile: activation.previousProviderProfile ?? null,
+        target_profile: targetProfile ?? null,
+        resulting_profile: nextPreferences.active_provider_profile ?? null,
+        previous_revision: activation.previousProviderActivationRevision,
+        resulting_revision: activation.providerActivationRevision,
+        decision: activation.decision,
+      });
+      return { kind: "completed" as const, preferences: nextPreferences };
+    });
+
+    if (activationResult.kind === "not_ready") {
+      reply.code(409).send({
+        error: "Configure this provider before activating it",
+        code: "provider_not_ready",
+      });
+      return;
+    }
+    if (activationResult.kind === "save_failed") {
+      if (activationResult.error instanceof ToolExecutionFailure) {
+        return reply.code(409).send({ error: activationResult.error.message, code: "settings_changed" });
+      }
+      if (activationResult.error instanceof WorkFileHistoryError) {
+        return reply.code(503).send({ error: activationResult.error.message, code: "settings_history_unavailable" });
+      }
+      reply.code(500).send({
+        error: "Unable to activate provider",
+        code: "provider_activation_failed",
+      });
+      return;
+    }
+    reply.send(buildSettingsPayload(adapterConfig, activationResult.preferences));
   });
 
   app.put("/settings/memory-backup", async (request, reply) => {
@@ -1709,16 +3288,18 @@ export async function buildServer(rootDir = process.cwd()) {
       sendInvalidRequest(reply, "/settings/memory-backup/restore", 1);
       return;
     }
-    if (migrationInProgress) {
-      reply.code(409).send({ error: "migration_in_progress" });
-      return;
-    }
+    const lock = await acquireMigrationLock();
+    if (lock !== "acquired") return sendRestoreConflict(reply, lock);
 
-    migrationInProgress = true;
     try {
       const result = await restoreMemoryBackup(runtimeConfig.memory_root, currentPreferences, {
         targetCommit: parsed.data.target_commit,
+        validateMemory: (stagedRoot) => prepareRestoredExperts(stagedRoot, bundledExperts),
       });
+      experts.invalidateReviews();
+      await experts.refreshBundledWelcomes();
+      authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });
+      if (localJwtAuthService) await localJwtAuthService.invalidateRestoredSessions();
       const refreshedPreferences = await loadLivePreferences();
       auditLog("settings.memory_backup_restore", {
         actor_id: request.authContext.actorId,
@@ -1729,7 +3310,6 @@ export async function buildServer(rootDir = process.cwd()) {
       });
       let logoutRequired = false;
       if (localJwtAuthService) {
-        await localJwtAuthService.logout();
         reply.header("set-cookie", serializeRefreshCookieClear(isSecureRequest(request)));
         logoutRequired = true;
       }
@@ -1748,8 +3328,69 @@ export async function buildServer(rootDir = process.cwd()) {
         error: safeMessage,
       });
     } finally {
-      migrationInProgress = false;
+      await releaseMigrationLock();
     }
+  });
+
+  app.delete("/settings/credentials", async (request, reply) => {
+    authorize(request.authContext, "administration");
+    const parsed = settingsCredentialsDeleteSchema.safeParse(request.body);
+    if (!parsed.success) {
+      sendInvalidRequest(reply, "/settings/credentials", parsed.error.issues.length);
+      return;
+    }
+
+    if (!isKnownProviderProfile(adapterConfig, parsed.data.provider_profile)) {
+      sendInvalidRequest(reply, "/settings/credentials", 1);
+      return;
+    }
+
+    const currentPreferences = await loadLivePreferences();
+    const selectedProfile = resolveAdapterProfile(adapterConfig, parsed.data.provider_profile);
+    const providerId = selectedProfile.provider_id ?? parsed.data.provider_profile;
+    const currentCredential = currentPreferences.provider_credentials?.[providerId];
+    const secretRef = currentCredential?.mode === "secret_ref" ? currentCredential.secret_ref : undefined;
+
+    // Remove the encrypted value before removing its preference reference. If
+    // persistence fails afterward, the provider remains unusable rather than
+    // leaving a readable credential behind.
+    if (secretRef) {
+      await deleteVaultSecret(secretRef);
+    }
+
+    const providerCredentials = { ...(currentPreferences.provider_credentials ?? {}) };
+    delete providerCredentials[providerId];
+    const savedPreferences: Preferences = {
+      ...currentPreferences,
+      provider_credentials: providerCredentials,
+    };
+    if (providerId === BRAINDRIVE_MODELS_PROVIDER_ID) {
+      delete savedPreferences.braindrive_models_key;
+    }
+
+    try {
+      await saveLivePreferences(savedPreferences);
+    } catch {
+      reply.code(500).send({
+        error: "Unable to remove provider credential",
+        code: "provider_credential_removal_failed",
+      });
+      return;
+    }
+
+    auditLog("settings.credentials_removed", {
+      actor_id: request.authContext.actorId,
+      provider_profile: parsed.data.provider_profile,
+      provider_id: providerId,
+      had_secret_ref: Boolean(secretRef),
+      active_provider: currentPreferences.active_provider_profile === parsed.data.provider_profile,
+    });
+
+    const onboardingStatus = await buildOnboardingStatusPayload(adapterConfig, savedPreferences);
+    reply.send({
+      settings: buildSettingsPayload(adapterConfig, savedPreferences),
+      onboarding: onboardingStatus,
+    });
   });
 
   app.put("/settings/credentials", async (request, reply) => {
@@ -1871,12 +3512,84 @@ export async function buildServer(rootDir = process.cwd()) {
       }
     }
 
+    const credentialPreference = nextPreferences.provider_credentials![providerId];
+    let savedPreferences: Preferences;
     if (shouldSetActiveProvider) {
-      nextPreferences.active_provider_profile = body.provider_profile;
+      try {
+        savedPreferences = await withProviderIntentMutation(async () => {
+          const latestPreferences = await loadLivePreferences();
+          const activation = decideExplicitProviderActivation({
+            currentProviderProfile: latestPreferences.active_provider_profile,
+            currentRevision: latestPreferences.provider_activation_revision,
+            targetProviderProfile: body.provider_profile,
+          });
+          const activatedPreferences: Preferences = {
+            ...latestPreferences,
+            provider_credentials: {
+              ...(latestPreferences.provider_credentials ?? {}),
+              [providerId]: credentialPreference,
+            },
+            secret_resolution:
+              latestPreferences.secret_resolution ?? { on_missing: "fail_closed" },
+            active_provider_profile: body.provider_profile,
+            provider_activation_revision: activation.providerActivationRevision,
+          };
+          const effectiveModel =
+            activatedPreferences.provider_default_models?.[body.provider_profile] ??
+            adapterConfig.provider_profiles?.[body.provider_profile]?.model;
+          if (effectiveModel) {
+            activatedPreferences.default_model = effectiveModel;
+          }
+          await saveLivePreferences(activatedPreferences);
+          auditLog("settings.provider_activation_completed", {
+            actor_id: request.authContext.actorId,
+            source: "credential_save",
+            previous_profile: activation.previousProviderProfile ?? null,
+            target_profile: body.provider_profile,
+            resulting_profile: activatedPreferences.active_provider_profile,
+            previous_revision: activation.previousProviderActivationRevision,
+            resulting_revision: activation.providerActivationRevision,
+            decision: activation.decision,
+          });
+          return activatedPreferences;
+        });
+      } catch {
+        auditLog("settings.provider_activation_rejected", {
+          actor_id: request.authContext.actorId,
+          source: "credential_save",
+          target_profile: body.provider_profile,
+          current_profile: currentPreferences.active_provider_profile ?? null,
+          current_revision: normalizeProviderActivationRevision(
+            currentPreferences.provider_activation_revision
+          ),
+          decision: "rejected",
+          readiness: "credential_persisted",
+          error_code: "provider_activation_failed",
+        });
+        reply.code(500).send({
+          error: "Unable to activate provider",
+          code: "provider_activation_failed",
+        });
+        return;
+      }
+    } else {
+      const latestPreferences = await loadLivePreferences();
+      savedPreferences = {
+        ...latestPreferences,
+        provider_credentials: {
+          ...(latestPreferences.provider_credentials ?? {}),
+          [providerId]: credentialPreference,
+        },
+        secret_resolution:
+          latestPreferences.secret_resolution ?? { on_missing: "fail_closed" },
+      };
+      await saveLivePreferences(savedPreferences);
     }
 
-    await saveLivePreferences(nextPreferences);
-    const onboardingStatus = await buildOnboardingStatusPayload(adapterConfig, nextPreferences);
+    const onboardingStatus = await buildOnboardingStatusPayload(
+      adapterConfig,
+      savedPreferences
+    );
     auditLog("settings.credentials_update", {
       provider_profile: body.provider_profile,
       provider_id: providerId,
@@ -1888,7 +3601,7 @@ export async function buildServer(rootDir = process.cwd()) {
     });
 
     reply.send({
-      settings: buildSettingsPayload(adapterConfig, nextPreferences),
+      settings: buildSettingsPayload(adapterConfig, savedPreferences),
       onboarding: onboardingStatus,
     });
   });
@@ -1980,21 +3693,21 @@ export async function buildServer(rootDir = process.cwd()) {
   app.get("/export", async (request, reply) => {
     authorize(request.authContext, "memory_access");
     authorize(request.authContext, "administration");
-    const result = await exportMemory(runtimeConfig.memory_root);
-    const fileName = path.basename(result.archive_path);
+    const download = await exportMemoryDownload(runtimeConfig.memory_root);
     reply.header("content-type", "application/gzip");
-    reply.header("content-disposition", `attachment; filename="${fileName}"`);
-    return reply.send(createReadStream(result.archive_path));
+    reply.header("content-disposition", `attachment; filename="${download.fileName}"`);
+    // Expose the generated artifact's mode to the evaluator without exposing
+    // the archive path or requiring the evaluator to inspect its own copy.
+    reply.header(
+      "x-braindrive-archive-mode",
+      (download.mode & 0o777).toString(8).padStart(4, "0"),
+    );
+    return reply.send(download.stream);
   });
 
   app.post("/migration/import", async (request, reply) => {
     authorize(request.authContext, "memory_access");
     authorize(request.authContext, "administration");
-
-    if (migrationInProgress) {
-      reply.code(409).send({ error: "migration_in_progress" });
-      return;
-    }
 
     const contentType = String(request.headers["content-type"] ?? "").toLowerCase();
     const acceptsImport =
@@ -2007,25 +3720,33 @@ export async function buildServer(rootDir = process.cwd()) {
       return;
     }
 
-    const tempDir = await mkdtemp(path.join(tmpdir(), "paa-migration-upload-"));
-    const tempArchivePath = path.join(tempDir, `upload-${Date.now()}.tar.gz`);
-    migrationInProgress = true;
+    const lock = await acquireMigrationLock();
+    if (lock !== "acquired") return sendRestoreConflict(reply, lock);
 
+    let tempDir: string | undefined;
     try {
       if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
         sendInvalidRequest(reply, "/migration/import", 1);
         return;
       }
 
+      tempDir = await mkdtemp(path.join(tmpdir(), "paa-migration-upload-"));
+      const tempArchivePath = path.join(tempDir, "memory.tar.gz");
       await writeFile(tempArchivePath, request.body);
       const importResult = await importMigrationArchive(tempArchivePath, {
         memoryRoot: runtimeConfig.memory_root,
         secretsPaths: resolveSecretsPaths(),
+        validateMemory: (stagedRoot) => prepareRestoredExperts(stagedRoot, bundledExperts, Boolean(bundledExperts)),
       });
-      await ensureMemoryLayout(rootDir, runtimeConfig.memory_root);
-      await ensureGitReady(runtimeConfig.memory_root);
+      experts.invalidateReviews();
       authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });
-      localJwtAuthService?.resetCache();
+      if (localJwtAuthService) await localJwtAuthService.invalidateRestoredSessions();
+      await ensureMemoryLayout(rootDir, runtimeConfig.memory_root);
+      await experts.recoverInterruptedInstalls();
+      if (bundledExperts) {
+        await experts.provisionBundled(bundledExperts, false);
+      }
+      await ensureGitReady(runtimeConfig.memory_root);
       const refreshedPreferences = await loadLivePreferences();
 
       auditLog("migration.import.completed", {
@@ -2037,7 +3758,6 @@ export async function buildServer(rootDir = process.cwd()) {
       });
       let logoutRequired = false;
       if (localJwtAuthService) {
-        await localJwtAuthService.logout();
         reply.header("set-cookie", serializeRefreshCookieClear(isSecureRequest(request)));
         logoutRequired = true;
       }
@@ -2056,8 +3776,8 @@ export async function buildServer(rootDir = process.cwd()) {
         error: error instanceof Error ? error.message : "Failed to import migration archive",
       });
     } finally {
-      migrationInProgress = false;
-      await rm(tempDir, { recursive: true, force: true });
+      await releaseMigrationLock();
+      if (tempDir) await rm(tempDir, { recursive: true, force: true });
     }
   });
 
@@ -2161,7 +3881,14 @@ export async function buildServer(rootDir = process.cwd()) {
     return reply.send(createReadStream(absolutePath));
   });
 
-  app.get("/projects", async () => projects.listProjects());
+  await app.register(async (scope) => {
+    scope.addHook("onRoute", (route) => {
+      route.handler = withMemoryWork(route.handler);
+    });
+    await registerExpertRoutes(scope, { experts, projects });
+  }, { prefix: "/experts" });
+
+  app.get("/projects", async () => experts.listProjectsWithWelcome());
 
   app.get("/projects/:id/skills", async (request, reply) => {
     authorize(request.authContext, "administration");
@@ -2213,17 +3940,6 @@ export async function buildServer(rootDir = process.cwd()) {
     });
   });
 
-  app.post("/projects", async (request, reply) => {
-    const parsed = projectCreateSchema.safeParse(request.body);
-    if (!parsed.success) {
-      sendInvalidRequest(reply, "/projects", parsed.error.issues.length);
-      return;
-    }
-
-    const created = await projects.createProject(parsed.data.name, parsed.data.icon);
-    reply.code(201).send(created);
-  });
-
   app.patch("/projects/:id", async (request, reply) => {
     const params = request.params as { id: string };
     const parsed = projectRenameSchema.safeParse(request.body);
@@ -2242,6 +3958,10 @@ export async function buildServer(rootDir = process.cwd()) {
       await projects.renameProject(params.id, parsed.data.name);
       reply.send({ ok: true });
     } catch (error) {
+      if (error instanceof ProjectNameConflictError) {
+        reply.code(409).send({ error: error.message, code: error.code });
+        return;
+      }
       if (error instanceof ProtectedProjectError) {
         reply.code(403).send({ error: "Project is protected" });
         return;
@@ -2308,7 +4028,7 @@ export async function buildServer(rootDir = process.cwd()) {
         return;
       }
 
-      reply.send({ content });
+      reply.send({ content, revision: projectFileRevision(content) });
     } catch (error) {
       if (error instanceof Error && error.message === "Invalid path") {
         reply.code(400).send({ error: "Invalid path" });
@@ -2339,7 +4059,7 @@ export async function buildServer(rootDir = process.cwd()) {
     }
 
     try {
-      const written = await projects.writeProjectFile(params.id, query.path, parsed.data.content);
+      const written = await projects.writeProjectFile(params.id, query.path, parsed.data.content, parsed.data.expected_revision);
       if (!written) {
         reply.code(404).send({ error: "Project not found" });
         return;
@@ -2347,6 +4067,10 @@ export async function buildServer(rootDir = process.cwd()) {
 
       reply.send({ ok: true });
     } catch (error) {
+      if (error instanceof ExpertPageFileError) {
+        reply.code(error.statusCode).send({ error: error.message, code: error.code });
+        return;
+      }
       if (error instanceof Error && error.message === "Invalid path") {
         reply.code(400).send({ error: "Invalid path" });
         return;
@@ -2795,6 +4519,7 @@ function buildSettingsPayload(
   default_model: string;
   approval_mode: ApprovalMode;
   active_provider_profile: string | null;
+  provider_activation_revision: number;
   default_provider_profile: string | null;
   available_models: string[];
   provider_profiles: Array<{
@@ -2874,6 +4599,9 @@ function buildSettingsPayload(
     default_model: effectiveDefaultModel,
     approval_mode: preferences.approval_mode,
     active_provider_profile: preferences.active_provider_profile ?? null,
+    provider_activation_revision: normalizeProviderActivationRevision(
+      preferences.provider_activation_revision
+    ),
     default_provider_profile: adapterConfig.default_provider_profile ?? null,
     available_models: availableModels,
     provider_profiles: providerProfilePayload,
@@ -3111,32 +4839,6 @@ function toFallbackProviderModels(models: string[]): ProviderModel[] {
     .map((model) => ({ id: model, tags: ["configured"] }));
 }
 
-function mergeProviderModels(primary: ProviderModel[], fallback: ProviderModel[]): ProviderModel[] {
-  const merged = new Map<string, ProviderModel>();
-
-  for (const model of [...primary, ...fallback]) {
-    const key = model.id.trim().toLowerCase();
-    if (!key) {
-      continue;
-    }
-
-    const existing = merged.get(key);
-    if (!existing) {
-      merged.set(key, model);
-      continue;
-    }
-
-    const tags = Array.from(new Set([...(existing.tags ?? []), ...(model.tags ?? [])]));
-    merged.set(key, {
-      ...existing,
-      ...model,
-      tags: tags.length > 0 ? tags : undefined,
-    });
-  }
-
-  return [...merged.values()].sort((left, right) => left.id.localeCompare(right.id));
-}
-
 function isKnownProviderProfile(
   adapterConfig: {
     default_provider_profile?: string;
@@ -3194,7 +4896,7 @@ export function buildProjectChatContext(
     "## Active Project",
     "",
     `You are currently in the **${projectId}** project.`,
-    "Read AGENT.md first if present, then AGENT-user.md if present.",
+    `Read documents/${projectId}/AGENT.md first if present, then documents/${projectId}/AGENT-user.md if present.`,
     "Use this project's other instruction files according to its AGENT.md.",
     hasIndex
       ? `Read documents/${projectId}/index.md before deciding which supporting documents to open. It is this folder's document map.`
@@ -3233,15 +4935,12 @@ async function buildPromptAuditAssembly(input: {
     missing: string[];
     truncated: boolean;
   };
+  bootstrapPrompt: string;
   finalSystemPrompt: string;
   contextWindow: PreparedContextWindow;
   engineRequest: GatewayEngineRequest;
   includeSourceSnapshots: boolean;
 }): Promise<Record<string, unknown>> {
-  const bootstrapSources = await Promise.all([
-    buildFileSnapshot(input.memoryRoot, "AGENT.md", input.includeSourceSnapshots),
-    buildFileSnapshot(input.memoryRoot, "AGENT-user.md", input.includeSourceSnapshots),
-  ]);
   const skillSources = await Promise.all(
     input.promptWithSkills.applied.map((skillId) =>
       buildFileSnapshot(input.memoryRoot, `skills/${skillId}/SKILL.md`, input.includeSourceSnapshots).then((snapshot) => ({
@@ -3254,10 +4953,10 @@ async function buildPromptAuditAssembly(input: {
 
   return {
     bootstrap_prompt: {
-      sources: bootstrapSources,
-      final_content_hash: hashText(input.promptWithSkills.prompt),
-      final_byte_length: Buffer.byteLength(input.promptWithSkills.prompt, "utf8"),
-      ...(input.includeSourceSnapshots ? { assembled_content: input.promptWithSkills.prompt } : {}),
+      sources: [],
+      final_content_hash: hashText(input.bootstrapPrompt),
+      final_byte_length: Buffer.byteLength(input.bootstrapPrompt, "utf8"),
+      ...(input.includeSourceSnapshots ? { assembled_content: input.bootstrapPrompt } : {}),
     },
     skills: {
       requested_project_skill_ids: input.requestedProjectSkillIds,
@@ -3292,10 +4991,8 @@ async function buildPromptAuditAssembly(input: {
       budget_tokens: input.contextWindow.usage.budgetTokens,
       dropped_units: input.contextWindow.usage.droppedUnits,
       dropped_message_count: input.contextWindow.usage.droppedMessages,
-      summary_applied: input.contextWindow.usage.summaryApplied,
-      summary_artifact_path: input.contextWindow.usage.summaryArtifactPath,
-      summary_artifact_write_error: input.contextWindow.usage.summaryArtifactWriteError,
-      warning: input.contextWindow.warning,
+      summary_applied: Boolean(input.contextWindow.summary),
+      failure: input.contextWindow.failure,
     },
     current_user_message: {
       message_id: input.currentUserMessage.id,
@@ -3349,6 +5046,242 @@ function numberFromUnknown(value: unknown): number {
     return Number.isFinite(parsed) ? parsed : 0;
   }
   return 0;
+}
+
+function finiteNumberFromUnknown(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim().length > 0) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+type ModelsDiagnosticsPayload = {
+  clientAlias: string | null;
+  backingRoute: string | null;
+  provider: string | null;
+  model: string | null;
+  configurationSource: string | null;
+  processStartTime: string | null;
+  liveVsDiskMatch: boolean | null;
+  verified: boolean;
+  verificationId: string | null;
+  error: string | null;
+};
+
+async function parseModelsDiagnosticsResponse(resp: Response): Promise<ModelsDiagnosticsPayload | null> {
+  let value: unknown;
+  try {
+    value = await resp.json();
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  const record = value as Record<string, unknown>;
+  const stringValue = (...keys: string[]): string | null => {
+    for (const key of keys) {
+      const candidate = record[key];
+      if (typeof candidate === "string" && candidate.trim().length > 0) {
+        return candidate.trim();
+      }
+    }
+    return null;
+  };
+  const booleanValue = (key: string): boolean | null =>
+    typeof record[key] === "boolean" ? (record[key] as boolean) : null;
+
+  const parsed: ModelsDiagnosticsPayload = {
+    clientAlias: stringValue("client_alias", "alias", "model_alias"),
+    backingRoute: stringValue("backing_route", "route", "upstream_route"),
+    provider: stringValue("provider", "provider_id"),
+    model: stringValue("model", "model_id", "model_route", "modelRoute"),
+    configurationSource: stringValue("configuration_source", "config_source"),
+    processStartTime: stringValue("process_start_time", "container_start_time", "start_time"),
+    liveVsDiskMatch: booleanValue("live_vs_disk_match"),
+    verified: record.verified === true,
+    verificationId: stringValue("verification_id", "check_id"),
+    error: stringValue("error"),
+  };
+  if (
+    !parsed.clientAlias ||
+    !parsed.backingRoute ||
+    !parsed.provider ||
+    !parsed.model ||
+    !parsed.configurationSource ||
+    !parsed.processStartTime ||
+    parsed.liveVsDiskMatch === null
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+type SafeModelsDeploymentRecord = {
+  deployment_id?: string;
+  approval_source?: string;
+  provider_route?: string;
+  model_route?: string;
+  configuration_target?: string;
+  pricing_assumptions?: string;
+  verification_steps?: string[];
+  rollback_path?: string;
+  reevaluation_trigger?: string;
+  verification_status?: "verified" | "failed" | "unverified";
+  verification_id?: string;
+  deployed_at?: string;
+  next_action?: string;
+};
+
+function sanitizeModelsDeploymentRecord(value: unknown): SafeModelsDeploymentRecord | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  const safe: SafeModelsDeploymentRecord = {};
+  const stringFields = [
+    "deployment_id",
+    "approval_source",
+    "provider_route",
+    "model_route",
+    "configuration_target",
+    "pricing_assumptions",
+    "rollback_path",
+    "reevaluation_trigger",
+    "verification_id",
+    "deployed_at",
+    "next_action",
+  ] as const;
+  for (const field of stringFields) {
+    if (typeof record[field] === "string" && record[field].trim().length > 0) {
+      safe[field] = record[field].trim();
+    }
+  }
+  if (Array.isArray(record.verification_steps)) {
+    const steps = record.verification_steps.filter(
+      (step): step is string => typeof step === "string" && step.trim().length > 0
+    );
+    if (steps.length > 0) {
+      safe.verification_steps = steps.map((step) => step.trim());
+    }
+  }
+  if (
+    record.verification_status === "verified" ||
+    record.verification_status === "failed" ||
+    record.verification_status === "unverified"
+  ) {
+    safe.verification_status = record.verification_status;
+  }
+  if (
+    !safe.approval_source ||
+    !safe.provider_route ||
+    !safe.model_route ||
+    !safe.configuration_target ||
+    !safe.pricing_assumptions ||
+    !safe.verification_steps?.length ||
+    !safe.rollback_path ||
+    !safe.reevaluation_trigger
+  ) {
+    return null;
+  }
+  return safe;
+}
+
+async function parseCreditsStatusResponse(resp: Response): Promise<
+  | {
+      ok: true;
+      data: Record<string, unknown>;
+      remainingUsd: number;
+      checkoutPending: boolean;
+      checkoutPendingPresent: boolean;
+    }
+  | { ok: false }
+> {
+  let data: unknown;
+  try {
+    data = await resp.json();
+  } catch {
+    return { ok: false };
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { ok: false };
+  }
+  const record = data as Record<string, unknown>;
+  const remainingUsd = finiteNumberFromUnknown(record.remaining_usd);
+  if (remainingUsd === null) {
+    return { ok: false };
+  }
+  const checkoutPendingPresent = Object.prototype.hasOwnProperty.call(record, "checkout_pending");
+  if (checkoutPendingPresent && typeof record.checkout_pending !== "boolean") {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    data: record,
+    remainingUsd,
+    checkoutPending: record.checkout_pending === true,
+    checkoutPendingPresent,
+  };
+}
+
+function hasPriorBrainDriveModelsLocalState(preferences: Preferences): boolean {
+  const metadata = preferences.braindrive_models_key;
+  return Boolean(
+    metadata &&
+      (metadata.key_id ||
+        metadata.key_hash ||
+        metadata.masked_key ||
+        metadata.checkout_pending ||
+        metadata.status === "provisioned" ||
+        metadata.status === "ready" ||
+        metadata.status === "checkout_pending" ||
+        metadata.status === "zero_balance" ||
+        metadata.status === "repair_required")
+  );
+}
+
+function isHostedCheckoutUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password
+      && (url.hostname === "stripe.com" || url.hostname.endsWith(".stripe.com"));
+  } catch {
+    return false;
+  }
+}
+
+async function readHostedCheckoutFailure(response: Response): Promise<{ status: number; code: string; message: string }> {
+  if (response.status === 401) {
+    return { status: 409, code: "braindrive_models_key_repair_required", message: "BrainDrive Models key needs repair" };
+  }
+  if (response.status === 429) {
+    return { status: 429, code: "checkout_rate_limited", message: "Too many checkout attempts. Try again later." };
+  }
+  if (response.status === 403) {
+    // Only the documented suspension reason can cross this boundary, never the upstream payload.
+    const payload: unknown = await response.json().catch(() => null);
+    const detail = typeof payload === "object" && payload !== null && "detail" in payload ? payload.detail : null;
+    const code = typeof detail === "object" && detail !== null && "code" in detail ? detail.code : null;
+    if (code === "payment_revoked" || code === "account_suspended") {
+      return { status: 403, code, message: "BrainDrive Models checkout is suspended. Contact support." };
+    }
+  }
+  return { status: response.status, code: "checkout_unavailable", message: "Checkout service unavailable" };
+}
+
+async function fetchCreditsStatus(url: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), CREDITS_STATUS_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export function createBrainDriveMemorySafetyGuard(

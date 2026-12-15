@@ -37,12 +37,18 @@ const getProviderModelsMock = vi.fn<
 >();
 const getCreditsStatusMock = vi.fn();
 const createCreditsCheckoutMock = vi.fn();
+const getEmailCreditCapabilityMock = vi.fn();
+const claimEmailCreditMock = vi.fn();
+const refreshEmailCreditStatusMock = vi.fn();
 const downloadLibraryExportMock = vi.fn<
   () => Promise<{ fileName: string; blob: Blob }>
 >();
 const importLibraryArchiveMock = vi.fn();
 const updateProviderCredentialMock = vi.fn<
   (payload?: unknown) => Promise<{ settings: GatewaySettings }>
+>();
+const removeProviderCredentialMock = vi.fn<
+  (providerProfile: string) => Promise<{ settings: GatewaySettings }>
 >();
 const updateMemoryBackupSettingsMock = vi.fn<
   (payload: GatewayMemoryBackupSettingsUpdateRequest) => Promise<GatewaySettings>
@@ -53,7 +59,7 @@ const runMemoryBackupNowMock = vi.fn<
   ) => Promise<{ result: { result: "success" | "failed" | "noop" | "conflict"; message?: string }; settings: GatewaySettings }>
 >();
 const restoreMemoryBackupMock = vi.fn<
-  (payload?: GatewayMemoryBackupRestoreRequest) => Promise<{ result: { commit: string }; settings: GatewaySettings }>
+  (payload?: GatewayMemoryBackupRestoreRequest) => Promise<{ result: { commit: string; warnings: string[] }; settings: GatewaySettings }>
 >();
 const getBrowserAccessStatusMock = vi.fn<() => Promise<BrowserAccessStatus>>();
 const updateBrowserAccessSettingsMock = vi.fn();
@@ -66,9 +72,9 @@ const disableTailscaleAccessMock = vi.fn<() => Promise<TailscaleAccessStatus>>()
 const getSessionMock = vi.fn<() => Promise<Session>>();
 const logoutMock = vi.fn<() => Promise<void>>();
 const getRootAgentMock = vi.fn<
-  () => Promise<{ managedContent: string; overlayContent: string | null }>
+  () => Promise<{ managedContent: string; pagesIndex?: string | null }>
 >();
-const updateRootAgentOverlayMock = vi.fn<(content: string) => Promise<void>>();
+const resetGatewayChatRuntimeMock = vi.fn();
 
 vi.mock("@/api/gateway-adapter", () => ({
   getSettings: () => getSettingsMock(),
@@ -77,7 +83,11 @@ vi.mock("@/api/gateway-adapter", () => ({
   ) => updateSettingsMock(patch),
   getCreditsStatus: () => getCreditsStatusMock(),
   createCreditsCheckout: (payload: { amount: number; email: string }) => createCreditsCheckoutMock(payload),
+  getEmailCreditCapability: () => getEmailCreditCapabilityMock(),
+  claimEmailCredit: (payload: { email: string }) => claimEmailCreditMock(payload),
+  refreshEmailCreditStatus: () => refreshEmailCreditStatusMock(),
   updateProviderCredential: (payload: unknown) => updateProviderCredentialMock(payload),
+  removeProviderCredential: (providerProfile: string) => removeProviderCredentialMock(providerProfile),
   updateMemoryBackupSettings: (payload: GatewayMemoryBackupSettingsUpdateRequest) =>
     updateMemoryBackupSettingsMock(payload),
   runMemoryBackupNow: (payload?: GatewayMemoryBackupRunRequest) => runMemoryBackupNowMock(payload),
@@ -86,12 +96,15 @@ vi.mock("@/api/gateway-adapter", () => ({
   downloadLibraryExport: () => downloadLibraryExportMock(),
   importLibraryArchive: (file: Blob) => importLibraryArchiveMock(file),
   getRootAgent: () => getRootAgentMock(),
-  updateRootAgentOverlay: (content: string) => updateRootAgentOverlayMock(content),
 }));
 
 vi.mock("@/api/auth-adapter", () => ({
   getSession: () => getSessionMock(),
   logout: () => logoutMock(),
+}));
+
+vi.mock("@/api/useGatewayChat", () => ({
+  resetGatewayChatRuntime: () => resetGatewayChatRuntimeMock(),
 }));
 
 vi.mock("@/api/desktop-browser-access", () => ({
@@ -112,6 +125,7 @@ const baseSettings: GatewaySettings = {
   default_model: "openai/gpt-4o-mini",
   approval_mode: "ask-on-write",
   active_provider_profile: "openrouter",
+  provider_activation_revision: 0,
   default_provider_profile: "openrouter",
   available_models: ["openai/gpt-4o-mini", "llama3.1"],
   memory_backup: null,
@@ -167,6 +181,13 @@ const brainDriveModelsReadySettings: GatewaySettings = {
     checkout_pending: false,
     masked_key: "sk-...-key",
   },
+};
+
+const openRouterActiveWithBrainDriveModels: GatewaySettings = {
+  ...brainDriveModelsSettings,
+  default_model: "openai/gpt-4o-mini",
+  active_provider_profile: "openrouter",
+  provider_activation_revision: 0,
 };
 
 const providerCatalog: GatewayModelCatalog = {
@@ -252,6 +273,31 @@ function localSession(email: string): Session {
   };
 }
 
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushAsyncWork() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+async function advanceTimers(ms: number) {
+  await act(async () => {
+    vi.advanceTimersByTime(ms);
+  });
+  await flushAsyncWork();
+}
+
 describe("SettingsModal", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -260,9 +306,13 @@ describe("SettingsModal", () => {
     getProviderModelsMock.mockReset();
     getCreditsStatusMock.mockReset();
     createCreditsCheckoutMock.mockReset();
+    getEmailCreditCapabilityMock.mockReset();
+    claimEmailCreditMock.mockReset();
+    refreshEmailCreditStatusMock.mockReset();
     downloadLibraryExportMock.mockReset();
     importLibraryArchiveMock.mockReset();
     updateProviderCredentialMock.mockReset();
+    removeProviderCredentialMock.mockReset();
     updateMemoryBackupSettingsMock.mockReset();
     runMemoryBackupNowMock.mockReset();
     restoreMemoryBackupMock.mockReset();
@@ -277,24 +327,32 @@ describe("SettingsModal", () => {
     getSessionMock.mockReset();
     logoutMock.mockReset();
     getRootAgentMock.mockReset();
-    updateRootAgentOverlayMock.mockReset();
+    resetGatewayChatRuntimeMock.mockReset();
     getSettingsMock.mockResolvedValue(baseSettings);
     updateSettingsMock.mockResolvedValue(baseSettings);
     updateProviderCredentialMock.mockResolvedValue({ settings: baseSettings });
+    removeProviderCredentialMock.mockResolvedValue({
+      settings: {
+        ...baseSettings,
+        provider_profiles: baseSettings.provider_profiles.map((profile) =>
+          profile.id === "openrouter"
+            ? { ...profile, credential_mode: "unset", credential_ref: null }
+            : profile
+        ),
+      },
+    });
     updateMemoryBackupSettingsMock.mockResolvedValue(settingsWithBackup);
     runMemoryBackupNowMock.mockResolvedValue({
       result: { result: "success", message: "Backup saved successfully." },
       settings: settingsWithBackup,
     });
     restoreMemoryBackupMock.mockResolvedValue({
-      result: { commit: "abc123def456" },
+      result: { commit: "abc123def456", warnings: [] },
       settings: settingsWithBackup,
     });
     getRootAgentMock.mockResolvedValue({
       managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
-      overlayContent: null,
     });
-    updateRootAgentOverlayMock.mockResolvedValue();
     getProviderModelsMock.mockResolvedValue(providerCatalog);
     getCreditsStatusMock.mockResolvedValue({
       remaining_usd: 0,
@@ -307,6 +365,10 @@ describe("SettingsModal", () => {
       checkout_url: "https://checkout.stripe.com/c/pay_test",
       purchase_status: "activating",
     });
+    getEmailCreditCapabilityMock.mockResolvedValue({ available: false, version: null });
+    refreshEmailCreditStatusMock.mockRejectedValue(
+      Object.assign(new Error("No claim"), { code: "no_claim_operation" })
+    );
     downloadLibraryExportMock.mockResolvedValue({
       fileName: "memory-export-123.tar.gz",
       blob: new Blob(["tar-bytes"], { type: "application/gzip" }),
@@ -341,12 +403,28 @@ describe("SettingsModal", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.useRealTimers();
     localStorage.clear();
     delete window.__TAURI_INTERNALS__;
   });
 
-  it("loads local settings and saves provider profile updates", async () => {
+  it("keeps live Models diagnostics out of owner settings", async () => {
+    getSettingsMock.mockResolvedValue(brainDriveModelsSettings);
+    render(<SettingsModal mode="local" onClose={vi.fn()} />);
+    await screen.findAllByText("BrainDrive Models", { exact: true });
+    expect(screen.queryByRole("link", { name: "BrainDrive Terms" })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: /^Support$/ })).toHaveLength(0);
+    expect(screen.queryByText("Live BrainDrive Models status", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^View diagnostics$/ })).not.toBeInTheDocument();
+  });
+
+  it("activates and expands an Ollama provider card with one click", async () => {
     const user = userEvent.setup();
+    updateSettingsMock.mockResolvedValueOnce({
+      ...baseSettings,
+      active_provider_profile: "ollama",
+      provider_activation_revision: 1,
+    });
     render(<SettingsModal mode="local" onClose={() => {}} />);
 
     await waitFor(() => {
@@ -354,13 +432,129 @@ describe("SettingsModal", () => {
     });
 
     await user.click(screen.getAllByRole("button", { name: "AI Models" })[0]!);
-    await user.click(screen.getAllByRole("button", { name: /Ollama/i })[0]!);
+    const ollamaCard = screen.getAllByRole("button", {
+      name: /Ollama provider settings/i,
+    })[0]!;
+    await user.click(ollamaCard);
 
+    expect(ollamaCard).toHaveAttribute("aria-expanded", "true");
     await waitFor(() => {
       expect(updateSettingsMock).toHaveBeenCalledWith({
         active_provider_profile: "ollama",
       });
     });
+    expect(screen.queryByRole("button", { name: "Use Ollama" })).not.toBeInTheDocument();
+  });
+
+  it("supports one-step keyboard activation for Ollama", async () => {
+    const user = userEvent.setup();
+    const activatedSettings: GatewaySettings = {
+      ...baseSettings,
+      active_provider_profile: "ollama",
+      provider_activation_revision: 1,
+    };
+    updateSettingsMock.mockResolvedValueOnce(activatedSettings);
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    const ollamaCard = screen.getAllByRole("button", {
+      name: /Ollama provider settings/i,
+    })[0]!;
+    ollamaCard.focus();
+    await user.keyboard("{Enter}");
+
+    expect(ollamaCard).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => {
+      expect(updateSettingsMock).toHaveBeenCalledTimes(1);
+      expect(updateSettingsMock).toHaveBeenCalledWith({
+        active_provider_profile: "ollama",
+      });
+    });
+    expect(
+      screen.getAllByRole("button", { name: /Ollama provider settings/i })[0]
+    ).toHaveAttribute("aria-current", "true");
+    expect(resetGatewayChatRuntimeMock).not.toHaveBeenCalled();
+  });
+
+  it("activates configured BrainDrive Models from its provider card with one click", async () => {
+    const user = userEvent.setup();
+    const openRouterActiveSettings: GatewaySettings = {
+      ...brainDriveModelsReadySettings,
+      default_model: "openai/gpt-4o-mini",
+      active_provider_profile: "openrouter",
+      default_provider_profile: "openrouter",
+      provider_activation_revision: 0,
+    };
+    getSettingsMock.mockResolvedValueOnce(openRouterActiveSettings);
+    updateSettingsMock.mockResolvedValueOnce({
+      ...brainDriveModelsReadySettings,
+      provider_activation_revision: 1,
+    });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await user.click(
+      screen.getAllByRole("button", { name: /BrainDrive Models provider settings/i })[0]!
+    );
+
+    await waitFor(() => {
+      expect(updateSettingsMock).toHaveBeenCalledWith({
+        active_provider_profile: "braindrive-models",
+      });
+    });
+    expect(
+      screen.queryByRole("button", { name: "Use BrainDrive Models" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("preselects BrainDrive Models when onboarding has no active provider", async () => {
+    const user = userEvent.setup();
+    getSettingsMock.mockResolvedValueOnce({
+      ...brainDriveModelsReadySettings,
+      active_provider_profile: null,
+      default_provider_profile: "braindrive-models",
+    });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+
+    expect(
+      screen.getAllByRole("button", { name: /BrainDrive Models provider settings/i })[0]
+    ).toHaveAttribute("aria-current", "true");
+  });
+
+  it("removes a configured provider key from the provider card", async () => {
+    const user = userEvent.setup();
+    const removedSettings: GatewaySettings = {
+      ...baseSettings,
+      provider_profiles: baseSettings.provider_profiles.map((profile) =>
+        profile.provider_id === "openrouter"
+          ? { ...profile, credential_mode: "unset", credential_ref: null }
+          : profile
+      ),
+    };
+    getSettingsMock.mockResolvedValueOnce(baseSettings);
+    removeProviderCredentialMock.mockResolvedValueOnce({ settings: removedSettings });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await user.click((await screen.findAllByRole("button", { name: "Cancel" }))[0]!);
+    await user.click(
+      await screen.findByRole("button", { name: "Ask to remove OpenRouter API key" })
+    );
+
+    expect(removeProviderCredentialMock).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("alertdialog", { name: "Confirm remove OpenRouter API key" })
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Confirm remove API key" }));
+
+    await waitFor(() => {
+      expect(removeProviderCredentialMock).toHaveBeenCalledWith("openrouter");
+    });
+    expect(
+      screen.queryByRole("button", { name: "Ask to remove OpenRouter API key" })
+    ).not.toBeInTheDocument();
   });
 
   it("downloads export from the export tab", async () => {
@@ -397,6 +591,7 @@ describe("SettingsModal", () => {
     await waitFor(() => {
       expect(importLibraryArchiveMock).toHaveBeenCalledTimes(1);
     });
+    expect(resetGatewayChatRuntimeMock).toHaveBeenCalledTimes(1);
   });
 
   it("keeps import button disabled until a migration archive is selected", async () => {
@@ -419,6 +614,34 @@ describe("SettingsModal", () => {
     await user.upload(importInput, file);
 
     expect(importButton).toBeEnabled();
+  });
+
+  it("shows omitted Expert names before the import signs the owner out", async () => {
+    const user = userEvent.setup();
+    const warning = "Left out Expert “Old Checklist”. This version installs Experts only.";
+    const notify = vi.spyOn(window, "alert").mockImplementation(() => {
+      expect(logoutMock).not.toHaveBeenCalled();
+    });
+    importLibraryArchiveMock.mockResolvedValueOnce({
+      imported_at: "2026-04-03T00:00:00.000Z",
+      schema_version: 1,
+      source_format: "migration-v1",
+      restored: { memory: true, secrets: true },
+      warnings: [warning],
+      settings: baseSettings,
+      logout_required: true,
+    });
+    try {
+      render(<SettingsModal mode="local" onClose={() => {}} />);
+      await user.click((await screen.findAllByRole("button", { name: "Migrate" }))[0]!);
+      await user.upload(screen.getByLabelText("Choose file"),
+        new File(["archive"], "memory-migration.tar.gz", { type: "application/gzip" }));
+      await user.click(screen.getAllByRole("button", { name: "Import" })[0]!);
+      await waitFor(() => expect(logoutMock).toHaveBeenCalledOnce());
+      expect(notify).toHaveBeenCalledWith(`Import complete.\n\n${warning}`);
+    } finally {
+      notify.mockRestore();
+    }
   });
 
   it("filters provider models in real time and saves selected model", async () => {
@@ -471,6 +694,330 @@ describe("SettingsModal", () => {
     expect(screen.queryByPlaceholderText(/Paste your emailed BrainDrive Models key/i)).not.toBeInTheDocument();
   });
 
+  it("does not check the receipt email when email credit capability is off", async () => {
+    const user = userEvent.setup();
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+
+    await waitFor(() => expect(getEmailCreditCapabilityMock).toHaveBeenCalled());
+    expect(screen.queryByRole("heading", { name: "Available email credit" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Apply credit" })).not.toBeInTheDocument();
+    expect(claimEmailCreditMock).not.toHaveBeenCalled();
+  });
+
+  it("automatically claims a valid receipt email and announces the applied amount", async () => {
+    const user = userEvent.setup();
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
+    claimEmailCreditMock.mockResolvedValueOnce({
+      state: "completed",
+      operation_id: "operation-1",
+      applied_cents: 2500,
+      balance: {
+        remaining_usd: 25,
+        total_purchased_usd: 25,
+        total_spent_usd: 0,
+        purchase_status: "ready",
+      },
+    });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+
+    await user.type(await screen.findByLabelText("Email for your receipt"), "recipient@example.com");
+    await waitFor(() => {
+      expect(claimEmailCreditMock).toHaveBeenCalledWith({ email: "recipient@example.com" });
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent("$25.00 email credit applied.");
+    expect(screen.queryByRole("heading", { name: "Available email credit" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Apply credit" })).not.toBeInTheDocument();
+    expect(createCreditsCheckoutMock).not.toHaveBeenCalled();
+    expect(updateProviderCredentialMock).not.toHaveBeenCalled();
+  });
+
+  it("reconciles automatic claim settings into the authoritative active provider", async () => {
+    const user = userEvent.setup();
+    getSettingsMock.mockResolvedValueOnce(openRouterActiveWithBrainDriveModels);
+    getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
+    claimEmailCreditMock.mockResolvedValueOnce({
+      state: "completed",
+      operation_id: "operation-authoritative",
+      applied_cents: 2500,
+      balance: { remaining_usd: 25, purchase_status: "ready" },
+      settings: {
+        ...brainDriveModelsReadySettings,
+        provider_activation_revision: 1,
+      },
+    });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await user.click(
+      screen.getAllByRole("button", { name: /BrainDrive Models provider settings/i })[0]!
+    );
+    await user.type(await screen.findByLabelText("Email for your receipt"), "recipient@example.com");
+
+    expect(await screen.findByRole("status")).toHaveTextContent("$25.00 email credit applied.");
+    await waitFor(() => {
+      expect(
+        screen
+          .getAllByRole("button", { name: /BrainDrive Models provider settings/i })
+          .every((button) => button.getAttribute("aria-current") === "true")
+      ).toBe(true);
+    });
+    expect(updateSettingsMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /Apply credit/i })).not.toBeInTheDocument();
+  });
+
+  it("keeps a newer explicit provider response over an older deferred claim response", async () => {
+    const user = userEvent.setup();
+    const claim = createDeferred<{
+      state: "completed";
+      operation_id: string;
+      applied_cents: number;
+      balance: { remaining_usd: number; purchase_status: "ready" };
+      settings: GatewaySettings;
+    }>();
+    getSettingsMock.mockResolvedValueOnce(openRouterActiveWithBrainDriveModels);
+    getEmailCreditCapabilityMock.mockResolvedValue({ available: true, version: "1" });
+    claimEmailCreditMock.mockReturnValueOnce(claim.promise);
+    updateSettingsMock.mockResolvedValueOnce({
+      ...openRouterActiveWithBrainDriveModels,
+      active_provider_profile: "ollama",
+      provider_activation_revision: 2,
+    });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+
+    await user.click(
+      screen.getAllByRole("button", { name: /BrainDrive Models provider settings/i })[0]!
+    );
+    fireEvent.change(await screen.findByLabelText("Email for your receipt"), {
+      target: { value: "recipient@example.com" },
+    });
+    await waitFor(() => expect(claimEmailCreditMock).toHaveBeenCalledTimes(1));
+
+    await user.click(
+      screen.getAllByRole("button", { name: /Ollama provider settings/i })[1]!
+    );
+    await waitFor(() =>
+      expect(updateSettingsMock).toHaveBeenCalledWith({
+        active_provider_profile: "ollama",
+      })
+    );
+
+    await act(async () => {
+      claim.resolve({
+        state: "completed",
+        operation_id: "operation-stale",
+        applied_cents: 500,
+        balance: { remaining_usd: 5, purchase_status: "ready" },
+        settings: {
+          ...brainDriveModelsReadySettings,
+          provider_activation_revision: 1,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen
+          .getAllByRole("button", { name: /Ollama provider settings/i })
+          .every((button) => button.getAttribute("aria-current") === "true")
+      ).toBe(true);
+    });
+    expect(updateSettingsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares one automatic claim across the mounted desktop and mobile panels", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("bd_billing_email", "saved@example.com");
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    getEmailCreditCapabilityMock.mockResolvedValue({ available: true, version: "1" });
+    claimEmailCreditMock.mockResolvedValueOnce({
+      state: "completed",
+      operation_id: "operation-shared",
+      applied_cents: 100,
+      balance: { remaining_usd: 0, purchase_status: "zero_balance" },
+      settings: {
+        ...brainDriveModelsReadySettings,
+        provider_activation_revision: 1,
+      },
+    });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+
+    await waitFor(() => expect(claimEmailCreditMock).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => window.setTimeout(resolve, 400));
+    expect(claimEmailCreditMock).toHaveBeenCalledWith({ email: "saved@example.com" });
+    expect(claimEmailCreditMock).toHaveBeenCalledTimes(1);
+    expect(await screen.findAllByRole("status")).toHaveLength(2);
+    expect(updateSettingsMock).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getAllByRole("button", { name: /BrainDrive Models provider settings/i })
+        .every((button) => button.getAttribute("aria-current") === "true")
+    ).toBe(true);
+  });
+
+  it("does not automatically claim a synthetic session email", async () => {
+    const user = userEvent.setup();
+    getSessionMock.mockResolvedValueOnce(localSession("owner@local.paa"));
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+
+    const input = await screen.findByLabelText("Email for your receipt");
+    await waitFor(() => expect(getSessionMock).toHaveBeenCalled());
+    expect(input).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "Apply credit" })).not.toBeInTheDocument();
+    expect(claimEmailCreditMock).not.toHaveBeenCalled();
+  });
+
+  it("shows proven automatically applied credit when the balance refresh is unavailable", async () => {
+    const user = userEvent.setup();
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
+    claimEmailCreditMock.mockResolvedValueOnce({
+      state: "partial_success",
+      operation_id: "operation-partial",
+      applied_cents: 1000,
+      error_code: "balance_refresh_unavailable",
+    });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    fireEvent.change(await screen.findByLabelText("Email for your receipt"), {
+      target: { value: "recipient@example.com" },
+    });
+
+    expect(await screen.findByRole("status")).toHaveTextContent("$10.00 email credit applied.");
+    expect(screen.getByRole("status")).toHaveTextContent("Credit applied; balance refresh unavailable.");
+    expect(screen.queryByRole("button", { name: "Refresh this claim" })).not.toBeInTheDocument();
+  });
+
+  it("checks each normalized receipt email at most once while the panel remains mounted", async () => {
+    const user = userEvent.setup();
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
+    claimEmailCreditMock.mockResolvedValueOnce({
+      state: "completed",
+      operation_id: "operation-first",
+      applied_cents: 100,
+      balance: { remaining_usd: 0, purchase_status: "zero_balance" },
+    });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+
+    const input = await screen.findByLabelText("Email for your receipt");
+    fireEvent.change(input, { target: { value: "Recipient@Example.com" } });
+    await waitFor(() => expect(claimEmailCreditMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(input, { target: { value: "recipient@example.com" } });
+
+    await new Promise((resolve) => window.setTimeout(resolve, 400));
+    expect(claimEmailCreditMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("plainly says that no credit was added when no email credit is available", async () => {
+    const user = userEvent.setup();
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
+    claimEmailCreditMock.mockRejectedValueOnce(
+      Object.assign(new Error("No available email credit was found"), { code: "no_available_credit" })
+    );
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    fireEvent.change(await screen.findByLabelText("Email for your receipt"), {
+      target: { value: "recipient@example.com" },
+    });
+
+    await waitFor(() => expect(claimEmailCreditMock).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("status")).toHaveTextContent("No credit was added.");
+    expect(
+      screen.getAllByRole("button", { name: /Continue to checkout/i }).some((button) => !button.hasAttribute("disabled"))
+    ).toBe(true);
+  });
+
+  it.each([
+    ["invalid_email", "Enter a valid email address."],
+    ["key_preparation_failed", "BrainDrive Models could not be prepared. Try again."],
+    ["throttled", "Please wait before trying again."],
+    ["campaign_unavailable", "Available email credit is temporarily unavailable. Try again later."],
+  ])("shows a safe non-blocking message for automatic claim error %s", async (code, message) => {
+    const user = userEvent.setup();
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
+    claimEmailCreditMock.mockRejectedValueOnce(Object.assign(new Error("upstream detail"), { code }));
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    fireEvent.change(await screen.findByLabelText("Email for your receipt"), {
+      target: { value: "recipient@example.com" },
+    });
+
+    expect(await screen.findByRole("status")).toHaveTextContent(message);
+    expect(screen.queryByText("upstream detail")).not.toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", { name: /Continue to checkout/i }).some((button) => !button.hasAttribute("disabled"))
+    ).toBe(true);
+  });
+
+  it("offers the established repair action for an automatic claim key repair error", async () => {
+    const user = userEvent.setup();
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
+    claimEmailCreditMock.mockRejectedValueOnce(
+      Object.assign(new Error("hidden"), { code: "key_repair_required" })
+    );
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    fireEvent.change(await screen.findByLabelText("Email for your receipt"), {
+      target: { value: "recipient@example.com" },
+    });
+
+    expect(await screen.findByRole("button", { name: "Repair BrainDrive Models key" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Repair BrainDrive Models key" }));
+    expect(screen.getByPlaceholderText(/Paste your emailed BrainDrive Models key/i)).toBeInTheDocument();
+  });
+
+  it("reopens a pending claim without submitting the receipt email again", async () => {
+    const user = userEvent.setup();
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
+    refreshEmailCreditStatusMock.mockResolvedValueOnce({
+      state: "pending",
+      operation_id: "operation-persisted",
+      error_code: "pending_reconciliation",
+    });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+
+    expect(await screen.findByText(/being reconciled/i)).toBeInTheDocument();
+    expect(claimEmailCreditMock).not.toHaveBeenCalled();
+  });
+
+  it("does not start a duplicate automatic claim while a claim is active", async () => {
+    const user = userEvent.setup();
+    let resolveClaim!: (value: unknown) => void;
+    claimEmailCreditMock.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveClaim = resolve;
+      })
+    );
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    const input = await screen.findByLabelText("Email for your receipt");
+    fireEvent.change(input, { target: { value: "recipient@example.com" } });
+
+    await waitFor(() => expect(claimEmailCreditMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(input, { target: { value: "RECIPIENT@example.com" } });
+    await new Promise((resolve) => window.setTimeout(resolve, 400));
+    expect(claimEmailCreditMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveClaim({ state: "pending", operation_id: "operation-1" });
+    });
+  });
+
   it.each(["davidwaring@local.paa", "owner@local.braindrive"])(
     "does not prefill synthetic session email %s for BrainDrive Models checkout",
     async (sessionEmail) => {
@@ -519,9 +1066,12 @@ describe("SettingsModal", () => {
     expect(createCreditsCheckoutMock).not.toHaveBeenCalled();
   });
 
-  it("shows activating after checkout starts and keeps the raw key out of browser payloads", async () => {
+  it("keeps a prepared Stripe checkout ready until the owner opens it and reuses the link", async () => {
     const user = userEvent.setup();
-    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const stripeUrl = "https://checkout.stripe.com/c/pay_test";
+    const purchase = createDeferred<{ checkout_url: string; purchase_status: "activating" }>();
+    createCreditsCheckoutMock.mockReturnValueOnce(purchase.promise);
     getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
     getCreditsStatusMock.mockResolvedValue({
       remaining_usd: 0,
@@ -532,26 +1082,206 @@ describe("SettingsModal", () => {
     });
     render(<SettingsModal mode="local" onClose={() => {}} />);
 
-    await waitFor(() => {
-      expect(getSettingsMock).toHaveBeenCalledTimes(1);
-    });
-
     await user.click(screen.getAllByRole("button", { name: "AI Models" })[0]!);
     const emailInput = await screen.findByLabelText("Email for your receipt");
     fireEvent.change(emailInput, { target: { value: "owner@example.com" } });
-    await waitFor(() => {
-      expect(emailInput).toHaveValue("owner@example.com");
-    });
-    await user.click(screen.getAllByRole("button", { name: "$5" })[0]!);
     await user.click(screen.getAllByRole("button", { name: /Continue to checkout/i })[0]!);
 
-    await waitFor(() => {
-      expect(createCreditsCheckoutMock).toHaveBeenCalledWith({ amount: 5, email: "owner@example.com" });
-    });
-    expect(JSON.stringify(createCreditsCheckoutMock.mock.calls)).not.toContain("sk-");
-    expect(openSpy).toHaveBeenCalledWith("https://checkout.stripe.com/c/pay_test", "_blank", "noopener,noreferrer");
+    expect(screen.getAllByRole("button", { name: /Preparing checkout/i })[0]).toBeDisabled();
+    await act(async () => purchase.resolve({ checkout_url: stripeUrl, purchase_status: "activating" }));
+    const link = (await screen.findAllByRole("link", { name: "Open Stripe checkout" }))[0]!;
+    expect(link).toHaveAttribute("href", stripeUrl);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Waiting for checkout to finish/i)).not.toBeInTheDocument();
+
+    await user.click(link);
     expect((await screen.findAllByText(/Waiting for checkout to finish/i)).length).toBeGreaterThan(0);
+    const reopen = screen.getAllByRole("link", { name: "Reopen Stripe checkout" })[0]!;
+    expect(reopen).toHaveAttribute("href", stripeUrl);
+    await user.click(reopen);
+    expect(createCreditsCheckoutMock).toHaveBeenCalledExactlyOnceWith({ amount: 5, email: "owner@example.com" });
     openSpy.mockRestore();
+  });
+
+  it.each([
+    ["checkout_timeout", /Preparing checkout took too long/i],
+    ["checkout_rate_limited", /Too many checkout attempts/i],
+    ["payment_revoked", /checkout is suspended/i],
+  ])("shows a recoverable checkout error for %s", async (code, message) => {
+    const user = userEvent.setup();
+    createCreditsCheckoutMock.mockRejectedValueOnce(Object.assign(new Error("Upstream detail"), { code }));
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click(screen.getAllByRole("button", { name: "AI Models" })[0]!);
+    fireEvent.change(await screen.findByLabelText("Email for your receipt"), { target: { value: "owner@example.com" } });
+    await user.click(screen.getAllByRole("button", { name: /Continue to checkout/i })[0]!);
+    expect((await screen.findAllByText(message)).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: /Continue to checkout/i })[0]).toBeEnabled();
+    expect(screen.queryByRole("link", { name: "Open Stripe checkout" })).not.toBeInTheDocument();
+  });
+
+  it("polls activating status every three seconds and stops by the 120 second deadline", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-20T12:00:00.000Z"));
+    getSettingsMock.mockResolvedValueOnce({
+      ...brainDriveModelsReadySettings,
+      braindrive_models_key: {
+        status: "checkout_pending",
+        checkout_pending: true,
+        masked_key: "sk-...ding",
+        last_attempt_at: "2026-08-20T12:00:00.000Z",
+      },
+    });
+    getCreditsStatusMock.mockResolvedValue({
+      remaining_usd: 0,
+      total_purchased_usd: 0,
+      total_spent_usd: 0,
+      key_valid: true,
+      purchase_status: "activating",
+    });
+
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await flushAsyncWork();
+
+    expect(screen.getAllByText(/Checking the status of a previous checkout/i).length).toBeGreaterThan(0);
+    const initialCalls = getCreditsStatusMock.mock.calls.length;
+    expect(initialCalls).toBe(1);
+
+    await advanceTimers(2999);
+    expect(getCreditsStatusMock).toHaveBeenCalledTimes(initialCalls);
+
+    await advanceTimers(1);
+    const callsAfterFirstPoll = getCreditsStatusMock.mock.calls.length;
+    expect(callsAfterFirstPoll).toBe(initialCalls + 1);
+
+    await advanceTimers(114000);
+    const callsAt117Seconds = getCreditsStatusMock.mock.calls.length;
+    expect(callsAt117Seconds).toBe(initialCalls + 39);
+
+    await advanceTimers(3000);
+    expect(getCreditsStatusMock).toHaveBeenCalledTimes(callsAt117Seconds);
+    expect(screen.getAllByText(/status is temporarily unavailable/i).length).toBeGreaterThan(0);
+
+    await advanceTimers(6000);
+    expect(getCreditsStatusMock).toHaveBeenCalledTimes(callsAt117Seconds);
+  });
+
+  it("keeps polling through transient unavailable activation responses before the deadline", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-20T12:00:00.000Z"));
+    getSettingsMock.mockResolvedValueOnce({
+      ...brainDriveModelsReadySettings,
+      braindrive_models_key: {
+        status: "checkout_pending",
+        checkout_pending: true,
+        masked_key: "sk-...ding",
+        last_attempt_at: "2026-08-20T12:00:00.000Z",
+      },
+    });
+    getCreditsStatusMock
+      .mockResolvedValueOnce({
+        remaining_usd: 0,
+        key_valid: true,
+        purchase_status: "activating",
+      })
+      .mockResolvedValueOnce({
+        remaining_usd: 0,
+        key_valid: true,
+        purchase_status: "unavailable",
+      })
+      .mockResolvedValueOnce({
+        remaining_usd: 0,
+        key_valid: true,
+        purchase_status: "unavailable",
+      })
+      .mockResolvedValue({
+        remaining_usd: 7,
+        total_purchased_usd: 10,
+        total_spent_usd: 3,
+        key_valid: true,
+        purchase_status: "ready",
+      });
+
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await flushAsyncWork();
+    expect(getCreditsStatusMock).toHaveBeenCalledTimes(1);
+
+    await advanceTimers(3000);
+    expect(getCreditsStatusMock).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByText(/Checking the status of a previous checkout/i).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/status is temporarily unavailable/i)).not.toBeInTheDocument();
+
+    await advanceTimers(3000);
+    expect(getCreditsStatusMock).toHaveBeenCalledTimes(3);
+    expect(screen.getAllByText(/Checking the status of a previous checkout/i).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/status is temporarily unavailable/i)).not.toBeInTheDocument();
+
+    await advanceTimers(3000);
+    expect(getCreditsStatusMock).toHaveBeenCalledTimes(4);
+    expect(screen.getAllByText("$7.00").length).toBeGreaterThan(0);
+  });
+
+  it("cleans up activation polling when status settles and when the panel unmounts", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-20T12:00:00.000Z"));
+    getSettingsMock.mockResolvedValueOnce({
+      ...brainDriveModelsReadySettings,
+      braindrive_models_key: {
+        status: "checkout_pending",
+        checkout_pending: true,
+        masked_key: "sk-...ding",
+        last_attempt_at: "2026-08-20T12:00:00.000Z",
+      },
+    });
+    getCreditsStatusMock
+      .mockResolvedValueOnce({
+        remaining_usd: 0,
+        key_valid: true,
+        purchase_status: "activating",
+      })
+      .mockResolvedValue({
+        remaining_usd: 9,
+        total_purchased_usd: 10,
+        total_spent_usd: 1,
+        key_valid: true,
+        purchase_status: "ready",
+      });
+
+    const settledRender = render(<SettingsModal mode="local" onClose={() => {}} />);
+    await flushAsyncWork();
+    const callsBeforeSettledPoll = getCreditsStatusMock.mock.calls.length;
+    await advanceTimers(3000);
+    expect(screen.getAllByText("$9.00").length).toBeGreaterThan(0);
+    const callsAfterSettledPoll = getCreditsStatusMock.mock.calls.length;
+    expect(callsAfterSettledPoll).toBeGreaterThan(callsBeforeSettledPoll);
+
+    await advanceTimers(9000);
+    expect(getCreditsStatusMock).toHaveBeenCalledTimes(callsAfterSettledPoll);
+    settledRender.unmount();
+
+    getSettingsMock.mockResolvedValueOnce({
+      ...brainDriveModelsReadySettings,
+      braindrive_models_key: {
+        status: "checkout_pending",
+        checkout_pending: true,
+        masked_key: "sk-...ding",
+        last_attempt_at: "2026-08-20T12:00:20.000Z",
+      },
+    });
+    getCreditsStatusMock.mockClear();
+    getCreditsStatusMock.mockResolvedValue({
+      remaining_usd: 0,
+      key_valid: true,
+      purchase_status: "activating",
+    });
+    const pendingRender = render(<SettingsModal mode="local" onClose={() => {}} />);
+    await flushAsyncWork();
+    const callsBeforeUnmount = getCreditsStatusMock.mock.calls.length;
+    pendingRender.unmount();
+    await advanceTimers(9000);
+    expect(getCreditsStatusMock).toHaveBeenCalledTimes(callsBeforeUnmount);
   });
 
   it("shows ready when credits status reports funded balance", async () => {
@@ -572,6 +1302,83 @@ describe("SettingsModal", () => {
     expect((await screen.findAllByText("$12.00")).length).toBeGreaterThan(0);
     expect(screen.getAllByText("credits remaining").length).toBeGreaterThan(0);
     expect((await screen.findAllByRole("button", { name: "Add credits" })).length).toBeGreaterThan(0);
+  });
+
+  it("shows zero balance and unavailable as distinct owner-visible states", async () => {
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsReadySettings);
+    getCreditsStatusMock.mockResolvedValue({
+      remaining_usd: 0,
+      total_purchased_usd: 10,
+      total_spent_usd: 10,
+      key_valid: true,
+      purchase_status: "zero_balance",
+    });
+    const zeroRender = render(<SettingsModal mode="local" onClose={() => {}} />);
+    await waitFor(() => expect(getSettingsMock).toHaveBeenCalledTimes(1));
+    expect((await screen.findAllByText("$0.00")).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: /Continue to checkout/i }).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/status is temporarily unavailable/i)).not.toBeInTheDocument();
+    zeroRender.unmount();
+
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsReadySettings);
+    getCreditsStatusMock.mockResolvedValue({
+      remaining_usd: 0,
+      total_purchased_usd: 0,
+      total_spent_usd: 0,
+      key_valid: true,
+      purchase_status: "unavailable",
+    });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    expect((await screen.findAllByText(/status is temporarily unavailable/i)).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: "Retry status check" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("status").some((node) => node.textContent?.includes("temporarily unavailable"))).toBe(true);
+  });
+
+  it("retries unavailable activation by rechecking status without creating a duplicate checkout", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-20T12:00:00.000Z"));
+    getSettingsMock.mockResolvedValueOnce({
+      ...brainDriveModelsReadySettings,
+      braindrive_models_key: {
+        status: "checkout_pending",
+        checkout_pending: true,
+        masked_key: "sk-...ding",
+        last_attempt_at: "2026-08-20T11:57:59.000Z",
+      },
+    });
+    getCreditsStatusMock
+      .mockResolvedValueOnce({
+        remaining_usd: 0,
+        key_valid: true,
+        purchase_status: "unavailable",
+      })
+      .mockResolvedValueOnce({
+        remaining_usd: 0,
+        key_valid: true,
+        purchase_status: "unavailable",
+      })
+      .mockResolvedValue({
+        remaining_usd: 0,
+        key_valid: true,
+        purchase_status: "activating",
+      });
+
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await flushAsyncWork();
+    expect(screen.getAllByText(/status is temporarily unavailable/i).length).toBeGreaterThan(0);
+    const callsBeforeRetry = getCreditsStatusMock.mock.calls.length;
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Retry status check" })[0]!);
+    await flushAsyncWork();
+
+    expect(getCreditsStatusMock.mock.calls.length).toBeGreaterThan(callsBeforeRetry);
+    expect(createCreditsCheckoutMock).not.toHaveBeenCalled();
+    expect(screen.getAllByText(/Checking the status of a previous checkout/i).length).toBeGreaterThan(0);
+
+    const callsBeforeResumedPoll = getCreditsStatusMock.mock.calls.length;
+    await advanceTimers(3000);
+    expect(getCreditsStatusMock.mock.calls.length).toBeGreaterThan(callsBeforeResumedPoll);
+    expect(createCreditsCheckoutMock).not.toHaveBeenCalled();
   });
 
   it("supports the repair path with a pasted emailed key", async () => {
@@ -626,9 +1433,14 @@ describe("SettingsModal", () => {
     expect(screen.getAllByText(/it carries your keys; backups don/i).length).toBeGreaterThan(0);
   });
 
-  it("keeps direct OpenRouter and Ollama selectable independently of BrainDrive Models credits", async () => {
+  it("keeps one-click OpenRouter and Ollama activation independent of BrainDrive Models credits", async () => {
     const user = userEvent.setup();
     getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    updateSettingsMock.mockResolvedValueOnce({
+      ...brainDriveModelsSettings,
+      active_provider_profile: "ollama",
+      provider_activation_revision: 1,
+    });
     render(<SettingsModal mode="local" onClose={() => {}} />);
 
     await waitFor(() => {
@@ -638,7 +1450,7 @@ describe("SettingsModal", () => {
     await user.click(screen.getAllByRole("button", { name: "AI Models" })[0]!);
     expect(screen.getAllByText("OpenRouter").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Ollama").length).toBeGreaterThan(0);
-    await user.click(screen.getAllByRole("button", { name: /Ollama/i })[0]!);
+    await user.click(screen.getAllByRole("button", { name: /Ollama provider settings/i })[0]!);
 
     await waitFor(() => {
       expect(updateSettingsMock).toHaveBeenCalledWith({
@@ -646,6 +1458,180 @@ describe("SettingsModal", () => {
       });
     });
     expect(createCreditsCheckoutMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves the active provider and shows safe guidance when activation is not ready", async () => {
+    const user = userEvent.setup();
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    updateSettingsMock.mockRejectedValueOnce(
+      Object.assign(new Error("Configure this provider before activating it"), {
+        code: "provider_not_ready",
+      })
+    );
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await user.click(
+      screen.getAllByRole("button", { name: /OpenRouter provider settings/i })[0]!
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Configure OpenRouter before activating it."
+    );
+    expect(
+      screen
+        .getAllByRole("button", { name: /BrainDrive Models provider settings/i })
+        .every((button) => button.getAttribute("aria-current") === "true")
+    ).toBe(true);
+  });
+
+  it("shows configured OpenRouter as active only after authoritative activation succeeds", async () => {
+    const user = userEvent.setup();
+    const activation = createDeferred<GatewaySettings>();
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    updateSettingsMock.mockReturnValueOnce(activation.promise);
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await user.click(
+      screen.getAllByRole("button", { name: /OpenRouter provider settings/i })[0]!
+    );
+
+    expect(
+      screen
+        .getAllByRole("button", { name: /BrainDrive Models provider settings/i })
+        .every((button) => button.getAttribute("aria-current") === "true")
+    ).toBe(true);
+
+    await act(async () => {
+      activation.resolve({
+        ...baseSettings,
+        provider_activation_revision: 1,
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen
+          .getAllByRole("button", { name: /OpenRouter provider settings/i })
+          .every((button) => button.getAttribute("aria-current") === "true")
+      ).toBe(true);
+    });
+  });
+
+  it("activates unconfigured OpenRouter while exposing its credential configuration", async () => {
+    const user = userEvent.setup();
+    const unconfiguredOpenRouter: GatewaySettings = {
+      ...brainDriveModelsSettings,
+      provider_profiles: brainDriveModelsSettings.provider_profiles.map((profile) =>
+        profile.id === "openrouter"
+          ? { ...profile, credential_mode: "unset", credential_ref: null }
+          : profile
+      ),
+    };
+    getSettingsMock.mockResolvedValueOnce(unconfiguredOpenRouter);
+    updateSettingsMock.mockResolvedValueOnce({
+      ...unconfiguredOpenRouter,
+      active_provider_profile: "openrouter",
+      provider_activation_revision: 1,
+    });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await user.click(
+      screen.getAllByRole("button", { name: /OpenRouter provider settings/i })[0]!
+    );
+
+    await waitFor(() => {
+      expect(updateSettingsMock).toHaveBeenCalledWith({
+        active_provider_profile: "openrouter",
+      });
+      expect(
+        screen
+          .getAllByRole("button", { name: /OpenRouter provider settings/i })
+          .every((button) => button.getAttribute("aria-current") === "true")
+      ).toBe(true);
+    });
+    expect(screen.queryByText("Configure OpenRouter before activating it.")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("API Key")).toBeInTheDocument();
+  });
+
+  it("does not let a late activation failure erase a newer successful provider", async () => {
+    const user = userEvent.setup();
+    const olderOpenRouter = createDeferred<GatewaySettings>();
+    updateSettingsMock.mockImplementation((patch) => {
+      if (patch.active_provider_profile === "openrouter") {
+        return olderOpenRouter.promise;
+      }
+      return Promise.resolve({
+        ...brainDriveModelsSettings,
+        active_provider_profile: "ollama",
+        provider_activation_revision: 2,
+      });
+    });
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+
+    await user.click(
+      screen.getAllByRole("button", { name: /OpenRouter provider settings/i })[0]!
+    );
+    await user.click(
+      screen.getAllByRole("button", { name: /Ollama provider settings/i })[1]!
+    );
+
+    await waitFor(() => {
+      expect(
+        screen
+          .getAllByRole("button", { name: /Ollama provider settings/i })
+          .every((button) => button.getAttribute("aria-current") === "true")
+      ).toBe(true);
+    });
+    await act(async () => {
+      olderOpenRouter.reject(
+        Object.assign(new Error("stale hidden failure"), { code: "provider_not_ready" })
+      );
+    });
+
+    await waitFor(() => expect(updateSettingsMock).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      screen
+        .getAllByRole("button", { name: /Ollama provider settings/i })
+        .every((button) => button.getAttribute("aria-current") === "true")
+    ).toBe(true);
+  });
+
+  it("consumes credential-save activation settings without resetting chat", async () => {
+    const user = userEvent.setup();
+    const unconfiguredOpenRouter: GatewaySettings = {
+      ...brainDriveModelsSettings,
+      provider_profiles: brainDriveModelsSettings.provider_profiles.map((profile) =>
+        profile.id === "openrouter"
+          ? { ...profile, credential_mode: "unset", credential_ref: null }
+          : profile
+      ),
+    };
+    getSettingsMock.mockResolvedValueOnce(unconfiguredOpenRouter);
+    updateProviderCredentialMock.mockResolvedValueOnce({
+      settings: {
+        ...baseSettings,
+        provider_activation_revision: 1,
+      },
+    });
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await user.click(
+      screen.getAllByRole("button", { name: /OpenRouter provider settings/i })[0]!
+    );
+    await user.type(screen.getByLabelText("API Key"), "sk-test-openrouter-key");
+    await user.click(screen.getAllByRole("button", { name: "Save API Key" })[0]!);
+
+    await waitFor(() => expect(updateProviderCredentialMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(
+        screen
+          .getAllByRole("button", { name: /OpenRouter provider settings/i })
+          .every((button) => button.getAttribute("aria-current") === "true")
+      ).toBe(true);
+    });
+    expect(resetGatewayChatRuntimeMock).not.toHaveBeenCalled();
   });
 
   it("renders backup and migrate tabs in local mode", async () => {
@@ -873,7 +1859,7 @@ describe("SettingsModal", () => {
     });
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click(screen.getAllByRole("button", { name: "Browser Access" })[0]!);
-    (await screen.findAllByRole("switch", { name: "Enable Browser Access" }))[0]!;
+    expect(await screen.findAllByRole("switch", { name: "Enable Browser Access" })).not.toHaveLength(0);
 
     expect(screen.queryAllByRole("img", { name: /QR code/i })).toHaveLength(0);
   });
@@ -887,17 +1873,12 @@ describe("SettingsModal", () => {
     expect((await screen.findAllByRole("img", { name: /QR code/i })).length).toBeGreaterThan(0);
   });
 
-  it("edits the owner global agent overlay from the Your Agent tab", async () => {
+  it("shows managed instructions and the pages index without a global editor", async () => {
     const user = userEvent.setup();
-    getRootAgentMock
-      .mockResolvedValueOnce({
-        managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
-        overlayContent: null,
-      })
-      .mockResolvedValueOnce({
-        managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
-        overlayContent: "Use concise answers.\n",
-      });
+    getRootAgentMock.mockResolvedValueOnce({
+      managedContent: "# BrainDrive Agent\n\nUse the default global instructions.\n",
+      pagesIndex: "# Your pages\n\n- Finance: Organize your finances. Goals: not yet. Plan: not yet. Journal: not yet.\n",
+    });
     render(<SettingsModal mode="local" onClose={() => {}} />);
 
     await waitFor(() => {
@@ -914,15 +1895,14 @@ describe("SettingsModal", () => {
     expect(screen.queryByText(/Use the default global instructions/)).not.toBeInTheDocument();
     await user.click(screen.getAllByRole("button", { name: /Managed Default/i })[0]!);
     expect(await screen.findByText(/Use the default global instructions/)).toBeInTheDocument();
+    const pagesFile = screen.getByText("me/pages.md");
+    expect(pagesFile).not.toBeVisible();
+    await user.click(screen.getByText("Advanced", { exact: true }));
+    await user.click(pagesFile);
+    expect(screen.getByText(/Finance: Organize your finances/)).toBeVisible();
 
-    const textarea = screen.getAllByLabelText("Your agent customization")[0]!;
-    await user.type(textarea, "Use concise answers.");
-    await user.click(screen.getAllByRole("button", { name: "Save" })[0]!);
-
-    await waitFor(() => {
-      expect(updateRootAgentOverlayMock).toHaveBeenCalledWith("Use concise answers.");
-    });
-    expect(await screen.findByText("Your agent customization was saved.")).toBeInTheDocument();
+    expect(screen.queryByText("Owner Customization")).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Your agent customization" })).not.toBeInTheDocument();
   });
 
   it("saves memory backup settings", async () => {
@@ -990,6 +1970,7 @@ describe("SettingsModal", () => {
 
     await user.click(screen.getAllByRole("button", { name: "Backup" })[0]!);
     expect(screen.getAllByText("Choose what to do").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/sign in with the username from the backup and this machine's password/i).length).toBeGreaterThan(0);
     expect(screen.queryByText("Backup needs attention")).not.toBeInTheDocument();
     await user.click(screen.getAllByRole("button", { name: "Back Up This BrainDrive" })[0]!);
 
@@ -1009,11 +1990,13 @@ describe("SettingsModal", () => {
     });
 
     await user.click(screen.getAllByRole("button", { name: "Backup" })[0]!);
+    expect(screen.getAllByText(/sign in with the username from the backup and this machine's password/i).length).toBeGreaterThan(0);
     await user.click(screen.getAllByRole("button", { name: "Restore from Backup" })[0]!);
 
     await waitFor(() => {
       expect(restoreMemoryBackupMock).toHaveBeenCalledTimes(1);
     });
+    expect(resetGatewayChatRuntimeMock).toHaveBeenCalledTimes(1);
     expect(confirmMock).toHaveBeenCalledTimes(1);
     confirmMock.mockRestore();
   });
