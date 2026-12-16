@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
+import type { Nodes } from "mdast";
 import { Dialog } from "radix-ui";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
@@ -77,7 +78,20 @@ function MarkdownLink({ href, children }: { href?: string; children?: ReactNode 
   return address ? <ReviewedLink key={address} address={address}>{children}</ReviewedLink> : <span>{children}</span>;
 }
 
-export default function MarkdownContent({ content }: { content: string }) {
+function remarkHideHtmlComments() {
+  return function visit(node: Nodes): void {
+    if (node.type === "html") {
+      node.value = node.value.replace(/^(?:\s*<!--.*?-->)+/su, "");
+    } else if ("children" in node) {
+      node.children.forEach(visit);
+    }
+  };
+}
+
+export default function MarkdownContent({ content, hideHtmlComments = false }: {
+  content: string;
+  hideHtmlComments?: boolean;
+}) {
   // Strip XML blocks that some models/proxies emit as plain text
   const cleaned = content
     .replace(/<thinking>[\s\S]*?<\/thinking>/g, "")
@@ -90,7 +104,7 @@ export default function MarkdownContent({ content }: { content: string }) {
 
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
+      remarkPlugins={hideHtmlComments ? [remarkGfm, remarkHideHtmlComments] : [remarkGfm]}
       rehypePlugins={[rehypeHighlight]}
       urlTransform={(value, key, node) =>
         node.tagName === "img" && key === "src" ? value : defaultUrlTransform(value)}
