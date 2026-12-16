@@ -145,8 +145,9 @@ export type ConversationTurnFailure = {
   user_message_id: string;
   code: StreamErrorCode;
   message: string;
-  reason?: "insufficient_credits" | "provider_unreachable";
+  reason?: "insufficient_credits" | "provider_unreachable" | "page_save";
   retryable: boolean;
+  page_save?: { page_id: string; revision: string; draft?: string };
 };
 
 export type GatewayToolCall = {
@@ -247,6 +248,7 @@ export type ToolContext = {
   correlationId: string;
   paaAuthContext?: PaaAuthContext;
   authService?: AuthService;
+  pagePlanRevision?: string;
 };
 
 export type ToolCallRequest = {

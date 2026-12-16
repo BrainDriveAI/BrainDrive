@@ -83,6 +83,7 @@ import { initializeMasterKey, loadMasterKey } from "../secrets/key-provider.js";
 import { resolveSecretsPaths } from "../secrets/paths.js";
 import { deleteVaultSecret, getVaultSecret, upsertVaultSecret } from "../secrets/vault.js";
 import { GatewayConversationService } from "./conversations.js";
+import { PagePlanSave } from "./page-plan-save.js";
 import {
   BRAINDRIVE_MODELS_PROVIDER_ID,
   BrainDriveModelsProvisioningError,
@@ -938,8 +939,12 @@ export async function buildServer(rootDir = process.cwd()) {
       reply.code(404).send({ error: "Page not found" });
       return;
     }
+    const scopedExpertId = activePage?.expert_instance_id ? activePage.id : undefined;
+    const retry = body.retry_failure_id
+      ? conversations.takeRetry(conversationId, body.retry_failure_id, body.content, scopedExpertId)
+      : null;
     const currentUserMessage = body.retry_failure_id
-      ? conversations.takeRetry(conversationId, body.retry_failure_id, body.content)
+      ? retry?.message
       : conversations.persistUserMessage(conversationId, body, pageId, isNew);
     if (!currentUserMessage) {
       reply.code(409).send({ error: "This message is no longer available to retry. Reopen the conversation to see its current state." });
@@ -951,7 +956,12 @@ export async function buildServer(rootDir = process.cwd()) {
     const isExpertTurn = activePage?.expert_instance_id !== undefined;
     const isStarterTurn = activePage?.expert_instance_id === null;
     let expertContext: Awaited<ReturnType<GatewayExpertService["chatContext"]>> | undefined;
-    const scopedExpertId = activePage?.expert_instance_id ? activePage.id : undefined;
+    const pageSave = scopedExpertId
+      ? new PagePlanSave(runtimeConfig.memory_root, scopedExpertId, currentUserMessage.id,
+          (failure) => conversations.recordFailure(conversationId, failure),
+          (failureId) => conversations.clearFailure(conversationId, failureId),
+          retry?.failure)
+      : undefined;
     if (scopedExpertId) {
       try {
         expertContext = await experts.chatContext(scopedExpertId);
@@ -984,7 +994,10 @@ export async function buildServer(rootDir = process.cwd()) {
     const alwaysSend = contextTool
       ? [contextTool.name, recallTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
       : undefined;
-    const turnExecutor = new ToolExecutor(chatTools, { authService, requireDurableAudit: true, alwaysSend });
+    const turnExecutor = new ToolExecutor(
+      pageSave ? chatTools.map((tool) => pageSave.wrap(tool)) : chatTools,
+      { authService, requireDurableAudit: true, alwaysSend },
+    );
     const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);
     const starterInstructions = isStarterTurn ? await experts.starterGuidance() : "";
     const conversationSkillIds = conversations.getConversationSkills(conversationId) ?? [];
@@ -1180,6 +1193,11 @@ export async function buildServer(rootDir = process.cwd()) {
     };
 
     try {
+      if (pageSave && !await pageSave.reconcileRetry()) {
+        traceStatus = "error";
+        writePageSaveFailure();
+        return reply;
+      }
       if (!modelAdapter) throw providerSetupError;
       publishContextNotice(contextWindow);
       const events = contextDiscoveryError || contextWindow.failure || !contextBudget
@@ -1211,7 +1229,8 @@ export async function buildServer(rootDir = process.cwd()) {
           signal: streamClosed.signal,
           approvalMode: isStarterTurn ? "ask-on-write" : livePreferences.approval_mode,
           safetyIterationLimit: runtimeConfig.safety_iteration_limit,
-          toolExecutionGuard: chatMemoryGuard,
+          toolExecutionGuard: (name, input) => chatMemoryGuard(name, input)
+            ?? pageSave?.guard(turnExecutor.getTool(name), input),
           authService,
           ...(promptAuditRecorder
             ? {
@@ -1244,6 +1263,12 @@ export async function buildServer(rootDir = process.cwd()) {
               elapsed_ms: Number((performance.now() - messageRouteStartedAt).toFixed(2)),
             });
           }
+        }
+
+        if (pageSave?.failure && (event.type === "done" || event.type === "error")) {
+          traceStatus = "error";
+          writePageSaveFailure();
+          continue;
         }
 
         if (event.type === "error") {
@@ -1336,7 +1361,8 @@ export async function buildServer(rootDir = process.cwd()) {
         conversation_id: conversationId,
         message: error instanceof Error ? error.message : "Unknown error",
       });
-      reply.raw.write(formatSseEvent(classifyProviderError(error)));
+      if (pageSave?.failure) writePageSaveFailure();
+      else if (!reply.raw.destroyed) reply.raw.write(formatSseEvent(classifyProviderError(error)));
     } finally {
       await promptAuditRecorder?.append("prompt_audit.trace_completed", {
         status: traceStatus,
@@ -1345,6 +1371,16 @@ export async function buildServer(rootDir = process.cwd()) {
     }
 
     return reply;
+
+    function writePageSaveFailure(): void {
+      const failure = pageSave?.failure;
+      if (failure && !reply.raw.destroyed) {
+        reply.raw.write(formatSseEvent({
+          type: "error", code: failure.code, message: failure.message, reason: failure.reason,
+          conversation_id: conversationId, failure,
+        }));
+      }
+    }
   }
 
   const submitApproval: RouteHandlerMethod = async (request, reply) => {

@@ -87,8 +87,9 @@ export type ChatTurnFailure = {
   user_message_id: string;
   code: string;
   message: string;
-  reason?: "insufficient_credits" | "provider_unreachable";
+  reason?: "insufficient_credits" | "provider_unreachable" | "page_save";
   retryable: boolean;
+  page_save?: { draft?: string };
 };
 
 export class ChatTurnError extends Error {

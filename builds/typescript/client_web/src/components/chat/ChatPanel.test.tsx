@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import * as gatewayApi from "@/api/gateway-adapter";
 import { ChatTurnError, type PendingApproval } from "@/api/types";
 import type { Message } from "@/types/ui";
 
@@ -253,6 +254,39 @@ describe("ChatPanel typing indicator behavior", () => {
       retryFailureId: "failure-1",
       echoUserMessage: false,
     });
+  });
+
+  it("restores an unsaved plan and retries the original request after reopening the chat", async () => {
+    const user = userEvent.setup();
+    const content = "Save the walking plan.";
+    const messages: Message[] = [
+      { id: "user-1", role: "user", content },
+      { id: "assistant-1", role: "assistant", content: "I am drafting your plan." },
+    ];
+    const hookState = makeHookState({ messages, conversationId: "fitness-chat" });
+    useGatewayChatMock.mockReturnValue(hookState);
+    const getConversation = vi.spyOn(gatewayApi, "getConversation").mockResolvedValueOnce({
+      id: "fitness-chat", title: null, created_at: "", updated_at: "",
+      messages: messages.map(({ id, role, content }) => ({ id, role: role as "user" | "assistant", content })),
+      turn_failures: [{
+        id: "save-failure", user_message_id: "user-1", code: "tool_error", reason: "page_save",
+        message: "The plan changes are still unsaved.", retryable: true,
+        page_save: { draft: "Walk 20 minutes on Tuesday." },
+      }],
+    });
+    try {
+      render(<ChatPanel activeConversationId="fitness-chat" isEmpty={false} />);
+
+      expect(await screen.findByText("The plan changes are still unsaved.")).toBeInTheDocument();
+      await user.click(screen.getByText("View unsaved draft edits"));
+      expect(screen.getByText("Walk 20 minutes on Tuesday.")).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "Retry save" }));
+      expect(hookState.append).toHaveBeenCalledWith(content, {
+        metadata: undefined, retryFailureId: "save-failure", echoUserMessage: false,
+      });
+    } finally {
+      getConversation.mockRestore();
+    }
   });
 
   it("does not offer a fresh conversation action for normal existing history", () => {

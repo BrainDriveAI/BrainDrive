@@ -74,6 +74,8 @@ Do not store BrainDrive Models keys in memory documents, provider preferences by
 
 Conversation failure metadata preserves the provider connection reason for recovery after reopening a chat. When a request fails before reaching the model because the context size is unknown, the owner can set the limit and retry the saved message.
 
+Expert plan saves record a checkpoint in the conversation before writing. It fingerprints the Goals, Plan, and Journal files and keeps any proposed draft edits for recovery. The Memory tool checks the revision inside the existing page write lock. If files changed during an interrupted save, the owner reviews the page before making another write.
+
 - Git history records memory changes and supports per-path history. It is not the secret vault and does not protect plaintext accidentally written into memory.
 - The macOS desktop supervisor selects the bundled Git for Memory initialization, save locking, history, backup, and restore. It uses the existing repository at the owner's Memory path. See the [desktop runtime boundary](../../../builds/typescript/src-tauri/README.md).
 - In Your Agent, an approved restore can recover an earlier owner instruction, a package file, or work retained after its Expert page was deleted. The tool reviews the exact path and version, requires the owner's approval, and checks the reviewed state before writing.
