@@ -2,13 +2,17 @@ import { useEffect, useState } from "react";
 
 import { logout } from "@/api/auth-adapter";
 import { getConfig } from "@/api/config-adapter";
+import { getDesktopStartupError, retryDesktopRuntime } from "@/api/runtime-api-base";
 import AuthFlow from "@/components/auth/AuthFlow";
+import StartupRecovery from "@/components/auth/StartupRecovery";
 import AppShell from "@/components/layout/AppShell";
 
-type AppScreen = "loading" | "auth" | "main";
+type AppScreen = "loading" | "recovery" | "auth" | "main";
 
 export default function App() {
   const [screen, setScreen] = useState<AppScreen>("loading");
+  const [startupAttempt, setStartupAttempt] = useState(0);
+  const [startupError, setStartupError] = useState("");
   const [deploymentMode, setDeploymentMode] = useState<"local" | "managed">("local");
   const [installMode, setInstallMode] = useState<"dev" | "local" | "prod" | "unknown">(
     "unknown"
@@ -18,34 +22,49 @@ export default function App() {
 
   useEffect(() => {
     let isCancelled = false;
-    void getConfig().then((config) => {
-      if (isCancelled) {
-        return;
-      }
-      setDeploymentMode(config.mode);
-      setInstallMode(config.installMode);
-      setInstallLocation(config.installLocation);
-      setAppVersion(config.appVersion);
+    void (async () => {
+      try {
+        if (startupAttempt > 0) await retryDesktopRuntime();
+        const config = await getConfig();
+        if (isCancelled) return;
 
-      if (config.mode === "managed") {
-        // Managed mode: user is already authenticated via gateway proxy headers.
-        // Skip the auth screen entirely.
-        setScreen("main");
-      } else {
-        setScreen("auth");
+        setDeploymentMode(config.mode);
+        setInstallMode(config.installMode);
+        setInstallLocation(config.installLocation);
+        setAppVersion(config.appVersion);
+        // Managed users authenticate through the gateway proxy before reaching the client.
+        setScreen(config.mode === "managed" ? "main" : "auth");
+      } catch {
+        const detail = await getDesktopStartupError();
+        if (!isCancelled) {
+          setStartupError(detail ?? "BrainDrive couldn't connect to its local services. Try again to reconnect.");
+          setScreen("recovery");
+        }
       }
-    });
+    })();
 
     return () => {
       isCancelled = true;
     };
-  }, []);
+  }, [startupAttempt]);
 
   if (screen === "loading") {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-bd-bg-primary px-4">
         <p className="text-sm text-bd-text-muted">Loading...</p>
       </div>
+    );
+  }
+
+  if (screen === "recovery") {
+    return (
+      <StartupRecovery
+        message={startupError}
+        onRetry={() => {
+          setScreen("loading");
+          setStartupAttempt((attempt) => attempt + 1);
+        }}
+      />
     );
   }
 

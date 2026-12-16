@@ -73,6 +73,7 @@ Do not store BrainDrive Models keys in memory documents, provider preferences by
 ## History, export, backup, restore, and migration
 
 - Git history records memory changes and supports per-path history. It is not the secret vault and does not protect plaintext accidentally written into memory.
+- The macOS desktop supervisor selects the bundled Git for Memory initialization, save locking, history, backup, and restore. It uses the existing repository at the owner's Memory path. See the [desktop runtime boundary](../../../builds/typescript/src-tauri/README.md).
 - In Your Agent, an approved restore can recover an earlier owner instruction, a package file, or work retained after its Expert page was deleted. The tool reviews the exact path and version, requires the owner's approval, and checks the reviewed state before writing.
 - BrainDrive generates `me/pages.md` from the current pages and the state of their work files. It is readable in BrainDrive Settings under Your Agent → Advanced.
 - Browser migration downloads through `GET /export` stream a private temporary archive containing Memory and any available encrypted vault and master-key files. The download removes its temporary archive after completion or cancellation. The explicit Memory export tool saves its archive in the owner's `exports` directory.

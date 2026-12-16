@@ -3,6 +3,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { gitExecutable } from "../git.js";
 import { getVaultSecret } from "../secrets/vault.js";
 import { loadMasterKey } from "../secrets/key-provider.js";
 import { resolveSecretsPaths } from "../secrets/paths.js";
@@ -222,7 +223,7 @@ async function runGit(
   const fullArgs = [...safePrefix, ...args];
 
   return new Promise((resolve, reject) => {
-    const child = spawn("git", fullArgs, {
+    const child = spawn(gitExecutable(), fullArgs, {
       cwd,
       env: {
         ...process.env,

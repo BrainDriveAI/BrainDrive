@@ -11,6 +11,10 @@ type GitResult = {
 
 export class WorkFileConflictError extends Error {}
 
+function gitExecutable(): string {
+  return process.env.BRAINDRIVE_GIT_EXECUTABLE || "git";
+}
+
 /** Cooperating Gateway and MCP writers use the same prepared ref transaction. */
 export async function withWorkFileLock<T>(
   memoryRoot: string,
@@ -25,7 +29,7 @@ export async function withWorkFileLock<T>(
 
   const key = createHash("sha256").update((profile ? "me/profile.md" : page).normalize("NFC")).digest("hex");
   const ref = `refs/braindrive/work-files/${key}`;
-  const git = spawn("git", ["-c", `safe.directory=${memoryRoot}`, "update-ref", "--stdin"], {
+  const git = spawn(gitExecutable(), ["-c", `safe.directory=${memoryRoot}`, "update-ref", "--stdin"], {
     cwd: memoryRoot,
     env: { ...process.env, LC_ALL: "C" },
     stdio: ["pipe", "pipe", "pipe"],
@@ -65,7 +69,7 @@ export async function withWorkFileLock<T>(
 async function runGit(args: string[], cwd: string): Promise<GitResult> {
   const safeArgs = ["-c", `safe.directory=${cwd}`, ...args];
   return new Promise((resolve, reject) => {
-    const child = spawn("git", safeArgs, {
+    const child = spawn(gitExecutable(), safeArgs, {
       cwd,
       env: {
         ...process.env,

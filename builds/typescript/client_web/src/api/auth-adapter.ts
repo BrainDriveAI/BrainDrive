@@ -45,8 +45,11 @@ export async function fetchBootstrapStatus(): Promise<AuthBootstrapStatus> {
   }
 
   const payload = (await response.json()) as Partial<AuthBootstrapStatus>;
+  if (typeof payload?.account_initialized !== "boolean") {
+    throw new Error("invalid_bootstrap_account_state");
+  }
+  const accountInitialized = payload.account_initialized;
   const mode = normalizeAuthMode(payload.mode);
-  const accountInitialized = Boolean(payload.account_initialized);
 
   currentAuthMode = mode;
   hasLoadedBootstrapStatus = true;
