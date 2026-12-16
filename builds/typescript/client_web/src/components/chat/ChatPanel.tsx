@@ -253,7 +253,9 @@ export default function ChatPanel({
         setHistory(conversation);
         const last = conversation.messages.at(-1);
         const lastFailure = conversation.turn_failures?.at(-1);
-        if (last?.role === "user" && lastFailure?.retryable && lastFailure.user_message_id === last.id) {
+        const latestUser = conversation.messages.filter(({ role }) => role === "user").at(-1);
+        if ((lastFailure?.reason === "page_save" && latestUser?.id === lastFailure.user_message_id)
+          || (last?.role === "user" && lastFailure?.retryable && lastFailure.user_message_id === last.id)) {
           setRestoredFailure(lastFailure);
         }
         setConnectionStatus("connected");
@@ -319,7 +321,7 @@ export default function ChatPanel({
   const turnFailure = error instanceof ChatTurnError ? error.failure : !error && !isLoading ? restoredFailure : null;
   const chatError = historyError ?? error?.message ?? turnFailure?.message ?? null;
   const visibleChatError =
-    chatError && chatError !== dismissedError ? chatError : null;
+    chatError && (turnFailure?.id ?? chatError) !== dismissedError ? chatError : null;
   const turnErrorCode = turnFailure?.code ?? errorCode;
   const isUnknownContextLimit = turnErrorCode === "context_limit_unknown";
   const normalizedVisibleChatError = visibleChatError?.toLowerCase() ?? "";
@@ -362,7 +364,7 @@ export default function ChatPanel({
   function resetErrorPresentation() {
     setHistoryError(null);
     if (visibleChatError) {
-      setDismissedError(visibleChatError);
+      setDismissedError(turnFailure?.id ?? visibleChatError);
     }
     setConnectionStatus("connected");
   }
@@ -546,11 +548,19 @@ export default function ChatPanel({
                   primaryActionLabel={isUnknownContextLimit ? "Open AI Models" : undefined}
                   onPrimaryAction={isUnknownContextLimit ? onOpenSettings : undefined}
                   onRetry={canRetry ? handleRetryCurrentTurn : undefined}
+                  retryLabel={turnFailure?.reason === "page_save" ? "Retry save" : undefined}
                   onDismiss={() => {
                     setHistoryError(null);
-                    setDismissedError(visibleChatError);
+                    setDismissedError(turnFailure?.id ?? visibleChatError);
                   }}
-                />
+                >
+                  {turnFailure?.page_save?.draft && (
+                    <details className="mt-2 text-sm text-bd-text-primary">
+                      <summary className="cursor-pointer">View unsaved draft edits</summary>
+                      <p className="mt-2 whitespace-pre-wrap break-words">{turnFailure.page_save.draft}</p>
+                    </details>
+                  )}
+                </ErrorMessage>
               )}
             </MessageList>
           )) : contentOverride}

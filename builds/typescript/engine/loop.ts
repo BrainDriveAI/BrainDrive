@@ -393,6 +393,10 @@ export async function* runAgentLoop(
             output: guardedResult.output,
           }),
         });
+        if (guardedResult.status === "error" && guardedResult.recoverable === false) {
+          yield { type: "error", code: "tool_error", message: "Tool execution was stopped." };
+          return;
+        }
         continue;
       }
 
@@ -497,6 +501,7 @@ export async function* runAgentLoop(
         }
       }
 
+      if (options.signal?.aborted) return;
       const result = await toolExecutor.execute(
         auth,
         buildToolContext(

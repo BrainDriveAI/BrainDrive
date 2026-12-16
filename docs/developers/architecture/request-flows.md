@@ -43,6 +43,7 @@ For the PAA v1 boundary, the gateway also asks the Auth service to authorize eac
 ### Persistence
 
 - User, assistant, and tool messages are written through `GatewayConversationService` and the configured markdown conversation repository. The repository also stores a review’s tool identity and terminal outcome as conversation metadata for the client’s history view. Review metadata stays outside the messages sent to the model.
+- The first-plan and plan-update tools on the current Expert page share a limit of two consecutive rejected save attempts per turn. The model receives the first tool failure and can correct the edit. The Gateway preserves an unresolved save with the original turn for the client to show again after a restart.
 - Project association, prompt-audit artifacts, and audit logs can write under the configured memory root when their features are active.
 - Memory tools may write/delete owner memory and create Git commits. Their declarations and auth context determine approval and permission behavior.
 - Provider credentials are resolved from environment references or the encrypted vault and are passed to the adapter in memory; they are not conversation content.
