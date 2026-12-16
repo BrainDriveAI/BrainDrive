@@ -4,13 +4,40 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { commitMemoryChange, ensureGitReady } from "../git.js";
+import { commitMemoryChange, commitMemoryPathWithNewFiles, ensureGitReady, historyForPath, withWorkFileLock } from "../git.js";
+import { gitStatusPorcelain } from "./backup-git.js";
 
 const execFileAsync = promisify(execFileCallback);
 
 describe("memory git checkpoints", () => {
+  it.skipIf(process.platform === "win32")("uses desktop Git for initialization, locking, history, and backup without Git on PATH", async () => {
+    const { stdout } = await execFileAsync("which", ["git"]);
+    const root = await mkdtemp(path.join(os.tmpdir(), "memory-bundled-git-"));
+    const workFile = "documents/finance/added/note.md";
+
+    try {
+      vi.stubEnv("PATH", root);
+      vi.stubEnv("BRAINDRIVE_GIT_EXECUTABLE", stdout.trim());
+      await ensureGitReady(root);
+      const file = path.join(root, workFile);
+      await withWorkFileLock(root, file, async (isWorkFile) => {
+        expect(isWorkFile).toBe(true);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, "Persisted note\n");
+        await commitMemoryPathWithNewFiles(root, "Save work file", workFile);
+      });
+      expect(await historyForPath(root, file)).toEqual([
+        expect.objectContaining({ message: "Save work file" }),
+      ]);
+      expect(await gitStatusPorcelain(root)).toBe("");
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("preserves operation-specific messages after the baseline commit", async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), "memory-git-test-"));
 

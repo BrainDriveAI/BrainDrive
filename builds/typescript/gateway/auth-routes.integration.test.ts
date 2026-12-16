@@ -1377,6 +1377,126 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(dispatched).toHaveLength(2);
   });
 
+  it("loads a cold Ollama model, budgets its first chat, and reports distinct context and connection failures", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", undefined);
+    const model = "qwen3.5:9b";
+    const baseUrl = "http://ollama.example/prefix/v1";
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: { base_url: baseUrl, provider_id: "ollama", model, api_key_env: "OLLAMA_API_KEY" },
+    });
+    let loaded = false;
+    let contextLength: number | undefined = 4096;
+    let unreachable = false;
+    const calls: string[] = [];
+    const completions: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const path = new URL(input).pathname;
+      calls.push(path);
+      if (unreachable) throw new TypeError("fetch failed");
+      if (path === "/prefix/api/ps") {
+        return Response.json({ models: loaded ? [{ model, context_length: contextLength }] : [] });
+      }
+      if (path === "/prefix/api/chat") {
+        expect(JSON.parse(String(init?.body))).toEqual({ model, messages: [], stream: false });
+        loaded = true;
+        return Response.json({ done: true });
+      }
+      if (path === "/prefix/v1/models") return Response.json({ data: [{ id: model }] });
+      expect(path).toBe("/prefix/v1/chat/completions");
+      completions.push(JSON.parse(String(init?.body)).messages.at(-1).content);
+      return streamingProviderResponse("READY");
+    }));
+
+    const send = (content: string, retry?: { conversation_id: string; retry_failure_id: string }) => context!.app.inject({
+      method: "POST", url: "/message",
+      headers: { ...localOwnerAdminHeaders(), ...(retry ? { "x-conversation-id": retry.conversation_id } : {}) },
+      payload: { content, ...(retry ? { retry_failure_id: retry.retry_failure_id } : {}) },
+    });
+    const first = await send("Reply with READY.");
+    expect(first.body).toContain("READY");
+    expect(first.body).toContain("event: done");
+    expect(calls).toEqual(["/prefix/api/ps", "/prefix/api/chat", "/prefix/api/ps", "/prefix/v1/chat/completions"]);
+
+    const overflow = await send("Too much text. ".repeat(2_000));
+    expect(overflow.body).toContain('"code":"context_overflow"');
+    contextLength = undefined;
+    const unknown = await send("Hello again.");
+    expect(unknown.body).toContain('"code":"context_limit_unknown"');
+    expect(unknown.body).toContain('"retryable":true');
+    const { conversation_id, failure } = JSON.parse(unknown.body.match(/event: error\ndata: (.+)/u)![1]!);
+
+    unreachable = true;
+    const offline = await send("Hello from offline.");
+    expect(offline.body).toContain('"code":"provider_error"');
+    expect(offline.body).toContain('"reason":"provider_unreachable"');
+    expect(completions).toEqual(["Reply with READY."]);
+
+    unreachable = false;
+    const saved = await context.app.inject({
+      method: "PUT", url: "/settings", headers: localOwnerAdminHeaders(),
+      payload: { ollama_context_window: { provider_profile: "default", base_url: baseUrl, model, tokens: 4096 } },
+    });
+    expect(saved.json().ollama_context_window).toEqual({ model, tokens: 4096 });
+    const retried = await send("Hello again.", { conversation_id, retry_failure_id: failure.id });
+    expect(retried.body).toContain("event: done");
+
+    expect(completions).toEqual(["Reply with READY.", "Hello again."]);
+  });
+
+  it("saves Ollama context caps per endpoint and model, and uses the lower reported allocation", async () => {
+    vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", undefined);
+    const baseUrl = "http://ollama.example/v1";
+    const model = "qwen3.5:9b";
+    const profile = { base_url: baseUrl, provider_id: "ollama", model, api_key_env: "OLLAMA_API_KEY" };
+    context = await createTestServer({
+      authMode: "local-owner",
+      adapterConfig: { ...profile, default_provider_profile: "ollama", provider_profiles: { ollama: profile } },
+    });
+    const settings = (payload?: object) => context!.app.inject({
+      method: payload ? "PUT" : "GET", url: "/settings", headers: localOwnerAdminHeaders(),
+      ...(payload ? { payload } : {}),
+    });
+    const scope = { provider_profile: "ollama", base_url: baseUrl, model };
+    const saved = await settings({ ollama_context_window: { ...scope, tokens: 8192 } });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().ollama_context_window).toEqual({ model, tokens: 8192 });
+
+    const otherEndpoint = await settings({ provider_base_url: { provider_profile: "ollama", base_url: "http://other.example/v1" } });
+    expect(otherEndpoint.json().ollama_context_window.tokens).toBeNull();
+    await settings({ provider_base_url: { provider_profile: "ollama", base_url: baseUrl } });
+    const otherModel = await settings({ default_model: "llama3.2" });
+    expect(otherModel.json().ollama_context_window).toEqual({ model: "llama3.2", tokens: null });
+    await settings({ default_model: model });
+
+    let allocated: number | undefined = 4096;
+    let catalogMetadata: { context_length?: number } = {};
+    const complete = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/ps")) return Response.json({ models: [{ model, context_length: allocated }] });
+      if (url.endsWith("/models")) return Response.json({ data: [{ id: model, ...catalogMetadata }] });
+      expect(url).toBe(`${baseUrl}/chat/completions`);
+      complete();
+      return streamingProviderResponse("READY");
+    }));
+    const send = () => context!.app.inject({
+      method: "POST", url: "/message", headers: localOwnerAdminHeaders(),
+      payload: { content: "test ".repeat(3_000) },
+    });
+    expect((await send()).body).toContain('"code":"context_overflow"');
+    expect(complete).not.toHaveBeenCalled();
+    allocated = undefined;
+    expect((await send()).body).toContain("event: done");
+    const cleared = await settings({ ollama_context_window: { ...scope, tokens: null } });
+    expect(cleared.json().ollama_context_window.tokens).toBeNull();
+    expect((await send()).body).toContain('"code":"context_limit_unknown"');
+    expect(complete).toHaveBeenCalledOnce();
+    catalogMetadata = { context_length: 8192 };
+    expect((await send()).body).toContain("event: done");
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
   it("omits older history before a continuation and preserves the full live tool result", async () => {
     vi.stubEnv("BRAINDRIVE_CONTEXT_WINDOW_TOKENS", "4096");
     vi.stubEnv("BRAINDRIVE_CONTEXT_RESPONSE_HEADROOM_TOKENS", "512");

@@ -1,8 +1,11 @@
 import { AlertCircle, RefreshCw, Settings, X } from "lucide-react";
+import type { ReactNode } from "react";
 
 type ErrorMessageProps = {
   message: string;
   onRetry?: () => void;
+  retryLabel?: string;
+  children?: ReactNode;
   onDismiss?: () => void;
   onOpenSettings?: () => void;
   primaryActionLabel?: string;
@@ -14,6 +17,8 @@ type ErrorMessageProps = {
 export default function ErrorMessage({
   message,
   onRetry,
+  retryLabel = "Try Again",
+  children,
   onDismiss,
   onOpenSettings,
   primaryActionLabel,
@@ -31,6 +36,7 @@ export default function ErrorMessage({
         />
         <div className="min-w-0 flex-1">
           <p className="whitespace-pre-line text-sm text-bd-text-primary">{message}</p>
+          {children}
           <div className="mt-2 flex gap-2">
             {onPrimaryAction && primaryActionLabel && (
               <button
@@ -67,7 +73,7 @@ export default function ErrorMessage({
                 className="flex items-center gap-1.5 rounded-lg bg-bd-bg-tertiary px-3 py-1.5 text-xs text-bd-text-secondary transition-colors hover:bg-bd-bg-hover"
               >
                 <RefreshCw size={12} strokeWidth={1.5} />
-                Try Again
+                {retryLabel}
               </button>
             )}
             {onDismiss && (

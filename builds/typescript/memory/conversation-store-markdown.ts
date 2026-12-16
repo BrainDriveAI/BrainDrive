@@ -146,11 +146,18 @@ export class MarkdownConversationStore implements ConversationRepository {
     };
   }
 
-  saveConversationFailure(conversationId: string, failure: ConversationTurnFailure): void {
+  saveConversationFailure(conversationId: string, failure: ConversationTurnFailure, replaces?: string): void {
     const filePath = this.conversationPath(conversationId);
     const document = parseConversationDocument(readFileSync(filePath, "utf8"));
-    const failures = (document.frontmatter.turn_failures ?? []).filter((entry) => entry.id !== failure.id);
+    const failures = (document.frontmatter.turn_failures ?? []).filter((entry) => entry.id !== failure.id && entry.id !== replaces);
     document.frontmatter.turn_failures = [...failures, failure];
+    writeFileAtomic(filePath, renderConversationDocument(document));
+  }
+
+  clearConversationFailure(conversationId: string, failureId: string): void {
+    const filePath = this.conversationPath(conversationId);
+    const document = parseConversationDocument(readFileSync(filePath, "utf8"));
+    document.frontmatter.turn_failures = document.frontmatter.turn_failures?.filter((entry) => entry.id !== failureId);
     writeFileAtomic(filePath, renderConversationDocument(document));
   }
 
@@ -415,7 +422,16 @@ function isConversationTurnFailure(value: unknown): value is ConversationTurnFai
     && "code" in value && ["provider_error", "tool_error", "context_overflow", "context_limit_unknown"].includes(String(value.code))
     && "message" in value && typeof value.message === "string"
     && "retryable" in value && typeof value.retryable === "boolean"
-    && (!("reason" in value) || value.reason === "insufficient_credits");
+    && (!("reason" in value) || value.reason === "insufficient_credits" || value.reason === "provider_unreachable"
+      || value.reason === "page_save")
+    && (!("page_save" in value) || isPageSaveCheckpoint(value.page_save));
+}
+
+function isPageSaveCheckpoint(value: unknown): boolean {
+  return typeof value === "object" && value !== null
+    && "page_id" in value && typeof value.page_id === "string"
+    && "revision" in value && typeof value.revision === "string" && /^[a-f0-9]{64}$/u.test(value.revision)
+    && (!("draft" in value) || typeof value.draft === "string");
 }
 
 function isConversationReview(value: unknown): value is ConversationReview {

@@ -253,7 +253,9 @@ export default function ChatPanel({
         setHistory(conversation);
         const last = conversation.messages.at(-1);
         const lastFailure = conversation.turn_failures?.at(-1);
-        if (last?.role === "user" && lastFailure?.retryable && lastFailure.user_message_id === last.id) {
+        const latestUser = conversation.messages.filter(({ role }) => role === "user").at(-1);
+        if ((lastFailure?.reason === "page_save" && latestUser?.id === lastFailure.user_message_id)
+          || (last?.role === "user" && lastFailure?.retryable && lastFailure.user_message_id === last.id)) {
           setRestoredFailure(lastFailure);
         }
         setConnectionStatus("connected");
@@ -319,24 +321,28 @@ export default function ChatPanel({
   const turnFailure = error instanceof ChatTurnError ? error.failure : !error && !isLoading ? restoredFailure : null;
   const chatError = historyError ?? error?.message ?? turnFailure?.message ?? null;
   const visibleChatError =
-    chatError && chatError !== dismissedError ? chatError : null;
-  const isContextOverflowError = (turnFailure?.code ?? errorCode) === "context_overflow";
+    chatError && (turnFailure?.id ?? chatError) !== dismissedError ? chatError : null;
+  const turnErrorCode = turnFailure?.code ?? errorCode;
+  const isUnknownContextLimit = turnErrorCode === "context_limit_unknown";
   const normalizedVisibleChatError = visibleChatError?.toLowerCase() ?? "";
   const isProviderError = visibleChatError != null && (
-    (turnFailure?.code ?? errorCode) === "provider_error" ||
-    normalizedVisibleChatError.includes("credentials") ||
-    normalizedVisibleChatError.includes("quota") ||
-    normalizedVisibleChatError.includes("credits") ||
-    normalizedVisibleChatError.includes("api key") ||
-    normalizedVisibleChatError.includes("could not be reached") ||
-    normalizedVisibleChatError.includes("provider") ||
-    normalizedVisibleChatError.includes("model")
-  ) && !isContextOverflowError;
+    turnErrorCode === "provider_error" || !turnErrorCode && (
+      normalizedVisibleChatError.includes("credentials") ||
+      normalizedVisibleChatError.includes("quota") ||
+      normalizedVisibleChatError.includes("credits") ||
+      normalizedVisibleChatError.includes("api key") ||
+      normalizedVisibleChatError.includes("could not be reached") ||
+      normalizedVisibleChatError.includes("provider") ||
+      normalizedVisibleChatError.includes("model")
+    )
+  );
   const lastUserMessage = [...messages].reverse().find((message) => message.role === "user") ?? null;
   const canRetry = Boolean(turnFailure?.retryable && lastUserMessage?.content && conversationId && !isLoading);
   const visibleRecoveryMessage = turnFailure?.reason === "insufficient_credits"
     ? "The model provider has no available credits. Add credits or save a funded key in Settings, then try again."
-    : isProviderError
+    : turnFailure?.reason === "provider_unreachable"
+      ? "BrainDrive couldn't reach the selected provider. Check its server address in AI Models and try again."
+      : isProviderError
       ? canRetry
         ? "The model connection was interrupted. Try again, or open BrainDrive settings if this keeps happening."
         : "The model connection was interrupted. Check BrainDrive settings or continue from your conversation."
@@ -358,7 +364,7 @@ export default function ChatPanel({
   function resetErrorPresentation() {
     setHistoryError(null);
     if (visibleChatError) {
-      setDismissedError(visibleChatError);
+      setDismissedError(turnFailure?.id ?? visibleChatError);
     }
     setConnectionStatus("connected");
   }
@@ -539,12 +545,22 @@ export default function ChatPanel({
                 <ErrorMessage
                   message={visibleRecoveryMessage ?? visibleChatError}
                   onOpenSettings={isProviderError ? onOpenSettings : undefined}
+                  primaryActionLabel={isUnknownContextLimit ? "Open AI Models" : undefined}
+                  onPrimaryAction={isUnknownContextLimit ? onOpenSettings : undefined}
                   onRetry={canRetry ? handleRetryCurrentTurn : undefined}
+                  retryLabel={turnFailure?.reason === "page_save" ? "Retry save" : undefined}
                   onDismiss={() => {
                     setHistoryError(null);
-                    setDismissedError(visibleChatError);
+                    setDismissedError(turnFailure?.id ?? visibleChatError);
                   }}
-                />
+                >
+                  {turnFailure?.page_save?.draft && (
+                    <details className="mt-2 text-sm text-bd-text-primary">
+                      <summary className="cursor-pointer">View unsaved draft edits</summary>
+                      <p className="mt-2 whitespace-pre-wrap break-words">{turnFailure.page_save.draft}</p>
+                    </details>
+                  )}
+                </ErrorMessage>
               )}
             </MessageList>
           )) : contentOverride}

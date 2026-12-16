@@ -1019,7 +1019,16 @@ describe("Phase 1 Expert package workflow", () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const pageGuidance = path.join(memoryRoot, EXPERT_PAGE_GUIDANCE_PATH);
-    const previousBundled = bundled.pageGuidance
+    const previousSaveGuidance = bundled.pageGuidance
+      .replace(/^A handoff follows[^\n]+/mu,
+        "Save the starting snapshot yourself before confirming the handoff.")
+      .replace(/^For a first plan, the combined[^\n]+/mu,
+        "When handing off the first saved plan, add a dated starting snapshot to Your Journal in the same turn. Record the owner's starting point and their first agreed action. Use the journal's insertion anchor and a dated `## YYYY-MM-DD - Title` heading followed by `- Entry:`. Keep existing entries and tell the owner how to start and when to return. Close with the actual page name and the navigation, for example: “Open Fitness in the sidebar, then Your Files, to see Your Goals, Your Plan and Your Journal.”")
+      .replace(/^When the owner accepts a reviewed first plan[^\n]+\n\nA calculation,[^\n]+/mu,
+        "When the Expert's review and eligibility rules allow a first plan to be saved, use `memory_save_first_plan` with the current page ID, exact edits to Goals and Plan, the owner's starting point, and their first agreed action. This is the first-plan Journal write referenced in the Expert's package. Omit `goals_edits` when approved Goals are already saved and need no changes. For a Goals-only save, continue to use the ordinary page-work tool. If an exact edit fails, read the affected files and retry the combined save. Confirm the snapshot when the result includes `snapshot_saved: true`. If the host lacks the tool, save through its authorized storage and verify the snapshot separately.")
+      .replace(/^If the skill requires verification[^\n]+/mu,
+        "If the skill requires verification before a plan save, call the appropriate calculator in the acceptance turn, even if the earlier proposal used the same figures. Save from that result and the owner's latest corrections.");
+    const previousBundled = previousSaveGuidance
       .replace(/^When the owner starts an interview, goals, or planning conversation,[^\n]+/mu,
         "When the owner starts an interview, goals, or planning conversation, call `memory_read_profile` with no arguments before the first reply. In BrainDrive this is the Profile read referred to in the Expert's instructions. If the host does not offer the tool, read the exact path `me/profile.md` through its Memory file tool. Use relevant facts from the file in that reply and ask only about information that is missing or needs confirmation. Do not ask a broad question the saved Profile already answers. If the read fails, tell the owner when the missing context affects your reply.")
       .replace(/^When `memory_read_expert_context`[\s\S]*?(?=^## Give advice)/mu, "")

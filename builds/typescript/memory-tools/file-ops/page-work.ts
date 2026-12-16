@@ -126,6 +126,67 @@ function isBlankPageWork(content: string): boolean {
   return /^(?:# Your (?:Goals|Plan))?\s*$/u.test(content) || /^\*\*Status:\*\* Not started\r?$/miu.test(content);
 }
 
+export function isPagePlanSave(
+  toolName: string, input: Record<string, unknown>, memoryRoot: string, pageId: string, pending: boolean,
+): boolean {
+  if (toolName === "memory_save_first_plan") {
+    return input.page_id === pageId || !firstPlanPayload.shape.page_id.safeParse(input.page_id).success;
+  }
+  if (toolName !== "memory_update_page_work") return false;
+
+  const target = pageWorkPath(input, memoryRoot);
+  if (target === `documents/${pageId}/plan.md`) return true;
+  const targetPage = /^documents\/([^/]+)\/(?:spec|plan)\.md$/u.exec(target ?? "")?.[1];
+  return pending && !firstPlanPayload.shape.page_id.safeParse(targetPage).success;
+}
+
+export function pageWorkPath(input: Record<string, unknown>, memoryRoot: string): string | undefined {
+  if (typeof input.path !== "string") return undefined;
+  try {
+    return toMemoryRelativePath(memoryRoot, resolveMemoryPath(memoryRoot, input.path));
+  } catch {
+    return undefined;
+  }
+}
+
+export function pagePlanDraft(toolName: string, input: Record<string, unknown>): string | undefined {
+  const edits = toolName === "memory_save_first_plan"
+    ? (Array.isArray(input.plan_edits) ? input.plan_edits : [])
+    : [input, ...(Array.isArray(input.additional_edits) ? input.additional_edits : [])];
+  const text: string[] = [];
+  for (const edit of edits.slice(0, maxAdditionalEdits + 1)) {
+    if (!edit || typeof edit !== "object" || typeof edit.replace !== "string") continue;
+    const replacement = edit.replace.trim();
+    if (replacement && replacement !== edit.find) text.push(replacement);
+  }
+  return text.join("\n\n").slice(0, 16000) || undefined;
+}
+
+export async function readPagePlanRevision(memoryRoot: string, pageId: string): Promise<string> {
+  const root = await realpath(memoryRoot);
+  const folder = path.join(root, "documents", firstPlanPayload.shape.page_id.parse(pageId));
+  const files = await Promise.all(Object.keys(PAGE_WORK_FILES).map(async (name) => {
+    const file = path.join(folder, name);
+    const details = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!details) return null;
+    if (!details.isFile() || details.nlink !== 1 || await realpath(file) !== file) {
+      throw new ToolExecutionFailure("invalid_input", "A page file is unavailable for save recovery.", false);
+    }
+    const bytes = await readExistingFile(file);
+    return bytes && createHash("sha256").update(bytes).digest("hex");
+  }));
+  return createHash("sha256").update(JSON.stringify(files)).digest("hex");
+}
+
+async function checkPagePlanRevision(context: ToolContext, pageId: string): Promise<void> {
+  if (context.pagePlanRevision && await readPagePlanRevision(context.memoryRoot, pageId) !== context.pagePlanRevision) {
+    throw new ToolExecutionFailure("execution_failed", "The page files changed. Review Your Files before retrying.", false);
+  }
+}
+
 async function saveFirstPlan(context: ToolContext, input: Record<string, unknown>) {
   const parsed = firstPlanPayload.safeParse(input);
   if (!parsed.success) {
@@ -162,6 +223,7 @@ async function saveFirstPlan(context: ToolContext, input: Record<string, unknown
         throw new ToolExecutionFailure("permission_denied", "You don't have permission to save all the files for this first plan.", false);
       }
     }
+    await checkPagePlanRevision(context, page_id);
     const root = await realpath(memoryRoot);
     const journalFile = path.join(root, paths.journal);
     const journal = await readPageJournal(journalFile);
@@ -219,6 +281,7 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
   if (!page) throw new ToolExecutionFailure("invalid_input", "Choose Goals or Plan on an active Expert page.");
   const { find, replace, change, reason, journal_correction, additional_edits = [] } = parsed.data;
   return withWorkFileLock(memoryRoot, file, async () => {
+    if (name === "plan.md") await checkPagePlanRevision(context, page.id);
     const root = await realpath(memoryRoot);
     const relative = toMemoryRelativePath(memoryRoot, file);
     const target = path.join(root, relative);

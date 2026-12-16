@@ -3,8 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { BrowserRouter } from "react-router-dom";
 
 import { __resetAuthAdapterForTests } from "@/api/auth-adapter";
+import { setGatewayBaseUrlForTests } from "@/api/runtime-api-base";
 
 import App from "./App";
+
+const invokeMock = vi.fn();
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
 
 let accountInitialized = true;
 let installMode: "dev" | "local" | "prod" = "local";
@@ -20,13 +26,15 @@ function renderApp() {
 describe("App", () => {
   beforeEach(() => {
     __resetAuthAdapterForTests();
+    invokeMock.mockReset();
+    setGatewayBaseUrlForTests(null);
     accountInitialized = true;
     installMode = "local";
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const requestUrl = typeof input === "string" ? input : input.toString();
-        if (requestUrl.includes("/api/config")) {
+        if (requestUrl.endsWith("/config")) {
           return new Response(
             JSON.stringify({
               mode: "local",
@@ -41,7 +49,7 @@ describe("App", () => {
           );
         }
 
-        if (requestUrl.includes("/api/auth/bootstrap-status")) {
+        if (requestUrl.endsWith("/auth/bootstrap-status")) {
           return new Response(
             JSON.stringify({
               account_initialized: accountInitialized,
@@ -112,6 +120,31 @@ describe("App", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    delete window.__TAURI_INTERNALS__;
+    setGatewayBaseUrlForTests(null);
+  });
+
+  it("recovers a failed desktop startup before loading config and account setup", async () => {
+    const user = userEvent.setup();
+    const startupError = "BrainDrive's bundled Git could not start.";
+    window.__TAURI_INTERNALS__ = {};
+    accountInitialized = false;
+    let ready = false;
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "restart_runtime") ready = true;
+      return ready
+        ? { state: "ready", gatewayBaseUrl: "http://127.0.0.1:42351", desktopApiToken: "synthetic-token" }
+        : { state: "failed", startupError };
+    });
+    renderApp();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(startupError);
+    expect(fetch).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Setup Your Login")).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith("restart_runtime");
+    expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:42351/config", expect.any(Object));
+    expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:42351/auth/bootstrap-status", expect.any(Object));
   });
 
   it("shows login screen on first load", async () => {

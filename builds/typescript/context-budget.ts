@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { GatewayContextSummary, GatewayMessage, StreamErrorCode, StreamEvent, ToolDefinition } from "./contracts.js";
 
 const DEFAULT_RESPONSE_HEADROOM_TOKENS = 8_000;
@@ -20,11 +21,13 @@ export function readContextLimit(value: string | number | undefined): number | u
 export function resolveContextWindowSettings(
   modelLimit: number | undefined,
   env: NodeJS.ProcessEnv = process.env,
+  ownerLimit?: number,
 ): ContextWindowSettings | null {
   const configuredLimit = readContextLimit(env.BRAINDRIVE_CONTEXT_WINDOW_TOKENS);
-  const knownLimit = readContextLimit(modelLimit) ?? configuredLimit;
-  if (knownLimit === undefined) return null;
-  const contextWindowTokens = Math.min(knownLimit, configuredLimit ?? knownLimit);
+  const limits = [readContextLimit(modelLimit), readContextLimit(ownerLimit), configuredLimit]
+    .filter((limit): limit is number => limit !== undefined);
+  if (limits.length === 0) return null;
+  const contextWindowTokens = Math.min(...limits);
   const warningThreshold = Number(env.BRAINDRIVE_CONTEXT_WARNING_THRESHOLD);
   return {
     contextWindowTokens,
@@ -32,6 +35,11 @@ export function resolveContextWindowSettings(
       ?? Math.min(DEFAULT_RESPONSE_HEADROOM_TOKENS, Math.ceil(contextWindowTokens / 4)),
     warningThreshold: warningThreshold > 0 && warningThreshold < 1 ? warningThreshold : DEFAULT_WARNING_THRESHOLD,
   };
+}
+
+export function modelContextLimitKey(profile: string, baseUrl: string, model: string): string {
+  const scope = JSON.stringify([profile, baseUrl.replace(/\/+$/u, ""), model]);
+  return createHash("sha256").update(scope).digest("hex");
 }
 
 // The adapter/provider still enforces the exact limit for its own tokenizer.
