@@ -3,9 +3,12 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { fetchBootstrapStatus, login, resetPassword, restoreSession, signup } from "@/api/auth-adapter";
 
+import { getDesktopStartupError, retryDesktopRuntime } from "@/api/runtime-api-base";
+
 import ForgotPasswordPage from "./ForgotPasswordPage";
 import LoginPage from "./LoginPage";
 import SignupPage from "./SignupPage";
+import StartupRecovery from "./StartupRecovery";
 
 type AuthFlowProps = {
   mode: "local" | "managed";
@@ -26,16 +29,20 @@ export default function AuthFlow({
   const [error, setError] = useState<string | null>(null);
   const [isLoadingBootstrap, setIsLoadingBootstrap] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [accountInitialized, setAccountInitialized] = useState(false);
+  const [accountInitialized, setAccountInitialized] = useState<boolean | null>(null);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
 
     setIsLoadingBootstrap(true);
     setError(null);
+    setBootstrapError(null);
 
     void (async () => {
       try {
+        if (bootstrapAttempt > 0) await retryDesktopRuntime();
         const status = await fetchBootstrapStatus();
         if (cancelled) {
           return;
@@ -53,10 +60,10 @@ export default function AuthFlow({
 
         applyRouteScreen(status.account_initialized);
       } catch {
+        const startupError = await getDesktopStartupError();
         if (!cancelled) {
-          setAccountInitialized(true);
-          setScreen("login");
-          setError("Unable to reach the auth service. Please verify the backend is running.");
+          setAccountInitialized(null);
+          setBootstrapError(startupError ?? "BrainDrive couldn't check your account. Try again to reconnect.");
         }
       } finally {
         if (!cancelled) {
@@ -69,10 +76,10 @@ export default function AuthFlow({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [bootstrapAttempt]);
 
   useEffect(() => {
-    if (isLoadingBootstrap) {
+    if (isLoadingBootstrap || accountInitialized === null) {
       return;
     }
 
@@ -155,6 +162,18 @@ export default function AuthFlow({
       <div className="flex min-h-dvh items-center justify-center bg-bd-bg-primary px-4">
         <p className="text-sm text-bd-text-muted">Preparing secure sign-in...</p>
       </div>
+    );
+  }
+
+  if (bootstrapError) {
+    return (
+      <StartupRecovery
+        message={bootstrapError}
+        onRetry={() => {
+          setIsLoadingBootstrap(true);
+          setBootstrapAttempt((attempt) => attempt + 1);
+        }}
+      />
     );
   }
 

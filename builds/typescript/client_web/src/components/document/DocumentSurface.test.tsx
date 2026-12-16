@@ -10,6 +10,44 @@ describe("DocumentSurface", () => {
     expect(screen.getByText("A clear first step.")).toBeInTheDocument();
   });
 
+  it("hides Markdown comments while preserving the status, visible text and code examples", () => {
+    const content = [
+      "# Your Plan",
+      "",
+      "**Status:** Not started",
+      "",
+      "## First step",
+      "",
+      "<!-- Internal planning hint. -->",
+      "",
+      "<!-- Internal multiline",
+      "planning hint. --> Visible after the comment.",
+      "",
+      "Visible before <!-- Internal inline hint. --> and after.",
+      "",
+      "`<!-- Inline example. -->`",
+      "",
+      "```html",
+      "<!-- Fenced example. -->",
+      "```",
+      "",
+      '<div title="<!-- Literal markup attribute. -->">Example markup</div>',
+    ].join("\n");
+
+    render(<DocumentSurface mode="read" content={content} />);
+
+    const document = screen.getByRole("article", { name: "Document content" });
+    expect(document).toHaveTextContent("Status: Not started");
+    expect(screen.getByRole("heading", { name: "First step" })).toBeVisible();
+    expect(document).not.toHaveTextContent(/Internal (?:inline |multiline )?planning hint|Internal inline hint/);
+    expect(document).toHaveTextContent("Visible after the comment.");
+    expect(document).toHaveTextContent("Visible before and after.");
+    expect(document).toHaveTextContent("<!-- Inline example. -->");
+    expect(document).toHaveTextContent("<!-- Fenced example. -->");
+    expect(document).toHaveTextContent('<div title="<!-- Literal markup attribute. -->">Example markup</div>');
+    expect(document.querySelector("[title]")).toBeNull();
+  });
+
   it("keeps the document editable as plain text", () => {
     const onChange = vi.fn();
     render(<DocumentSurface mode="edit" content="# Your Plan" onChange={onChange} />);

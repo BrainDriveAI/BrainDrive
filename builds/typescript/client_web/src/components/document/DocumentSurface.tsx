@@ -23,7 +23,7 @@ export default function DocumentSurface({ mode, content, onChange }: DocumentSur
   return (
     <article aria-label="Document content" className="py-2">
       <div className="prose-bd max-w-full text-[15px] leading-7 text-bd-text-primary">
-        <MarkdownContent content={content} />
+        <MarkdownContent content={content} hideHtmlComments />
       </div>
     </article>
   );
