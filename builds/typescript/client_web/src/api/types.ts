@@ -87,7 +87,7 @@ export type ChatTurnFailure = {
   user_message_id: string;
   code: string;
   message: string;
-  reason?: "insufficient_credits";
+  reason?: "insufficient_credits" | "provider_unreachable";
   retryable: boolean;
 };
 
@@ -248,6 +248,7 @@ export type GatewaySettings = {
   default_provider_profile: string | null;
   available_models: string[];
   provider_profiles: GatewayProviderProfile[];
+  ollama_context_window?: { model: string; tokens: number | null };
   braindrive_models_key: GatewayBrainDriveModelsKeyState | null;
   memory_backup: GatewayMemoryBackupSettings | null;
 };

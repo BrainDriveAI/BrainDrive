@@ -145,7 +145,7 @@ export type ConversationTurnFailure = {
   user_message_id: string;
   code: StreamErrorCode;
   message: string;
-  reason?: "insufficient_credits";
+  reason?: "insufficient_credits" | "provider_unreachable";
   retryable: boolean;
 };
 
@@ -191,7 +191,7 @@ export type StreamEvent =
   | ({ type: "approval-request" } & ApprovalRequest)
   | ({ type: "approval-result" } & ApprovalOutcome)
   | { type: "done"; conversation_id: string; message_id: string; finish_reason: string }
-  | { type: "error"; code: StreamErrorCode; message: string; reason?: "insufficient_credits";
+  | { type: "error"; code: StreamErrorCode; message: string; reason?: ConversationTurnFailure["reason"];
       conversation_id?: string; failure?: ConversationTurnFailure };
 
 export type ApprovalRequest = {
@@ -281,6 +281,7 @@ export type Preferences = {
   provider_credentials?: Record<string, ProviderCredentialPreference>;
   provider_base_urls?: Record<string, string>;
   provider_default_models?: Record<string, string>;
+  provider_model_context_limits?: Record<string, number>;
   secret_resolution?: SecretResolutionPreference;
   memory_backup?: MemoryBackupPreference;
   prompt_audit?: PromptAuditPreference;

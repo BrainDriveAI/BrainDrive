@@ -18,6 +18,8 @@ BrainDrive does not have one universal request flow. The route, authentication m
 6. `ToolExecutor` invokes an in-process or configured MCP-backed tool. MCP clients use Streamable HTTP and forward the derived request context to a declared server.
 7. The gateway records tool messages and assistant text in the conversation repository and formats client SSE events.
 
+The selected adapter can report a model's context limit before the gateway constructs the budget. The stream distinguishes an unknown budget, a prompt that exceeds a known budget, and a provider connection failure.
+
 ### Non-participants
 
 - The web client does not call a model provider directly and does not read the secret vault.
