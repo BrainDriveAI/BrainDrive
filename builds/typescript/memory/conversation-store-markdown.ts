@@ -415,7 +415,7 @@ function isConversationTurnFailure(value: unknown): value is ConversationTurnFai
     && "code" in value && ["provider_error", "tool_error", "context_overflow", "context_limit_unknown"].includes(String(value.code))
     && "message" in value && typeof value.message === "string"
     && "retryable" in value && typeof value.retryable === "boolean"
-    && (!("reason" in value) || value.reason === "insufficient_credits");
+    && (!("reason" in value) || value.reason === "insufficient_credits" || value.reason === "provider_unreachable");
 }
 
 function isConversationReview(value: unknown): value is ConversationReview {

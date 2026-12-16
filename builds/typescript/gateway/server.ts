@@ -16,7 +16,7 @@ import {
   resolveEffectiveAdapterConfig,
 } from "../adapters/index.js";
 import type { ModelAdapter, ProviderModel } from "../adapters/base.js";
-import { contextBudgetError, readContextLimit, resolveContextWindowSettings } from "../context-budget.js";
+import { contextBudgetError, modelContextLimitKey, readContextLimit, resolveContextWindowSettings } from "../context-budget.js";
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import { authMiddleware } from "../auth/middleware.js";
 import { createLocalPaaAuthService } from "../auth/policy.js";
@@ -170,6 +170,12 @@ const settingsUpdateSchema = z
         base_url: z.string().trim().url(),
       })
       .optional(),
+    ollama_context_window: z.object({
+      provider_profile: z.string().trim().min(1),
+      base_url: z.string().trim().url(),
+      model: z.string().trim().min(1),
+      tokens: z.number().int().positive().nullable(),
+    }).strict().optional(),
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, {
@@ -1031,8 +1037,27 @@ export async function buildServer(rootDir = process.cwd()) {
       providerSetupError = error;
     }
 
+    const streamClosed = new AbortController();
+    reply.raw.once("close", () => {
+      if (!reply.raw.writableFinished) streamClosed.abort();
+    });
+    const ownerLimit = liveAdapterConfig.provider_id?.toLowerCase() === "ollama"
+      ? readContextLimit(livePreferences.provider_model_context_limits?.[modelContextLimitKey(
+        resolveSettingsModelProfile(adapterConfig, livePreferences), liveAdapterConfig.base_url, liveAdapterConfig.model,
+      )])
+      : undefined;
     let modelContextLimit = readContextLimit(liveAdapterConfig.model_context_limits?.[liveAdapterConfig.model]);
-    if (!modelContextLimit && !readContextLimit(process.env.BRAINDRIVE_CONTEXT_WINDOW_TOKENS) && modelAdapter?.listModels) {
+    const hasConfiguredLimit = Boolean(modelContextLimit || ownerLimit || readContextLimit(process.env.BRAINDRIVE_CONTEXT_WINDOW_TOKENS));
+    let contextDiscoveryError: ReturnType<typeof classifyProviderError> | undefined;
+    if (modelAdapter?.resolveContextLimit) {
+      try {
+        const discovered = await modelAdapter.resolveContextLimit(streamClosed.signal);
+        if (discovered !== undefined) modelContextLimit = Math.min(modelContextLimit ?? discovered, discovered);
+      } catch (error) {
+        // A known budget lets completion proceed even when the metadata endpoint is unavailable.
+        if (!hasConfiguredLimit) contextDiscoveryError = classifyProviderError(error);
+      }
+    } else if (!hasConfiguredLimit && modelAdapter?.listModels) {
       const selection = JSON.stringify([
         livePreferences.active_provider_profile ?? adapterConfig.default_provider_profile, liveAdapterConfig.base_url, liveAdapterConfig.model,
       ]);
@@ -1044,7 +1069,8 @@ export async function buildServer(rootDir = process.cwd()) {
       }
       modelContextLimit = await discoveredContextLimit.limit;
     }
-    const contextBudget = resolveContextWindowSettings(modelContextLimit);
+    if (reply.raw.destroyed) return;
+    const contextBudget = resolveContextWindowSettings(modelContextLimit, process.env, ownerLimit);
     const fullContext = conversations.buildConversationMessages(conversationId, finalPrompt);
     const contextWindow = prepareContextWindow({
       settings: contextBudget,
@@ -1063,7 +1089,7 @@ export async function buildServer(rootDir = process.cwd()) {
       warning_threshold: contextWindow.usage.threshold,
       dropped_units: contextWindow.usage.droppedUnits,
       dropped_messages: contextWindow.usage.droppedMessages,
-      failure: contextWindow.failure,
+      failure: contextDiscoveryError?.code ?? contextWindow.failure,
     });
 
     const engineRequest = gatewayAdapter.buildEngineRequest({
@@ -1120,10 +1146,6 @@ export async function buildServer(rootDir = process.cwd()) {
         elapsed_ms: Number((performance.now() - messageRouteStartedAt).toFixed(2)),
       });
     }
-    const streamClosed = new AbortController();
-    reply.raw.once("close", () => {
-      if (!reply.raw.writableFinished) streamClosed.abort();
-    });
     reply.raw.writeHead(200, streamHeaders);
     reply.raw.flushHeaders();
     if (chatTimingEnabled) {
@@ -1160,8 +1182,8 @@ export async function buildServer(rootDir = process.cwd()) {
     try {
       if (!modelAdapter) throw providerSetupError;
       publishContextNotice(contextWindow);
-      const events = contextWindow.failure || !contextBudget
-        ? [contextBudgetError(contextWindow.failure ?? "context_limit_unknown")]
+      const events = contextDiscoveryError || contextWindow.failure || !contextBudget
+        ? [contextDiscoveryError ?? contextBudgetError(contextWindow.failure ?? "context_limit_unknown")]
         : runAgentLoop(
         modelAdapter,
         turnExecutor,
@@ -1232,7 +1254,8 @@ export async function buildServer(rootDir = process.cwd()) {
             code: event.code,
             message: event.message,
             reason: event.reason,
-            retryable: event.code === "provider_error" && !toolRequested && !assistantBuffer.trim(),
+            retryable: (event.code === "provider_error" || event.code === "context_limit_unknown")
+              && !toolRequested && !assistantBuffer.trim(),
           };
           conversations.recordFailure(conversationId, failure);
           if (!reply.raw.destroyed) {
@@ -3034,6 +3057,15 @@ export async function buildServer(rootDir = process.cwd()) {
       return;
     }
 
+    const contextWindowUpdate = body.ollama_context_window;
+    if (contextWindowUpdate && (
+      !isKnownProviderProfile(adapterConfig, contextWindowUpdate.provider_profile) ||
+      resolveAdapterProfile(adapterConfig, contextWindowUpdate.provider_profile).provider_id?.toLowerCase() !== "ollama"
+    )) {
+      sendInvalidRequest(reply, "/settings", 1);
+      return;
+    }
+
     const applySettingsUpdate = (currentPreferences: Preferences): Preferences => {
       const nextPreferences: Preferences = { ...currentPreferences };
       if (body.default_model !== undefined) {
@@ -3076,6 +3108,14 @@ export async function buildServer(rootDir = process.cwd()) {
             ? normalizeOllamaOpenAIBaseUrl(base_url)
             : base_url;
         nextPreferences.provider_base_urls = urls;
+      }
+      if (contextWindowUpdate) {
+        const { provider_profile, base_url, model, tokens } = contextWindowUpdate;
+        const key = modelContextLimitKey(provider_profile, base_url, model);
+        const limits = { ...nextPreferences.provider_model_context_limits };
+        if (tokens === null) delete limits[key];
+        else limits[key] = tokens;
+        nextPreferences.provider_model_context_limits = limits;
       }
       return nextPreferences;
     };
@@ -4530,6 +4570,7 @@ function buildSettingsPayload(
     credential_mode: "plain" | "secret_ref" | "unset";
     credential_ref: string | null;
   }>;
+  ollama_context_window?: { model: string; tokens: number | null };
   braindrive_models_key: {
     status:
       | "provisioned"
@@ -4594,6 +4635,9 @@ function buildSettingsPayload(
   );
   const memoryBackup = preferences.memory_backup;
   const brainDriveModelsKey = preferences.braindrive_models_key;
+  const activeModel = activeProfileEntry?.provider_id.toLowerCase() === "ollama"
+    ? resolveEffectiveAdapterConfig(adapterConfig, preferences)
+    : null;
 
   return {
     default_model: effectiveDefaultModel,
@@ -4605,6 +4649,14 @@ function buildSettingsPayload(
     default_provider_profile: adapterConfig.default_provider_profile ?? null,
     available_models: availableModels,
     provider_profiles: providerProfilePayload,
+    ...(activeModel && activeProfileId ? {
+      ollama_context_window: {
+        model: activeModel.model,
+        tokens: preferences.provider_model_context_limits?.[
+          modelContextLimitKey(activeProfileId, activeModel.base_url, activeModel.model)
+        ] ?? null,
+      },
+    } : {}),
     braindrive_models_key: brainDriveModelsKey
       ? {
           status: brainDriveModelsKey.status ?? "provisioned",
@@ -4763,7 +4815,7 @@ function listProviderProfiles(adapterConfig: AdapterConfig): Array<{
     {
       id: adapterConfig.default_provider_profile ?? "default",
       provider_id: adapterConfig.provider_id ?? "default",
-      base_url: "",
+      base_url: adapterConfig.provider_id?.toLowerCase() === "ollama" ? adapterConfig.base_url : "",
       model: adapterConfig.model,
     },
   ];

@@ -194,6 +194,38 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(screen.queryByRole("button", { name: "Try Again" })).not.toBeInTheDocument();
   });
 
+  it("shows the unknown context limit and opens AI Models instead of showing a connection error", () => {
+    const onOpenSettings = vi.fn();
+    const message = "BrainDrive could not determine a safe context size for the selected model.";
+    useGatewayChatMock.mockReturnValue(makeHookState({
+      error: new Error(message),
+      errorCode: "context_limit_unknown",
+    }));
+
+    render(<ChatPanel activeConversationId={null} isEmpty={false} onOpenSettings={onOpenSettings} />);
+
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.queryByText(/connection was interrupted/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open AI Models" }));
+    expect(onOpenSettings).toHaveBeenCalledOnce();
+  });
+
+  it("distinguishes an unreachable provider from the unknown-context error", () => {
+    useGatewayChatMock.mockReturnValue(makeHookState({
+      error: new ChatTurnError({
+        id: "failure-1", user_message_id: "user-1", code: "provider_error", reason: "provider_unreachable",
+        message: "BrainDrive could not reach the provider.", retryable: true,
+      }),
+      errorCode: "provider_error",
+    }));
+
+    render(<ChatPanel activeConversationId={null} isEmpty={false} onOpenSettings={vi.fn()} />);
+
+    expect(screen.getByText(/couldn't reach the selected provider/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open Settings" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open AI Models" })).not.toBeInTheDocument();
+  });
+
   it("treats provider timeout messages as provider errors regardless of casing", () => {
     const onOpenSettings = vi.fn();
     const hookState = makeHookState({

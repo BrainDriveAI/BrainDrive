@@ -90,9 +90,7 @@ import type {
 } from "@/api/types";
 import type { UserProfile } from "@/types/ui";
 
-type SettingsPatch = Partial<Pick<GatewaySettings, "default_model" | "active_provider_profile">> & {
-  provider_base_url?: { provider_profile: string; base_url: string };
-};
+type SettingsPatch = Parameters<typeof updateGatewaySettings>[0];
 
 type SettingsModalProps = {
   mode?: "local" | "managed";
@@ -3472,6 +3470,15 @@ function ModelSection({
               </div>
             </div>
 
+            {isOllama && activeProfile && settings.ollama_context_window && (
+              <OllamaContextWindow
+                key={JSON.stringify([activeProfile.id, activeProfile.base_url, settings.ollama_context_window])}
+                profile={activeProfile}
+                contextWindow={settings.ollama_context_window}
+                onSaveSettings={onSaveSettings}
+              />
+            )}
+
             {modelCatalogError && (
               <div className="rounded-lg border border-bd-border bg-bd-bg-tertiary px-3 py-2 text-xs text-bd-text-secondary">
                 <div className="flex items-start gap-1.5">
@@ -3752,6 +3759,68 @@ function ModelSection({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+function OllamaContextWindow({ profile, contextWindow, onSaveSettings }: {
+  profile: GatewayProviderProfile;
+  contextWindow: NonNullable<GatewaySettings["ollama_context_window"]>;
+  onSaveSettings: (patch: SettingsPatch) => Promise<GatewaySettings>;
+}) {
+  const inputId = useId();
+  const [value, setValue] = useState(contextWindow.tokens?.toString() ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const text = value.trim();
+  const tokens = text === "" ? null : Number(text);
+
+  async function save(): Promise<void> {
+    setError(null);
+    if (tokens !== null && (!/^\d+$/u.test(text) || !Number.isSafeInteger(tokens) || tokens < 1)) {
+      setError("Enter a positive whole number of tokens, or leave the field blank.");
+      return;
+    }
+    setSaving(true);
+    try {
+      await onSaveSettings({
+        ollama_context_window: { provider_profile: profile.id, base_url: profile.base_url, model: contextWindow.model, tokens },
+      });
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Unable to save the context window. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor={inputId} className="text-sm font-medium text-bd-text-secondary">Context window (tokens)</label>
+      <p id={`${inputId}-help`} className="text-xs text-bd-text-muted">
+        Match the context size configured for {contextWindow.model} in Ollama. Leave blank for automatic detection.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          id={inputId}
+          aria-describedby={`${inputId}-help`}
+          aria-invalid={error ? true : undefined}
+          inputMode="numeric"
+          placeholder="Automatic"
+          className="h-10 min-w-0 flex-1 rounded-lg border border-bd-border bg-bd-bg-secondary px-3 text-sm text-bd-text-primary outline-none focus:border-bd-amber"
+          value={value}
+          disabled={saving}
+          onChange={(event) => { setValue(event.target.value); setError(null); }}
+        />
+        <button
+          type="button"
+          disabled={saving || text === (contextWindow.tokens?.toString() ?? "")}
+          onClick={() => void save()}
+          className="rounded-lg bg-bd-amber px-3 py-2 text-xs font-medium text-bd-bg-primary hover:bg-bd-amber-hover disabled:opacity-60"
+        >
+          {saving ? "Saving..." : "Save context window"}
+        </button>
+      </div>
+      {error && <p role="alert" className="text-xs text-bd-danger">{error}</p>}
     </div>
   );
 }

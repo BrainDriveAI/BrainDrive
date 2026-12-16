@@ -320,23 +320,27 @@ export default function ChatPanel({
   const chatError = historyError ?? error?.message ?? turnFailure?.message ?? null;
   const visibleChatError =
     chatError && chatError !== dismissedError ? chatError : null;
-  const isContextOverflowError = (turnFailure?.code ?? errorCode) === "context_overflow";
+  const turnErrorCode = turnFailure?.code ?? errorCode;
+  const isUnknownContextLimit = turnErrorCode === "context_limit_unknown";
   const normalizedVisibleChatError = visibleChatError?.toLowerCase() ?? "";
   const isProviderError = visibleChatError != null && (
-    (turnFailure?.code ?? errorCode) === "provider_error" ||
-    normalizedVisibleChatError.includes("credentials") ||
-    normalizedVisibleChatError.includes("quota") ||
-    normalizedVisibleChatError.includes("credits") ||
-    normalizedVisibleChatError.includes("api key") ||
-    normalizedVisibleChatError.includes("could not be reached") ||
-    normalizedVisibleChatError.includes("provider") ||
-    normalizedVisibleChatError.includes("model")
-  ) && !isContextOverflowError;
+    turnErrorCode === "provider_error" || !turnErrorCode && (
+      normalizedVisibleChatError.includes("credentials") ||
+      normalizedVisibleChatError.includes("quota") ||
+      normalizedVisibleChatError.includes("credits") ||
+      normalizedVisibleChatError.includes("api key") ||
+      normalizedVisibleChatError.includes("could not be reached") ||
+      normalizedVisibleChatError.includes("provider") ||
+      normalizedVisibleChatError.includes("model")
+    )
+  );
   const lastUserMessage = [...messages].reverse().find((message) => message.role === "user") ?? null;
   const canRetry = Boolean(turnFailure?.retryable && lastUserMessage?.content && conversationId && !isLoading);
   const visibleRecoveryMessage = turnFailure?.reason === "insufficient_credits"
     ? "The model provider has no available credits. Add credits or save a funded key in Settings, then try again."
-    : isProviderError
+    : turnFailure?.reason === "provider_unreachable"
+      ? "BrainDrive couldn't reach the selected provider. Check its server address in AI Models and try again."
+      : isProviderError
       ? canRetry
         ? "The model connection was interrupted. Try again, or open BrainDrive settings if this keeps happening."
         : "The model connection was interrupted. Check BrainDrive settings or continue from your conversation."
@@ -539,6 +543,8 @@ export default function ChatPanel({
                 <ErrorMessage
                   message={visibleRecoveryMessage ?? visibleChatError}
                   onOpenSettings={isProviderError ? onOpenSettings : undefined}
+                  primaryActionLabel={isUnknownContextLimit ? "Open AI Models" : undefined}
+                  onPrimaryAction={isUnknownContextLimit ? onOpenSettings : undefined}
                   onRetry={canRetry ? handleRetryCurrentTurn : undefined}
                   onDismiss={() => {
                     setHistoryError(null);
