@@ -38,11 +38,14 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 const BROWSER_ACCESS_DEFAULT_PORT: u16 = 18088;
 const BROWSER_ACCESS_FALLBACK_END_PORT: u16 = 18107;
 const FIREWALL_RULE_NAME: &str = "BrainDrive Browser Access";
+const BUNDLED_GIT_ERROR: &str =
+    "BrainDrive's bundled Git could not start. Reinstall BrainDrive, then try again.";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeStatus {
     state: String,
+    startup_error: Option<&'static str>,
     gateway_base_url: String,
     desktop_api_token: String,
     services: Vec<ServiceStatus>,
@@ -115,6 +118,21 @@ struct RuntimeStartup {
     tailnet_bridge_child: Option<Child>,
     tailscale_status: TailscaleAccessStatus,
     context: RuntimeContext,
+}
+
+struct StartupChildren(Vec<Child>);
+
+impl Drop for StartupChildren {
+    fn drop(&mut self) {
+        stop_runtime_children(&mut self.0);
+    }
+}
+
+fn stop_runtime_children(children: &mut Vec<Child>) {
+    for mut child in children.drain(..).rev() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 #[derive(Clone)]
@@ -252,6 +270,7 @@ impl RuntimeManager {
             inner: Mutex::new(RuntimeInner {
                 status: RuntimeStatus {
                     state: "not-started".to_string(),
+                    startup_error: None,
                     gateway_base_url: String::new(),
                     desktop_api_token: String::new(),
                     services: Vec::new(),
@@ -289,6 +308,7 @@ impl RuntimeManager {
         }
 
         inner.status.state = "starting".to_string();
+        inner.status.startup_error = None;
         drop(inner);
 
         let result = start_runtime(app);
@@ -305,6 +325,11 @@ impl RuntimeManager {
             }
             Err(error) => {
                 inner.status.state = "failed".to_string();
+                inner.status.startup_error = Some(if error == BUNDLED_GIT_ERROR {
+                    BUNDLED_GIT_ERROR
+                } else {
+                    "BrainDrive's local services could not start. Try again. If the problem continues, check the desktop logs."
+                });
                 Err(error)
             }
         }
@@ -333,11 +358,7 @@ impl RuntimeManager {
                 let _ = child.wait();
             }
             inner.bridge_child = None;
-            for child in &mut inner.children {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            inner.children.clear();
+            stop_runtime_children(&mut inner.children);
             inner.context = None;
             if inner.status.state != "not-started" {
                 inner.status.state = "stopped".to_string();
@@ -588,7 +609,9 @@ fn get_runtime_status(runtime: State<Arc<RuntimeManager>>) -> RuntimeStatus {
     let deadline = Instant::now() + Duration::from_secs(35);
     loop {
         let status = runtime.status();
-        if status.state != "starting" || Instant::now() >= deadline {
+        if !matches!(status.state.as_str(), "not-started" | "starting")
+            || Instant::now() >= deadline
+        {
             return status;
         }
         thread::sleep(Duration::from_millis(100));
@@ -651,12 +674,17 @@ fn apply_browser_access_firewall_rule(
 }
 
 #[tauri::command]
-fn restart_runtime(
+async fn restart_runtime(
     app: tauri::AppHandle,
-    runtime: State<Arc<RuntimeManager>>,
+    runtime: State<'_, Arc<RuntimeManager>>,
 ) -> Result<RuntimeStatus, String> {
-    runtime.stop();
-    runtime.start(&app)
+    let runtime = Arc::clone(runtime.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        runtime.stop();
+        runtime.start(&app)
+    })
+    .await
+    .map_err(display_error)?
 }
 
 #[tauri::command]
@@ -833,6 +861,7 @@ fn start_runtime(app: &tauri::AppHandle) -> Result<RuntimeStartup, String> {
 
     let runtime_roots = RuntimeRoots::resolve(app)?;
     let node = resolve_node(app)?;
+    let bundled_git = resolve_bundled_git(app)?;
     let browser_access_config_path = browser_access_settings_path(&paths.config_root);
     let browser_access_settings = ensure_browser_access_settings(&browser_access_config_path)?;
     let gateway_port = find_free_port()?;
@@ -852,29 +881,32 @@ fn start_runtime(app: &tauri::AppHandle) -> Result<RuntimeStartup, String> {
     );
 
     append_supervisor_log(&paths.log_root, "spawning mcp-memory");
-    let mut children = Vec::new();
-    children.push(spawn_mcp(
+    let mut children = StartupChildren(Vec::new());
+    children.0.push(spawn_mcp(
         &node,
         &runtime_roots.mcp_root,
         &paths,
         "memory",
         memory_port,
+        bundled_git.as_deref(),
     )?);
     append_supervisor_log(&paths.log_root, "spawning mcp-auth");
-    children.push(spawn_mcp(
+    children.0.push(spawn_mcp(
         &node,
         &runtime_roots.mcp_root,
         &paths,
         "auth",
         auth_port,
+        bundled_git.as_deref(),
     )?);
     append_supervisor_log(&paths.log_root, "spawning mcp-project");
-    children.push(spawn_mcp(
+    children.0.push(spawn_mcp(
         &node,
         &runtime_roots.mcp_root,
         &paths,
         "project",
         project_port,
+        bundled_git.as_deref(),
     )?);
 
     wait_for_health(memory_port, "/healthz", "mcp-memory", &paths.log_root)?;
@@ -882,7 +914,7 @@ fn start_runtime(app: &tauri::AppHandle) -> Result<RuntimeStartup, String> {
     wait_for_health(project_port, "/healthz", "mcp-project", &paths.log_root)?;
 
     append_supervisor_log(&paths.log_root, "spawning gateway");
-    children.push(spawn_gateway(GatewayLaunch {
+    children.0.push(spawn_gateway(GatewayLaunch {
         node: &node,
         typescript_root: &runtime_roots.typescript_root,
         paths: &paths,
@@ -891,6 +923,7 @@ fn start_runtime(app: &tauri::AppHandle) -> Result<RuntimeStartup, String> {
         desktop_api_token: &desktop_api_token,
         internal_transport_token: &browser_access_settings.transport_secret,
         mcp_servers_file: &mcp_servers_file,
+        bundled_git: bundled_git.as_deref(),
     })?);
     wait_for_health(gateway_port, "/health", "gateway", &paths.log_root)?;
 
@@ -923,6 +956,7 @@ fn start_runtime(app: &tauri::AppHandle) -> Result<RuntimeStartup, String> {
 
     let status = RuntimeStatus {
         state: "ready".to_string(),
+        startup_error: None,
         gateway_base_url,
         desktop_api_token,
         services: build_service_statuses(
@@ -940,7 +974,7 @@ fn start_runtime(app: &tauri::AppHandle) -> Result<RuntimeStartup, String> {
 
     Ok(RuntimeStartup {
         status,
-        children,
+        children: std::mem::take(&mut children.0),
         bridge_child,
         tailnet_bridge_child,
         tailscale_status,
@@ -1453,6 +1487,7 @@ fn spawn_mcp(
     paths: &RuntimePaths,
     kind: &str,
     port: u16,
+    bundled_git: Option<&Path>,
 ) -> Result<Child, String> {
     let script = PathBuf::from("dist").join("src").join("index.js");
     let script_path = mcp_root.join(&script);
@@ -1470,6 +1505,7 @@ fn spawn_mcp(
         .env("HOST", "127.0.0.1")
         .env("PORT", port.to_string())
         .env("MEMORY_ROOT", &paths.memory_root);
+    configure_git(&mut command, bundled_git);
     spawn_logged(command, &paths.log_root, &format!("mcp-{kind}"))
 }
 
@@ -1482,6 +1518,7 @@ struct GatewayLaunch<'a> {
     desktop_api_token: &'a str,
     internal_transport_token: &'a str,
     mcp_servers_file: &'a Path,
+    bundled_git: Option<&'a Path>,
 }
 
 fn spawn_gateway(launch: GatewayLaunch<'_>) -> Result<Child, String> {
@@ -1514,6 +1551,7 @@ fn spawn_gateway(launch: GatewayLaunch<'_>) -> Result<Child, String> {
         .env("PAA_AUTH_ALLOW_FIRST_SIGNUP_ANY_IP", "false")
         .env("MCP_SERVERS_FILE", launch.mcp_servers_file)
         .env("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1");
+    configure_git(&mut command, launch.bundled_git);
     spawn_logged(command, &launch.paths.log_root, "gateway")
 }
 
@@ -1956,6 +1994,37 @@ fn resolve_node(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     }
 
     Ok(PathBuf::from("node"))
+}
+
+fn resolve_bundled_git(app: &tauri::AppHandle) -> Result<Option<PathBuf>, String> {
+    if !cfg!(target_os = "macos") || tauri::is_dev() {
+        return Ok(None);
+    }
+    let directory = app
+        .path()
+        .resolve("desktop-runtime/git", BaseDirectory::Resource)
+        .map_err(|_| BUNDLED_GIT_ERROR.to_string())?;
+    if !directory.join("templates").is_dir()
+        || !["git", "git-remote-http", "git-remote-https"]
+            .iter()
+            .all(|file| directory.join(file).is_file())
+        || !Command::new(directory.join("git"))
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    {
+        return Err(BUNDLED_GIT_ERROR.to_string());
+    }
+    Ok(Some(directory))
+}
+
+fn configure_git(command: &mut Command, directory: Option<&Path>) {
+    if let Some(directory) = directory {
+        command
+            .env("BRAINDRIVE_GIT_EXECUTABLE", directory.join("git"))
+            .env("GIT_EXEC_PATH", directory)
+            .env("GIT_TEMPLATE_DIR", directory.join("templates"));
+    }
 }
 
 fn append_supervisor_log(log_root: &Path, message: &str) {

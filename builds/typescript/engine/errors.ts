@@ -1,6 +1,6 @@
 import type { StreamEvent } from "../contracts.js";
 
-export function classifyProviderError(error: unknown): StreamEvent {
+export function classifyProviderError(error: unknown): Extract<StreamEvent, { type: "error" }> {
   const providerMessage = error instanceof Error ? error.message : "The model provider failed to complete the request";
   const normalizedMessage = providerMessage.toLowerCase();
 
@@ -12,10 +12,13 @@ export function classifyProviderError(error: unknown): StreamEvent {
     };
   }
 
+  const reason = isInsufficientCreditsMessage(normalizedMessage)
+    ? "insufficient_credits"
+    : isConnectivityMessage(normalizedMessage) ? "provider_unreachable" : undefined;
   return {
     type: "error",
     code: "provider_error",
-    ...(isInsufficientCreditsMessage(normalizedMessage) ? { reason: "insufficient_credits" } : {}),
+    ...(reason ? { reason } : {}),
     message: sanitizeProviderMessage(normalizedMessage),
   };
 }

@@ -68,6 +68,7 @@ describe("classifyProviderError", () => {
     expect(event).toEqual({
       type: "error",
       code: "provider_error",
+      reason: "provider_unreachable",
       message: [
         "BrainDrive could not reach the provider.",
         "What to check:",

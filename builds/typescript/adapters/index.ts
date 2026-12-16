@@ -1,5 +1,6 @@
 import type { AdapterConfig, Preferences } from "../contracts.js";
 import type { ModelAdapter } from "./base.js";
+import { OllamaAdapter } from "./ollama.js";
 import { OpenAICompatibleAdapter } from "./openai-compatible.js";
 
 export type AdapterRuntimeSecrets = {
@@ -16,7 +17,9 @@ export function createModelAdapter(
 
   switch (adapterName) {
     case "openai-compatible":
-      return new OpenAICompatibleAdapter(resolvedConfig, runtimeSecrets);
+      return resolvedConfig.provider_id?.toLowerCase() === "ollama"
+        ? new OllamaAdapter(resolvedConfig, runtimeSecrets)
+        : new OpenAICompatibleAdapter(resolvedConfig, runtimeSecrets);
     default:
       throw new Error(`Unsupported provider adapter: ${adapterName}`);
   }

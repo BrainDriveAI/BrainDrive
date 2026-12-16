@@ -32,6 +32,8 @@ When an owner has authorized a new check-in and the Journal needs attention, `me
 
 The tracked full MCP configs declare all three as required first-party, system-shipped services. Configured `tool_sources` and the selected tracked JSON determine the tool graph; do not describe every runtime as having MCP tools.
 
+On packaged macOS desktop, the supervisor gives the first-party MCP services the same bundled Git path as the gateway. The Memory service uses that executable for history and the shared Work file lock.
+
 ## Critical trust boundary
 
 The standalone MCP services do not independently authenticate callers. Missing or malformed request-context headers default to a local owner context with owner permissions. The package's standalone Compose file binds `0.0.0.0` and publishes ports 8911–8913. Keep these services loopback-only or inside an explicitly trusted isolated network; never expose those published ports to untrusted clients.

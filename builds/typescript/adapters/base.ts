@@ -68,4 +68,5 @@ export interface ModelAdapter {
     options?: ModelAdapterCallOptions
   ): AsyncIterable<ModelStreamChunk>;
   listModels?(signal?: AbortSignal): Promise<ProviderModel[]>;
+  resolveContextLimit?(signal: AbortSignal): Promise<number | undefined>;
 }

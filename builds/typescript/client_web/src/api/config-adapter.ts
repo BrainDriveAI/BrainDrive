@@ -1,5 +1,5 @@
 import { buildLocalOwnerHeaders } from "./local-auth";
-import { apiFetch } from "./runtime-api-base";
+import { apiFetch, isTauriRuntime, resolveGatewayBaseUrl } from "./runtime-api-base";
 
 export type GatewayInstallMode = "dev" | "local" | "prod" | "unknown";
 export type GatewayInstallLocation = "local" | "managed" | "unknown";
@@ -32,16 +32,17 @@ const DEFAULT_LOCAL_CONFIG: GatewayClientConfig = {
 };
 
 export async function getConfig(): Promise<GatewayClientConfig> {
+  const desktop = isTauriRuntime();
+  if (desktop) await resolveGatewayBaseUrl();
+
   // Retry on failure with exponential backoff before falling through to
   // the local-mode default. This endpoint determines whether BD Core
   // shows its own login screen or trusts gateway-injected auth (managed
   // mode); falling through to "local" prematurely on a transient network
   // hiccup or a still-booting container produces a confusing login screen
   // for users who are already authenticated via the gateway. After this
-  // retry budget is exhausted, we still default to "local" — that's the
-  // safe choice for genuine local installs where /api/config legitimately
-  // 404s. The handoff path on the gateway side also probes this endpoint
-  // before redirecting, so reaching this fallback at all should be rare.
+  // retry budget is exhausted, browser requests still default to local mode.
+  // The desktop shell needs confirmed gateway configuration before auth.
   const attempts = [0, 500, 1000, 2000, 4000]; // ms backoff between attempts (5 total tries)
   let lastError: unknown = null;
 
@@ -75,10 +76,9 @@ export async function getConfig(): Promise<GatewayClientConfig> {
     }
   }
 
-  // All attempts exhausted — log and fall through to local-mode default.
-  // For a true local install this is correct; for a managed install it
-  // means the gateway is genuinely down and the user can't authenticate
-  // anyway, so showing the login screen is acceptable degraded UX.
+  if (desktop) {
+    throw lastError instanceof Error ? lastError : new Error("Unable to load desktop configuration.");
+  }
   if (lastError) {
     console.warn("[BD Core] getConfig failed after retries, defaulting to local mode:", lastError);
   }
