@@ -9,6 +9,7 @@ const restoreSessionMock = vi.fn();
 const loginMock = vi.fn();
 const signupMock = vi.fn();
 const resetPasswordMock = vi.fn();
+const invokeMock = vi.fn();
 
 vi.mock("@/api/auth-adapter", () => ({
   fetchBootstrapStatus: () => fetchBootstrapStatusMock(),
@@ -19,6 +20,10 @@ vi.mock("@/api/auth-adapter", () => ({
     signupMock(payload),
 }));
 
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+
 describe("AuthFlow", () => {
   beforeEach(() => {
     fetchBootstrapStatusMock.mockReset();
@@ -26,6 +31,7 @@ describe("AuthFlow", () => {
     loginMock.mockReset();
     signupMock.mockReset();
     resetPasswordMock.mockReset();
+    invokeMock.mockReset();
 
     restoreSessionMock.mockResolvedValue(false);
     loginMock.mockResolvedValue(undefined);
@@ -63,6 +69,34 @@ describe("AuthFlow", () => {
 
     expect(await screen.findByText("Setup Your Login")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create account" })).toBeInTheDocument();
+  });
+
+  it("shows a desktop startup error and restarts before checking for a new account", async () => {
+    const user = userEvent.setup();
+    const startupError = "BrainDrive's bundled Git could not start. Reinstall BrainDrive, then try again.";
+    window.__TAURI_INTERNALS__ = {};
+    try {
+      fetchBootstrapStatusMock.mockRejectedValueOnce(new Error("runtime failed"));
+      fetchBootstrapStatusMock.mockResolvedValueOnce({ account_initialized: false, mode: "local" });
+      invokeMock.mockResolvedValueOnce({ state: "failed", startupError });
+      invokeMock.mockResolvedValueOnce({ state: "failed" });
+      invokeMock.mockResolvedValueOnce({ state: "ready" });
+      render(
+        <MemoryRouter initialEntries={["/"]}>
+          <AuthFlow mode="local" onAuthenticated={() => {}} />
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(startupError);
+      expect(screen.queryByText("Welcome back to your BrainDrive.")).not.toBeInTheDocument();
+      expect(screen.queryByText("Setup Your Login")).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      expect(await screen.findByText("Setup Your Login")).toBeInTheDocument();
+      expect(invokeMock).toHaveBeenNthCalledWith(3, "restart_runtime");
+      expect(fetchBootstrapStatusMock).toHaveBeenCalledTimes(2);
+    } finally {
+      delete window.__TAURI_INTERNALS__;
+    }
   });
 
   it("redirects /signup to login when account is initialized", async () => {

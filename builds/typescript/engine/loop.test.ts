@@ -581,6 +581,7 @@ describe("runAgentLoop", () => {
       {
         type: "error",
         code: "provider_error",
+        reason: "provider_unreachable",
         message: expect.any(String),
       },
     ]);
