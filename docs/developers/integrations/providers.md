@@ -26,6 +26,8 @@ Release evidence for BrainDrive Models credit changes must show the provider bou
 
 The gateway resolves the effective profile and credential immediately before the chat model adapter is created. Provider network errors are classified for the stream. Endpoint reachability, model availability, account entitlement, and provider-specific behavior are not established by config parsing.
 
+The Ollama adapter reads the selected model's allocated `context_length` from `/api/ps`. On a chat request, it can load a cold model with an empty `/api/chat` request and read the allocation again before sending conversation content. If native metadata is unavailable, it checks the OpenAI-compatible catalog. The owner can supply a limit for the selected Ollama model in **Settings → AI Models**. The gateway applies the lowest available limit. [Ollama running models API](https://docs.ollama.com/api/ps)
+
 ## Streaming behavior
 
 For a provider response using server-sent events, the OpenAI-compatible adapter forwards each non-empty text delta to the Agent Loop as it arrives while it assembles the complete response for tool handling, persistence, and prompt auditing. This lets the UI render assistant text during generation. If the upstream stream is interrupted before any text is exposed, the adapter retries once. After a delta has been exposed, it does not retry the request because replaying a full response would duplicate visible text; the interruption is reported through the chat stream instead. A non-streaming provider response remains available as a completed response, but cannot provide incremental first-word delivery.

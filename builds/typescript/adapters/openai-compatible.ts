@@ -133,12 +133,16 @@ class ProviderStreamResponseError extends Error {}
 
 export class OpenAICompatibleAdapter implements ModelAdapter {
   constructor(
-    private readonly config: AdapterConfig,
+    protected readonly config: AdapterConfig,
     private readonly runtimeSecrets?: AdapterRuntimeSecrets
   ) {}
 
+  protected providerApiKey(): string {
+    return this.runtimeSecrets?.apiKey ?? process.env[this.config.api_key_env] ?? "";
+  }
+
   async listModels(signal?: AbortSignal): Promise<ProviderModel[]> {
-    const apiKey = this.runtimeSecrets?.apiKey ?? process.env[this.config.api_key_env] ?? "";
+    const apiKey = this.providerApiKey();
     const response = await fetch(`${this.config.base_url}/models`, {
       method: "GET",
       ...(signal ? { signal } : {}),
@@ -165,7 +169,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
     tools: ToolDefinition[],
     options?: ModelAdapterCallOptions
   ): Promise<ModelResponse> {
-    const apiKey = this.runtimeSecrets?.apiKey ?? process.env[this.config.api_key_env] ?? "";
+    const apiKey = this.providerApiKey();
     const url = `${this.config.base_url}/chat/completions`;
     const headers = {
       "content-type": "application/json",
@@ -224,7 +228,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
     tools: ToolDefinition[],
     options?: ModelAdapterCallOptions
   ): AsyncIterable<ModelStreamChunk> {
-    const apiKey = this.runtimeSecrets?.apiKey ?? process.env[this.config.api_key_env] ?? "";
+    const apiKey = this.providerApiKey();
     const url = `${this.config.base_url}/chat/completions`;
     const headers = {
       "content-type": "application/json",

@@ -59,21 +59,29 @@ export class GatewayConversationService {
     return message;
   }
 
-  takeRetry(conversationId: string, failureId: string, content: string): ConversationMessage | null {
+  takeRetry(conversationId: string, failureId: string, content: string, expertPageId?: string) {
     const detail = this.store.getConversation(conversationId);
-    const message = detail?.messages.at(-1);
     const failure = detail?.turn_failures?.at(-1);
+    if (failure?.reason === "page_save" && (!expertPageId || failure.page_save?.page_id !== expertPageId)) return null;
+    const message = failure?.page_save ? detail?.messages.filter(({ role }) => role === "user").at(-1) : detail?.messages.at(-1);
     if (message?.role !== "user" || message.content !== content ||
         !failure?.retryable || failure.id !== failureId || failure.user_message_id !== message.id) {
       return null;
     }
 
-    this.store.saveConversationFailure(conversationId, { ...failure, retryable: false });
-    return message;
+    const consumed = failure.page_save
+      ? { ...failure, id: crypto.randomUUID() }
+      : { ...failure, retryable: false };
+    this.store.saveConversationFailure(conversationId, consumed, failure.id);
+    return { message, failure: consumed };
   }
 
   recordFailure(conversationId: string, failure: ConversationTurnFailure): void {
     this.store.saveConversationFailure(conversationId, failure);
+  }
+
+  clearFailure(conversationId: string, failureId: string): void {
+    this.store.clearConversationFailure(conversationId, failureId);
   }
 
   appendAssistantMessage(conversationId: string, messageId: string, content: string): void {

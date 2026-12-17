@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { commitMemoryChange, ensureGitReady, withWorkFileLock } from "../../src/git.js";
 import { deleteMemoryPath, editMemoryFile, listProjects, readMemoryFile, writeMemoryFile } from "../../src/memory-core.js";
@@ -12,6 +12,25 @@ import { deleteMemoryPath, editMemoryFile, listProjects, readMemoryFile, writeMe
 const execFileAsync = promisify(execFileCallback);
 
 describe("memory git checkpoints", () => {
+  it.skipIf(process.platform === "win32")("saves a Work file with desktop Git and no system Git on PATH", async () => {
+    const { stdout } = await execFileAsync("which", ["git"]);
+    const git = stdout.trim();
+    const root = await mkdtemp(path.join(os.tmpdir(), "mcp-bundled-git-"));
+    const file = "documents/fitness/added/weekly.md";
+
+    try {
+      vi.stubEnv("PATH", root);
+      vi.stubEnv("BRAINDRIVE_GIT_EXECUTABLE", git);
+      await writeMemoryFile(root, file, "First draft\n");
+      await editMemoryFile(root, file, "First draft", "Saved edit");
+      const saved = await execFileAsync(git, ["-C", root, "show", `HEAD:${file}`]);
+      expect(saved.stdout).toBe("Saved edit\n");
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("preserves operation-specific messages after the baseline commit", async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), "mcp-memory-git-test-"));
 

@@ -25,6 +25,8 @@ The Tauri shell uses the Vite client during development. Its designed runtime bo
 - A graphical desktop session. Headless shells can run preflight/tests but do not prove the desktop window journey.
 - The Vite development port must be free. The embedded MCP and gateway ports are selected dynamically.
 
+The macOS build machine uses its development toolchain to stage Git with the release. Verify the signed DMG from Finder on a clean Mac without developer tools. Complete local account setup, save a Memory file, reopen the app, and confirm the saved contents and history. See the [desktop runtime boundary](../../../builds/typescript/src-tauri/README.md) for the packaging and startup behavior.
+
 Repository configuration defines Windows, macOS, and Linux bundle targets. That is configuration truth, not the claimed-platform matrix. The 2026-08-04 maintainer decision narrows the V1 J-05 evidence claim to native Windows. macOS and Linux remain configured targets without a V1 J-05 support claim; a later release may adopt either only with successful native evidence.
 
 WSL, Linux, and macOS may run `desktop:preflight`, `desktop:test`, compilation, and controlled launch diagnostics. Those results cannot substitute for the claimed native Windows J-05 evidence. Final readiness fails closed until the Windows report is present, valid, and compatible with the source candidate.

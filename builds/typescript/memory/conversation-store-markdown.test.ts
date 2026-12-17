@@ -57,7 +57,10 @@ it("reopens a failed owner turn and allows only one retry for that failure", () 
     expect(reopened.detail("finance-thread")?.turn_failures).toEqual([failure]);
     expect(reopened.takeRetry("finance-thread", failure.id, "Different message")).toBeNull();
     expect(reopened.takeRetry("finance-thread", "stale-id", message.content)).toBeNull();
-    expect(reopened.takeRetry("finance-thread", failure.id, message.content)).toEqual(message);
+    expect(reopened.takeRetry("finance-thread", failure.id, message.content)).toEqual({
+      message,
+      failure: { ...failure, retryable: false },
+    });
     expect(reopened.takeRetry("finance-thread", failure.id, message.content)).toBeNull();
     expect(reopened.detail("finance-thread")?.messages).toEqual([message]);
     expect(reopened.detail("finance-thread")?.turn_failures).toEqual([{ ...failure, retryable: false }]);

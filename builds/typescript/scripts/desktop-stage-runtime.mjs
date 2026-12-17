@@ -1,6 +1,8 @@
-import { cp, mkdir, rm, access } from "node:fs/promises";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
+import { access, chmod, cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { availableParallelism, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import path from "node:path";
@@ -13,6 +15,8 @@ const mcpRoot = path.resolve(projectRoot, "..", "mcp_release");
 const outputRoot = path.join(projectRoot, "src-tauri", "desktop-runtime");
 const isWindows = process.platform === "win32";
 const npmExecutable = process.platform === "win32" ? "npm.cmd" : "npm";
+const macGitVersion = "2.56.1";
+const macGitSourceSha256 = "f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f";
 
 async function assertPathExists(targetPath, label) {
   try {
@@ -43,6 +47,63 @@ async function pruneDevDependencies(runtimeRoot) {
       NODE_ENV: "production",
     },
   });
+}
+
+async function stageMacGit() {
+  const scratch = await mkdtemp(path.join(tmpdir(), "braindrive-desktop-git-"));
+  const archiveName = `git-${macGitVersion}.tar.xz`;
+  const archive = path.join(scratch, archiveName);
+  const source = path.join(scratch, `git-${macGitVersion}`);
+  const destination = path.join(outputRoot, "git");
+  const executables = ["git", "git-remote-http", "git-remote-https"];
+
+  try {
+    await execFileAsync("/usr/bin/curl", [
+      "--fail", "--location", "--silent", "--show-error", "--retry", "2", "--proto", "=https",
+      "--output", archive, `https://www.kernel.org/pub/software/scm/git/${archiveName}`,
+    ]);
+    const digest = createHash("sha256").update(await readFile(archive)).digest("hex");
+    if (digest !== macGitSourceSha256) {
+      throw new Error(`Bundled Git source checksum mismatch for ${archiveName}`);
+    }
+    await execFileAsync("/usr/bin/tar", ["-xf", archive, "-C", scratch]);
+
+    const { stdout: sdk } = await execFileAsync("/usr/bin/xcrun", ["--sdk", "macosx", "--show-sdk-path"]);
+    const env = {
+      PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+      SDKROOT: sdk.trim(),
+      MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET || "11.0",
+    };
+    await execFileAsync("/usr/bin/make", [
+      "-j", String(Math.min(availableParallelism(), 8)), "CC=/usr/bin/clang", "prefix=/usr/local",
+      "NO_HOMEBREW=YesPlease", "NO_DARWIN_PORTS=YesPlease", "NO_FINK=YesPlease",
+      "NO_GETTEXT=YesPlease", "NO_EXPAT=YesPlease", "NO_OPENSSL=YesPlease",
+      "CURL_CFLAGS=-D_DARWIN_C_SOURCE", "CURL_LDFLAGS=-lcurl", ...executables,
+    ], { cwd: source, env, maxBuffer: 4 * 1024 * 1024 });
+    await execFileAsync("/usr/bin/make", ["-C", "templates", "all"], { cwd: source, env });
+
+    for (const name of executables) {
+      const executable = path.join(destination, name);
+      await copyFile(path.join(source, name), executable);
+      await chmod(executable, 0o755);
+      const { stdout: libraries } = await execFileAsync("/usr/bin/otool", ["-L", executable]);
+      for (const line of libraries.trimEnd().split("\n").slice(1)) {
+        if (!/^\s*(?:\/usr\/lib\/|\/System\/Library\/)/.test(line)) {
+          throw new Error(`Bundled ${name} depends on a library outside macOS: ${line.trim()}`);
+        }
+      }
+    }
+    await copyDirectory(path.join(source, "templates", "blt"), path.join(destination, "templates"));
+    await copyFile(path.join(source, "COPYING"), path.join(destination, "COPYING"));
+    await copyFile(archive, path.join(destination, archiveName));
+
+    const { stdout: version } = await execFileAsync(path.join(destination, "git"), ["--version"], { env });
+    if (version.trim() !== `git version ${macGitVersion}`) {
+      throw new Error(`Unexpected bundled Git version: ${version.trim()}`);
+    }
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 async function main() {
@@ -82,6 +143,9 @@ async function main() {
   await mkdir(outputRoot, { recursive: true });
 
   await copyFile(nodePath, path.join(outputRoot, "node", nodeExeName));
+  if (process.platform === "darwin") {
+    await stageMacGit();
+  }
 
   await copyDirectory(path.join(projectRoot, "dist"), path.join(outputRoot, "typescript", "dist"));
   await copyDirectory(path.join(projectRoot, "client_web", "dist"), path.join(outputRoot, "web"));

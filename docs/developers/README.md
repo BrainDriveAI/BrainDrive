@@ -57,7 +57,7 @@ Docker development supports concurrent checkouts with per-lane project, port, im
 | Engine and tools | Model loop, assistant streaming, approvals, and tool execution | [Architecture: engine and tools](architecture/README.md#engine-and-tools) |
 | Auth and config | Deployment-mode, authentication, runtime, and provider preferences | [Architecture: auth and configuration](architecture/README.md#authentication-and-configuration) |
 | Memory and secrets | File-backed memory and separately protected secret material | [Memory and secrets lifecycle](architecture/memory-and-secrets.md) |
-| Providers and MCP | Model adapter profiles and registered external tool services | [Provider integration](integrations/providers.md) and [MCP/tools](integrations/mcp-and-tools.md) |
+| Providers and MCP | Model adapter profiles, Ollama context discovery, and registered external tool services | [Provider integration](integrations/providers.md) and [MCP/tools](integrations/mcp-and-tools.md) |
 | Docker and installer | Dev, local, and production packaging and lifecycle scripts | [Docker installer README](../../installer/docker/README.md) |
 | Tauri desktop | Native shell and embedded local runtime for the web client | [Tauri subsystem README](../../builds/typescript/src-tauri/README.md) |
 | Tests and CI | Workspace checks plus repository CI composition | [Change verification matrix](verification.md) |

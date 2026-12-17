@@ -167,6 +167,8 @@ Tests live beside the code they cover as `*.test.ts` or `*.test.tsx`.
 - Playwright 1
 - Tauri 2 browser APIs for desktop integration
 
+Document reading mode hides Markdown comments, including the Journal insertion marker. The plain-text editor uses the complete saved source, and inline and fenced code examples retain their literal text.
+
 ## Design System
 
 `src/index.css` and `src/design/tokens.ts` are the design source of truth. Reuse their tokens instead of introducing one-off colors or spacing.

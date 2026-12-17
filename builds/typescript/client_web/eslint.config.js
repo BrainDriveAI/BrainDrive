@@ -1,4 +1,4 @@
-import jsxA11y from "eslint-plugin-jsx-a11y";
+import jsxA11y from "eslint-plugin-jsx-a11y-x";
 import reactHooks from "eslint-plugin-react-hooks";
 import tseslint from "typescript-eslint";
 
@@ -15,11 +15,11 @@ export default tseslint.config(
   {
     files: ["**/*.{ts,tsx}"],
     plugins: {
-      "jsx-a11y": jsxA11y,
+      "jsx-a11y-x": jsxA11y,
       "react-hooks": reactHooks,
     },
     rules: {
-      ...jsxA11y.flatConfigs.recommended.rules,
+      ...jsxA11y.configs.recommended.rules,
       "react-hooks/exhaustive-deps": "error",
       "react-hooks/rules-of-hooks": "error",
     },
@@ -34,7 +34,7 @@ export default tseslint.config(
     // These inputs appear only after an explicit rename/add action, so focus is expected.
     files: ["src/components/layout/Sidebar.tsx"],
     rules: {
-      "jsx-a11y/no-autofocus": "off",
+      "jsx-a11y-x/no-autofocus": "off",
     },
   },
 );
