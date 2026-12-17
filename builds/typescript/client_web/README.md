@@ -93,6 +93,8 @@ Run these from `builds/typescript/client_web/`:
 | `npm run test:e2e` | Run Playwright across desktop Chrome and mobile browser projects |
 | `npm run test:e2e:mobile` | Run only the mobile Chrome and Safari projects |
 
+The production build resolves React and React DOM from the physical checkout path and verifies that the bundle contains one implementation of each runtime. Docker and the Windows and macOS desktop installers use this same build check. A duplicate runtime error reports the module paths so the build can be corrected before packaging.
+
 Playwright commands use `scripts/run-isolated-e2e.mjs`. The runner creates disposable memory, secrets, local-auth, gateway, Vite, and artifact roots; seeds a synthetic local account; selects credential-free Ollama only to suppress provider onboarding; runs the requested projects; and removes only its temporary root. Install the Playwright browsers first, then use `npm run test:e2e` or `npm run test:e2e:mobile`. No provider credential or running model is required for the layout/auth-shell checks. See [change verification](../../../docs/developers/verification.md#open-06-and-browser-e2e); Playwright is not the provider-independent startup baseline.
 
 ## Runtime Integration
