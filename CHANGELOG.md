@@ -1,3 +1,19 @@
+## [26.12.17] - 2026-12-17
+
+BrainDrive Developer Beta.
+
+### Changed
+
+- New installations include Finance Expert 1.0.43.
+- Updated runtime, web, and desktop dependencies.
+
+### Fixed
+
+- The macOS desktop app can start when system Git is unavailable.
+- BrainDrive detects Ollama's context limit before the first chat.
+- Expert plan save conflicts preserve the draft for recovery and stop repeated save attempts.
+- The document reader hides Markdown comments.
+
 ## [26.12.14] - 2026-12-14
 
 This [desktop beta](https://github.com/BrainDriveAI/BrainDrive/releases/tag/26.12.14-beta.1) is available for Windows x64 and macOS on Apple silicon.
