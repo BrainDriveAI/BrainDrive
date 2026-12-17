@@ -4,6 +4,7 @@ import {
   apiFetch,
   resolveApiInput,
   resolveGatewayBaseUrl,
+  retryDesktopRuntime,
   setGatewayBaseUrlForTests,
 } from "@/api/runtime-api-base";
 
@@ -49,6 +50,32 @@ describe("runtime API base", () => {
     );
     expect(invokeMock).toHaveBeenCalledTimes(1);
     expect(invokeMock).toHaveBeenCalledWith("get_runtime_status");
+  });
+
+  it("restarts a disconnected runtime and replaces its cached gateway and token", async () => {
+    const original = {
+      state: "ready",
+      gatewayBaseUrl: "http://127.0.0.1:43127",
+      desktopApiToken: "original-test-token",
+    };
+    const restarted = {
+      state: "ready",
+      gatewayBaseUrl: "http://127.0.0.1:43128",
+      desktopApiToken: "restarted-test-token",
+    };
+    invokeMock.mockResolvedValueOnce(original).mockResolvedValueOnce(original)
+      .mockResolvedValueOnce(restarted).mockResolvedValueOnce(restarted);
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await resolveGatewayBaseUrl();
+    await retryDesktopRuntime();
+    await apiFetch("/api/config");
+
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "restart_runtime");
+    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:43128/config", {
+      headers: { "x-braindrive-desktop-token": "restarted-test-token" },
+    });
   });
 
   it("attaches the desktop transport token without replacing caller headers", async () => {

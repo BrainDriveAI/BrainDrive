@@ -625,6 +625,7 @@ export async function getSettings(): Promise<GatewaySettings> {
 export async function updateSettings(
   patch: Partial<Pick<GatewaySettings, "default_model" | "active_provider_profile">> & {
     provider_base_url?: { provider_profile: string; base_url: string };
+    ollama_context_window?: { provider_profile: string; base_url: string; model: string; tokens: number | null };
   }
 ): Promise<GatewaySettings> {
   const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/settings`, {

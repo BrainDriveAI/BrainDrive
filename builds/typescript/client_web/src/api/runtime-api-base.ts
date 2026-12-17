@@ -1,5 +1,6 @@
 type NativeRuntimeStatus = {
   state?: string;
+  startupError?: string | null;
   gatewayBaseUrl?: string;
   desktopApiToken?: string;
 };
@@ -105,6 +106,25 @@ async function getNativeRuntimeStatus(): Promise<NativeRuntimeStatus> {
   const { invoke } = await import("@tauri-apps/api/core");
   const value = await invoke<NativeRuntimeStatus>("get_runtime_status");
   return value;
+}
+
+export async function getDesktopStartupError(): Promise<string | undefined> {
+  if (!isTauriRuntime()) return undefined;
+  try {
+    return (await getNativeRuntimeStatus()).startupError ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function retryDesktopRuntime(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  const status = await getNativeRuntimeStatus();
+  if (status.state === "not-started" || status.state === "starting") return;
+  cachedGatewayBaseUrl = null;
+  cachedDesktopApiToken = null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("restart_runtime");
 }
 
 function normalizeBaseUrl(baseUrl: string): string {

@@ -63,6 +63,42 @@ describe("DocumentView", () => {
     expect(onStateChange).toHaveBeenLastCalledWith("viewing");
   });
 
+  it("preserves the Journal marker through editing, saving and reopening", async () => {
+    const user = userEvent.setup();
+    const marker = "<!-- New entries go directly below this line, newest first. Keep this line in place. -->";
+    const original = `# Your Journal\n\n${marker}\n\n## 2026-01-01 - Check-in\n\n- Entry: Walked on Monday.\n`;
+    const edited = original.replace("Monday", "Tuesday");
+    readFileContentMock
+      .mockResolvedValueOnce({ content: original, revision: "first-revision" })
+      .mockResolvedValue({ content: edited, revision: "saved-revision" });
+    const props = {
+      projectId: "fitness", projectName: "Fitness",
+      file: { name: "journal.md", path: "documents/fitness/journal.md" },
+      onBack: vi.fn(),
+    };
+    const rendered = render(<DocumentView {...props} />);
+    expect(await screen.findByText(/Walked on Monday/)).toBeVisible();
+    expect(screen.getByRole("article", { name: "Document content" })).not.toHaveTextContent(marker);
+
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const editor = screen.getByRole("textbox", { name: "Document content" });
+    expect(editor).toHaveValue(original);
+    await user.clear(editor);
+    await user.paste(edited);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(writeFileContentMock).toHaveBeenCalledWith(
+      "fitness", props.file.path, edited, "first-revision",
+    ));
+    expect(await screen.findByText(/Walked on Tuesday/)).toBeVisible();
+
+    rendered.unmount();
+    render(<DocumentView {...props} />);
+    expect(await screen.findByText(/Walked on Tuesday/)).toBeVisible();
+    expect(screen.getByRole("article", { name: "Document content" })).not.toHaveTextContent(marker);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("textbox", { name: "Document content" })).toHaveValue(edited);
+  });
+
   it("renders an owner-facing explanation in the Agent orientation", async () => {
     const guidance = [
       "# Your Agent - Agent Context",
