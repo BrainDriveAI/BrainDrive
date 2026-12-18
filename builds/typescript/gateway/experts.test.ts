@@ -259,13 +259,13 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await projects.listProjectFiles(blank.id)).toEqual({ files: [] });
     expect((await projects.getProject(blank.id))?.expert_instance_id).toBeNull();
     const auth = { permissions: { administration: true, memory_access: true } } as AuthContext;
-    await expect(tool.execute({ memoryRoot, auth, correlationId: "first-save" }, draft))
+    await expect(tool.execute({ memoryRoot, auth, correlationId: "first-save", localDate: "2026-12-16" }, draft))
       .resolves.toMatchObject({ page_id: blank.id, saved: true });
     await expect(tool.approvalSummary!(draft)).rejects.toThrow("Choose a blank page");
     const dir = path.join(memoryRoot, "documents", blank.id);
     expect(await readFile(path.join(dir, "spec.md"), "utf8")).toBe(`# Your Goals\n\n${draft.work.goal}\n`);
     expect(await readFile(path.join(dir, "plan.md"), "utf8")).toBe(`# Your Plan\n\n${draft.work.first_step}\n`);
-    expect(await readFile(path.join(dir, "journal.md"), "utf8")).toContain(`- Entry: ${draft.work.journal}`);
+    expect(await readFile(path.join(dir, "journal.md"), "utf8")).toContain(`## 2026-12-16 - First save\n\n- Entry: ${draft.work.journal}`);
     const preview = await experts.reviewExport(blank.id);
     const archive = await readExpertArchive(preview.archive);
     expect(archive.files.map((file) => file.path))

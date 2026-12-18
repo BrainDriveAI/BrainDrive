@@ -5,6 +5,7 @@ import path from "node:path";
 import { applyEdits, modify } from "jsonc-parser";
 import { z } from "zod";
 
+import { formatCalendarDate } from "../calendar-date.js";
 import { commitMemoryChange, commitMemoryPathWithNewFiles } from "../git.js";
 import { auditLog } from "../logger.js";
 import { ExpertPortabilityError, inspectExpertFiles, redactExpertReviewFiles, requirePortableExpertFiles } from "../memory/expert-portability.js";
@@ -435,6 +436,7 @@ export class GatewayExpertService {
     pageId: string, name: string, description: string, instructions: string,
     work?: ExpertInitialWork, skills?: readonly ExpertSkillDraft[], templates: readonly ExpertTemplateDraft[] = [],
     review?: { approval: "guided" } | { token: string }, references?: readonly ExpertTemplateDraft[],
+    localDate = formatCalendarDate(),
   ) {
     return this.change(async () => {
       await this.requireBlankPage(pageId);
@@ -443,12 +445,11 @@ export class GatewayExpertService {
         this.verifyToken(review.token, this.creationToken(pageId, name, expert.files, work));
       }
       requirePortableExpertFiles(expert.files, Boolean(review));
-      const date = new Date().toISOString().slice(0, 10);
       const workFiles: PageFiles = expertStartingFiles(expert).map(([file, content]) => {
         if (file === "spec.md" && work?.goal) return [file, `${content.trimEnd()}\n\n${work.goal}\n`];
         if (file === "plan.md" && work?.first_step) return [file, `${content.trimEnd()}\n\n${work.first_step}\n`];
         if (file === "journal.md" && work?.journal) {
-          const entry = `## ${date} - First save\n\n- Entry: ${work.journal}`;
+          const entry = `## ${localDate} - First save\n\n- Entry: ${work.journal}`;
           return [file, content.replace(PAGE_JOURNAL_ANCHOR, () => `${PAGE_JOURNAL_ANCHOR}\n\n${entry}\n`)];
         }
         return [file, content];

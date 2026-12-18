@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 
+import { CLIENT_TIME_ZONE_HEADER, formatCalendarDate } from "../calendar-date.js";
 import type { ToolDefinition } from "../contracts.js";
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import { EXPERT_ARCHIVE_LIMIT, ExpertPackageError } from "../memory/expert-package.js";
@@ -140,7 +141,8 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
       authorize(context.auth, "administration");
       authorize(context.auth, "memory_access");
       const draft = draftRequest.parse(input);
-      const page = await experts.create(pageId, draft.name, draft.description, draft.instructions, draft.work, draft.skills, draft.templates, { approval: "guided" }, draft.references);
+      const page = await experts.create(pageId, draft.name, draft.description, draft.instructions,
+        draft.work, draft.skills, draft.templates, { approval: "guided" }, draft.references, context.localDate);
       return { page_id: page.id, name: page.name, saved: true };
     },
   };
@@ -308,8 +310,10 @@ export async function registerExpertRoutes(
     else if (details.work || details.skills?.length || details.references?.length || details.templates?.length) {
       throw new ExpertPackageError("Review the draft before saving it.");
     }
+    const localDate = formatCalendarDate(new Date(), request.headers[CLIENT_TIME_ZONE_HEADER]);
     return reply.code(201).send(await experts.create(id, details.name, details.description, details.instructions,
-      details.work, details.skills, details.templates, details.review_token ? { token: details.review_token } : undefined, details.references));
+      details.work, details.skills, details.templates, details.review_token ? { token: details.review_token } : undefined,
+      details.references, localDate));
   });
 
   app.post("/pages/:id/install-review", archiveOptions, async (request) => {

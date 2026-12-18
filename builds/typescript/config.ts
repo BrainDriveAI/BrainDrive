@@ -15,6 +15,7 @@ import { recordWorkFileChange, WorkFileHistoryError } from "./memory/work-file-h
 import { commitMemoryPathWithNewFiles } from "./git.js";
 import { ToolExecutionFailure } from "./tool-error.js";
 import { auditLog } from "./logger.js";
+import { formatCalendarDate } from "./calendar-date.js";
 
 const runtimeConfigSchema = z.object({
   memory_root: z.string().min(1),
@@ -539,9 +540,9 @@ export async function savePreferences(
   }
 }
 
-export function buildBootstrapPrompt(today = new Date()): string {
+export function buildBootstrapPrompt(today = formatCalendarDate()): string {
   return [
-    `Today's date is ${formatDateForPrompt(today)}.`,
+    `Today's date is ${today}.`,
     "Before replying, read the root AGENT.md through a scoped context tool when available. On an Expert page, load the installed Expert's instructions in that same read. Reuse the results for the turn.",
     "Use memory_read for root AGENT.md when no scoped context tool offers it.",
     "Owner overlays do not override safety, Preservation Rules, authorization, secret handling, runtime validation, or explicit owner data.",
@@ -551,13 +552,6 @@ export function buildBootstrapPrompt(today = new Date()): string {
 
 function resolvePreferencesPath(memoryRoot: string): string {
   return path.resolve(memoryRoot, MODEL_PREFERENCES_PATH);
-}
-
-function formatDateForPrompt(value: Date): string {
-  const year = value.getFullYear();
-  const month = String(value.getMonth() + 1).padStart(2, "0");
-  const day = String(value.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
 }
 
 function findForbiddenSecretFieldPaths(input: unknown, parentPath = ""): string[] {

@@ -27,6 +27,7 @@ const EMPTY_COMPLETION_MAX_RETRIES = 1;
 
 type LoopOptions = {
   memoryRoot: string;
+  localDate?: string;
   contextBudget: ContextWindowSettings;
   refreshWorkingContext?: (tools: readonly ToolDefinition[], liveMessageTokens: number) => {
     messages: GatewayMessage[];
@@ -504,13 +505,10 @@ export async function* runAgentLoop(
       if (options.signal?.aborted) return;
       const result = await toolExecutor.execute(
         auth,
-        buildToolContext(
-          options.memoryRoot,
-          auth,
-          request.metadata.correlation_id,
-          request.auth_context,
-          options.authService,
-        ),
+        {
+          ...buildToolContext(options.memoryRoot, auth, request.metadata.correlation_id, request.auth_context, options.authService),
+          localDate: options.localDate,
+        },
         toolCall.name,
         toolCall.input
       );
