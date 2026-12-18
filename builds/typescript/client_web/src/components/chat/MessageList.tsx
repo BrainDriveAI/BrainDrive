@@ -220,7 +220,7 @@ export default function MessageList({
             return (
               <article key={message.id} className="py-4">
                 <div className="prose-bd max-w-full text-[15px] leading-7 text-bd-text-primary">
-                  <MarkdownContent content={message.content} />
+                  <MarkdownContent content={message.content} preserveLineBreaks />
                 </div>
               </article>
             );

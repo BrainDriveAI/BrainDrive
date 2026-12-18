@@ -12,6 +12,16 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = scrollIntoViewMock;
 });
 
+it("renders each saved line of an assistant reply on its own line", () => {
+  const { container } = render(<MessageList messages={[{
+    id: "plant-actions",
+    role: "assistant",
+    content: "Balcony check.\nParsley: WATER.\nChives: WAIT.",
+  }]} />);
+
+  expect(container.querySelectorAll("article p br")).toHaveLength(2);
+});
+
 it("groups consecutive saves by turn and formats the expanded details", async () => {
   const user = userEvent.setup();
   const save = (id: string, turnId: string, title: PageWorkSave["files"][number]["title"], detail: string, page = "Finance"): Message =>

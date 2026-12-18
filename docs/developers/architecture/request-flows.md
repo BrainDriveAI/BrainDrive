@@ -24,6 +24,8 @@ Create an Expert displays a turn failure in the interview where the next respons
 
 When a guided Expert save is confirmed, the client brings the save card into view as the page opens its chat. The confirmation stays in chronological order with the interview and later messages. On ordinary returns, the client restores the conversation's reading position.
 
+Assistant chat displays single newlines in Markdown as line breaks, during streaming and when restoring a saved conversation. Text still wraps to fit the chat column, and Markdown lists, tables, and code blocks retain their structure.
+
 ### Non-participants
 
 - The web client does not call a model provider directly and does not read the secret vault.
