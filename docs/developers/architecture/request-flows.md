@@ -20,6 +20,8 @@ BrainDrive does not have one universal request flow. The route, authentication m
 
 The selected adapter can report a model's context limit before the gateway constructs the budget. The stream distinguishes an unknown budget, a prompt that exceeds a known budget, and a provider connection failure.
 
+Create an Expert displays a turn failure in the interview where the next response would appear and shows the submitted request below it. The client can restore a recorded failure when the draft reopens. **Try Again** uses that request and its failure ID so the Gateway can retry the same turn without duplicating the owner's message.
+
 ### Non-participants
 
 - The web client does not call a model provider directly and does not read the secret vault.

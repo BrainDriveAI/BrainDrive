@@ -429,6 +429,29 @@ export default function ChatPanel({
   const currentPlaceLabel = isYourAgent
     ? "Your Agent"
     : projectDisplayLabel(activeProjectId, activeProjectName ?? activeProjectId);
+  const errorMessage = visibleChatError ? (
+    <ErrorMessage
+      key={turnFailure?.id ?? visibleChatError}
+      message={visibleRecoveryMessage ?? visibleChatError}
+      focusMessage={Boolean(creation)}
+      onOpenSettings={isProviderError ? onOpenSettings : undefined}
+      primaryActionLabel={isUnknownContextLimit ? "Open AI Models" : undefined}
+      onPrimaryAction={isUnknownContextLimit ? onOpenSettings : undefined}
+      onRetry={canRetry ? handleRetryCurrentTurn : undefined}
+      retryLabel={turnFailure?.reason === "page_save" ? "Retry save" : undefined}
+      onDismiss={() => {
+        setHistoryError(null);
+        setDismissedError(turnFailure?.id ?? visibleChatError);
+      }}
+    >
+      {turnFailure?.page_save?.draft && (
+        <details className="mt-2 text-sm text-bd-text-primary">
+          <summary className="cursor-pointer">View unsaved draft edits</summary>
+          <p className="mt-2 whitespace-pre-wrap break-words">{turnFailure.page_save.draft}</p>
+        </details>
+      )}
+    </ErrorMessage>
+  ) : null;
 
   return (
     <div
@@ -486,7 +509,7 @@ export default function ChatPanel({
                     if (creation.pageId) stop(creation.pageId);
                     creation.onEditedDraftSaved?.();
                   })}
-                  messages={messages} restoring={restoringCreation} working={isLoading}
+                  messages={messages} restoring={restoringCreation} working={isLoading} recovery={errorMessage}
                   review={draftReview} onSend={(message, context) => sendMessage(message, false, context)} onDecide={resolveApproval} />
               ) : null}
               {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
@@ -541,27 +564,7 @@ export default function ChatPanel({
                   {contextWindowWarning.message}
                 </p>
               )}
-              {visibleChatError && (
-                <ErrorMessage
-                  message={visibleRecoveryMessage ?? visibleChatError}
-                  onOpenSettings={isProviderError ? onOpenSettings : undefined}
-                  primaryActionLabel={isUnknownContextLimit ? "Open AI Models" : undefined}
-                  onPrimaryAction={isUnknownContextLimit ? onOpenSettings : undefined}
-                  onRetry={canRetry ? handleRetryCurrentTurn : undefined}
-                  retryLabel={turnFailure?.reason === "page_save" ? "Retry save" : undefined}
-                  onDismiss={() => {
-                    setHistoryError(null);
-                    setDismissedError(turnFailure?.id ?? visibleChatError);
-                  }}
-                >
-                  {turnFailure?.page_save?.draft && (
-                    <details className="mt-2 text-sm text-bd-text-primary">
-                      <summary className="cursor-pointer">View unsaved draft edits</summary>
-                      <p className="mt-2 whitespace-pre-wrap break-words">{turnFailure.page_save.draft}</p>
-                    </details>
-                  )}
-                </ErrorMessage>
-              )}
+              {!creation && errorMessage}
             </MessageList>
           )) : contentOverride}
         </div>
