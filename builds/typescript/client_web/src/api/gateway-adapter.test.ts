@@ -334,7 +334,7 @@ describe("gateway-adapter SSE parsing", () => {
     });
   });
 
-  it("shows a context notice during a tool continuation and keeps streaming", async () => {
+  it("streams the context notice action during a tool continuation", async () => {
     const onContextWarning = vi.fn();
     vi.stubGlobal("fetch", vi.fn(async () => sseResponse([
       "event: tool-result", 'data: {"id":"read-1","status":"ok","output":{}}', "",
@@ -344,8 +344,9 @@ describe("gateway-adapter SSE parsing", () => {
     ].join("\n"))));
 
     const events = await collectEvents(sendMessage(null, "Continue", { onContextWarning }));
-    expect(onContextWarning).toHaveBeenCalledExactlyOnceWith({ managed: true, message: "Earlier turns were left out." });
-    expect(events.map((event) => event.type)).toEqual(["tool-result", "text-delta", "done"]);
+    expect(onContextWarning).not.toHaveBeenCalled();
+    expect(events.map((event) => event.type)).toEqual(["tool-result", "context_notice", "text-delta", "done"]);
+    expect(events[1]).toMatchObject({ action: "omitted", omitted_turn_count: 1 });
   });
 });
 

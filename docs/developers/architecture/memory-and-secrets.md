@@ -40,8 +40,6 @@ The bundled `starter/expert-skills.md` file supplies shared guidance for skill r
 
 The bundled `starter/expert-page-work.md` file directs the model to keep advice and look-back replies in chat. It tells the model what to save when the owner supplies a new report, makes a new decision, or asks for a change. The first plan handoff invites the owner to share what happened after they take the first step, with Your Journal as the record of that follow-up. When a Journal correction matches multiple entries, the model asks the owner to identify the entry before changing any working file. Expert provisioning refreshes recognized earlier bundled copies and preserves owner edits.
 
-A [standalone document draft](../integrations/gateway.md#current-contract-shape) can read the active Expert’s instructions and working context. Saving through the editor creates a Markdown file under the owner’s page in `added/` and records its version. Goals, Plan, Journal, and the Expert package are separate from that file.
-
 When an owner's availability limits a timed action, the shared guidance keeps the activity's duration separate from the available time. It records the limit in Your Goals and alongside the relevant action in Your Plan, keeping one-off limits on the owning page. For advice across pages, Your Agent reads the current Goals and Plan for each relevant page and checks overlapping actions against any stated limit before offering a schedule or a choice.
 
 After a confirmed first-plan snapshot save, the client draws a BrainDrive notice that tells the owner where they can read or edit Your Journal. The same notice is available in the saved conversation because it is derived from the tool receipt.
@@ -82,7 +80,7 @@ Do not store BrainDrive Models keys in memory documents, provider preferences by
 
 ## History, export, backup, restore, and migration
 
-Conversation failure metadata preserves the provider connection reason for recovery after reopening a chat. When a request fails before reaching the model because the context size is unknown, the owner can set the limit and retry the saved message.
+Conversation failure metadata preserves the provider connection reason for recovery after reopening a chat. When BrainDrive cannot determine a safe context size, the owner can choose another model in **AI Models** and retry the saved message.
 
 Expert plan saves record a checkpoint in the conversation before writing. It fingerprints the Goals, Plan, and Journal files and keeps any proposed draft edits for recovery. The Memory tool checks the revision inside the existing page write lock. If files changed during an interrupted save, the owner reviews the page before making another write.
 

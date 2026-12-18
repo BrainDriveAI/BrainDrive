@@ -282,11 +282,11 @@ export class GatewayProjectService {
     return goals.status === "conflict" ? file : path.join(path.dirname(file), goals.name);
   }
 
-  async createExpertWorkFile(projectId: string, name: string, content: string): Promise<GatewayProjectFile> {
+  async createExpertWorkFile(projectId: string, name: string, content: string): Promise<void> {
     if (!/^[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*\.md$/u.test(name) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\.md$/iu.test(name)) {
       throw new ExpertPageFileError(400, "Choose a different file name.");
     }
-    return this.changeProjects(async () => {
+    await this.changeProjects(async () => {
       const root = await this.expertPageRoot(projectId);
       const directory = path.join(root, "added");
       await mkdir(directory, { recursive: true });
@@ -305,7 +305,6 @@ export class GatewayProjectService {
           throw error;
         }
         await recordWorkFileChange(this.memoryRoot, logicalFile, null, Buffer.from(content, "utf8"), `Add page file ${name}`);
-        return { name: `added/${name}`, path: `documents/${projectId}/added/${name}` };
       });
     });
   }
@@ -332,11 +331,6 @@ export class GatewayProjectService {
       if (error instanceof WorkFileHistoryError) throw new ExpertPageFileError(503, error.message);
       throw error;
     }
-  }
-
-  async readExpertWorkFile(projectId: string, requestedPath: string): Promise<string> {
-    await this.pendingChange;
-    return readFile(await this.expertPageFile(projectId, requestedPath, true), "utf8");
   }
 
   async expertPageFileHistory(projectId: string, requestedPath: string, version?: string) {

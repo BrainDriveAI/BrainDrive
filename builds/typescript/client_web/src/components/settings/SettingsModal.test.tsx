@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { TailscaleAccessStatus } from "@/api/desktop-tailscale-access";
 
 import type {
+  GatewayCreditsStatus,
   GatewayMemoryBackupRestoreRequest,
   GatewayMemoryBackupRunRequest,
   GatewayMemoryBackupSettingsUpdateRequest,
@@ -452,34 +453,19 @@ describe("SettingsModal", () => {
     expect(screen.queryByRole("button", { name: "Use Ollama" })).not.toBeInTheDocument();
   });
 
-  it("saves and clears the context window for the selected Ollama endpoint and model", async () => {
-    const user = userEvent.setup();
-    const settings = {
+  it("keeps Ollama model selection available without a context window editor", async () => {
+    getSettingsMock.mockResolvedValue({
       ...baseSettings,
       active_provider_profile: "ollama",
       default_model: "qwen3.5:9b",
-      ollama_context_window: { model: "qwen3.5:9b", tokens: null },
-    };
-    const scope = {
-      provider_profile: "ollama",
-      base_url: settings.provider_profiles.find(({ id }) => id === "ollama")!.base_url,
-      model: "qwen3.5:9b",
-    };
-    getSettingsMock.mockResolvedValue(settings);
-    updateSettingsMock.mockResolvedValueOnce({ ...settings, ollama_context_window: { model: scope.model, tokens: 4096 } });
-    updateSettingsMock.mockResolvedValueOnce(settings);
+      ollama_context_window: { model: "qwen3.5:9b", tokens: 4096 },
+    });
     render(<SettingsModal mode="local" onClose={() => {}} />);
 
-    const [input] = await screen.findAllByRole("textbox", { name: "Context window (tokens)" });
-    await user.type(input, "4096");
-    await user.click(screen.getAllByRole("button", { name: "Save context window" })[0]!);
-    expect(updateSettingsMock).toHaveBeenNthCalledWith(1, { ollama_context_window: { ...scope, tokens: 4096 } });
-
-    await waitFor(() => expect(screen.getAllByDisplayValue("4096")).toHaveLength(2));
-    const savedInput = screen.getAllByDisplayValue("4096")[0]!;
-    await user.clear(savedInput);
-    await user.click(screen.getAllByRole("button", { name: "Save context window" })[0]!);
-    expect(updateSettingsMock).toHaveBeenNthCalledWith(2, { ollama_context_window: { ...scope, tokens: null } });
+    expect((await screen.findAllByRole("button", { name: "Show installed models" }))[0]).toBeEnabled();
+    expect(screen.queryAllByRole("textbox", { name: "Context window (tokens)" })).toHaveLength(0);
+    expect(screen.queryAllByRole("button", { name: "Save context window" })).toHaveLength(0);
+    expect(updateSettingsMock).not.toHaveBeenCalled();
   });
 
   it("supports one-step keyboard activation for Ollama", async () => {
@@ -979,13 +965,12 @@ describe("SettingsModal", () => {
     expect(claimEmailCreditMock).toHaveBeenCalledTimes(1);
   });
 
-  it("plainly says that no credit was added when no email credit is available", async () => {
+  it("keeps checkout available without a notice when no email credit is available", async () => {
     const user = userEvent.setup();
+    const claim = createDeferred<never>();
     getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
     getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
-    claimEmailCreditMock.mockRejectedValueOnce(
-      Object.assign(new Error("No available email credit was found"), { code: "no_available_credit" })
-    );
+    claimEmailCreditMock.mockReturnValueOnce(claim.promise);
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
     fireEvent.change(await screen.findByLabelText("Email for your receipt"), {
@@ -993,7 +978,10 @@ describe("SettingsModal", () => {
     });
 
     await waitFor(() => expect(claimEmailCreditMock).toHaveBeenCalledTimes(1));
-    expect(await screen.findByRole("status")).toHaveTextContent("No credit was added.");
+    await act(async () => {
+      claim.reject(Object.assign(new Error("No available email credit was found"), { code: "no_available_credit" }));
+    });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(
       screen.getAllByRole("button", { name: /Continue to checkout/i }).some((button) => !button.hasAttribute("disabled"))
     ).toBe(true);
@@ -1347,20 +1335,24 @@ describe("SettingsModal", () => {
   });
 
   it("shows ready when credits status reports funded balance", async () => {
+    const status = createDeferred<GatewayCreditsStatus>();
     getSettingsMock.mockResolvedValueOnce(brainDriveModelsReadySettings);
-    getCreditsStatusMock.mockResolvedValue({
-      remaining_usd: 12,
-      total_purchased_usd: 25,
-      total_spent_usd: 13,
-      key_valid: true,
-      purchase_status: "ready",
-    });
+    getCreditsStatusMock.mockReturnValue(status.promise);
     render(<SettingsModal mode="local" onClose={() => {}} />);
 
-    await waitFor(() => {
-      expect(getSettingsMock).toHaveBeenCalledTimes(1);
+    expect((await screen.findAllByText("Checking your balance…")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("$0.00")).not.toBeInTheDocument();
+    await act(async () => {
+      status.resolve({
+        remaining_usd: 12,
+        total_purchased_usd: 25,
+        total_spent_usd: 13,
+        key_valid: true,
+        purchase_status: "ready",
+      });
     });
 
+    expect(screen.queryByText("Checking your balance…")).not.toBeInTheDocument();
     expect((await screen.findAllByText("$12.00")).length).toBeGreaterThan(0);
     expect(screen.getAllByText("credits remaining").length).toBeGreaterThan(0);
     expect((await screen.findAllByRole("button", { name: "Add credits" })).length).toBeGreaterThan(0);

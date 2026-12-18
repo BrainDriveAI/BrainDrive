@@ -636,11 +636,6 @@ export default function AppShell({
                 <ShareExpertCard page={selectedProject} review={shareReview.review} onCancel={() => setShareReview(null)} />
               ) : modelSetupReply}
               onComposerCommand={expertView === "chat" && !activeFile ? handleComposerCommand : undefined}
-              onOpenSavedWorkFile={selectedProject?.expertInstanceId && expertView === "chat" && !activeFile ? (file) => {
-                setExpertView("files");
-                handleFileClick(file);
-              } : undefined}
-              onWorkFileSaved={() => { void refreshSelectedProjectFiles().catch(() => {}); }}
               canSaveExpertSkill={Boolean(selectedProject?.expertInstanceId && expertView === "chat" && !activeFile)}
               onSendMessage={() => {
                 setShareError(null);

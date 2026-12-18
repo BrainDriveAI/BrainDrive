@@ -11,7 +11,7 @@ import {
   updateConversationSkills,
   updateProjectSkills,
 } from "./gateway-adapter";
-import { ChatTurnError, type ActivityEvent, type ApprovalDecision, type ContextWindowWarning, type PendingApproval } from "./types";
+import { ChatTurnError, type ActivityEvent, type ApprovalDecision, type ContextNoticeEvent, type PendingApproval } from "./types";
 import { expertSkillNotice, pageWorkNotice } from "./page-work-notice";
 
 const EMPTY_MESSAGES: Message[] = [];
@@ -19,6 +19,10 @@ const EMPTY_ACTIVITY: ActivityEvent[] = [];
 const EMPTY_APPROVALS: PendingApproval[] = [];
 const MAX_ACTIVITY_EVENTS = 30;
 const GATEWAY_CHAT_RUNTIME_RESET_EVENT = "braindrive:gateway-chat-runtime-reset";
+const contextNoticeContent: Record<ContextNoticeEvent["action"], string> = {
+  summarized: "BrainDrive summarized earlier messages for this reply. Your full chat is still here.",
+  omitted: "Some earlier messages are outside the AI’s current context. Your full chat is still here.",
+};
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
@@ -40,7 +44,6 @@ type ConversationState = {
   toolStatus: string | null;
   pendingApprovals: PendingApproval[];
   activity: ActivityEvent[];
-  contextWindowWarning: ContextWindowWarning | null;
   conversationId: string | null;
   abortController: AbortController | null;
   requestToken: number;
@@ -79,7 +82,6 @@ type AppendOptions = {
   metadata?: Record<string, unknown>;
   retryFailureId?: string;
   echoUserMessage?: boolean;
-  onReplyComplete?: (reply: string) => void;
 };
 
 export function useGatewayChat(options: UseGatewayChatOptions = {}): {
@@ -91,7 +93,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
   toolStatus: string | null;
   pendingApprovals: PendingApproval[];
   activity: ActivityEvent[];
-  contextWindowWarning: ContextWindowWarning | null;
   append: (content: string, options?: AppendOptions) => void;
   resolveApproval: (requestId: string, decision: ApprovalDecision) => Promise<void>;
   stop: (expectedProjectId?: string) => void;
@@ -122,9 +123,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     cached?.pendingApprovals ?? EMPTY_APPROVALS
   );
   const [activity, setActivity] = useState<ActivityEvent[]>(cached?.activity ?? EMPTY_ACTIVITY);
-  const [contextWindowWarning, setContextWindowWarning] = useState<ContextWindowWarning | null>(
-    cached?.contextWindowWarning ?? null
-  );
 
   const abortControllerRef = useRef<AbortController | null>(cached?.abortController ?? null);
   const requestTokenRef = useRef(cached?.requestToken ?? 0);
@@ -155,7 +153,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       setToolStatus(null);
       setPendingApprovals([]);
       setActivity([]);
-      setContextWindowWarning(null);
     }
 
     window.addEventListener(GATEWAY_CHAT_RUNTIME_RESET_EVENT, handleRuntimeReset);
@@ -191,7 +188,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
         toolStatus,
         pendingApprovals,
         activity,
-        contextWindowWarning,
         conversationId,
         abortController: abortControllerRef.current,
         requestToken: requestTokenRef.current,
@@ -213,7 +209,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       setToolStatus(restored.toolStatus);
       setPendingApprovals(restored.pendingApprovals);
       setActivity(restored.activity);
-      setContextWindowWarning(restored.contextWindowWarning);
       setConversationId(restored.conversationId);
       abortControllerRef.current = restored.abortController;
       requestTokenRef.current = restored.requestToken;
@@ -232,7 +227,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       setToolStatus(null);
       setPendingApprovals([]);
       setActivity([]);
-      setContextWindowWarning(null);
       setConversationId(externalConversationId);
       abortControllerRef.current = null;
       requestTokenRef.current = 0;
@@ -296,7 +290,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     setToolStatus(null);
     setPendingApprovals([]);
     setActivity([]);
-    setContextWindowWarning(null);
     setConversationId(null);
 
     conversationIdRef.current = null;
@@ -383,7 +376,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     setError(null);
     setErrorCode(null);
     setIsLoading(true);
-    setContextWindowWarning(null);
     if (echoUserMessage) {
       setMessages((current) => [...current, userMessage]);
     }
@@ -474,18 +466,36 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
         appendMessage({ id, role: "notice", content, label, ...(presentation ? { presentation } : {}) });
       }
 
+      function addContextNotice(action: ContextNoticeEvent["action"] | "legacy", content: string) {
+        const id = `context-notice-${action}`;
+        const notice: Message = { id, content, role: "notice", presentation: "context-notice" };
+        function placeNotice(current: Message[]) {
+          if (current.some((message) => message.role === "notice" && message.presentation === "context-notice"
+            && (message.id === id || action === "legacy"))) return current;
+
+          const turn = echoUserMessage ? userMessage : current.filter((message) => message.role === "user").at(-1);
+          const turnIndex = current.findIndex((message) => message.id === turn?.id);
+          // Continuation events can arrive after part of the reply. Keep the notice with its prompt.
+          const afterNotices = current.findIndex((message, index) => index > turnIndex &&
+            (message.role !== "notice" || message.presentation !== "context-notice"));
+          const index = turnIndex === -1 || afterNotices === -1 ? current.length : afterNotices;
+          return [...current.slice(0, index), notice, ...current.slice(index)];
+        }
+
+        if (isActive()) setMessages(placeNotice);
+        else updateBackground((bg) => ({ messages: placeNotice(bg.messages) }));
+      }
+
       let assistantResponseStarted = false;
-      let draftReply = "";
-      const streamedReplies = new Set<string>();
       let confirmedSavedWork = false;
       let confirmedExpertSave = false;
+      let legacyContextNotice: string | undefined;
 
       function appendFailureRecoveryMessage() {
         const assistantMessageId = replyMessageId;
         const recoveryMessage: Message = {
           id: assistantMessageId,
           role: "assistant",
-          incomplete: true,
           content: buildFailureRecoveryMessage(confirmedSavedWork || confirmedOwnerWorkRef.current),
         };
 
@@ -493,7 +503,9 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           setMessages((current) => {
             const existing = current.find((message) => message.id === assistantMessageId);
             if (existing) {
-              return current.map((message) => message.id === assistantMessageId ? recoveryMessage : message);
+              return current.map((message) =>
+                message.id === assistantMessageId ? { ...message, content: recoveryMessage.content } : message
+              );
             }
             return [...current, recoveryMessage];
           });
@@ -504,7 +516,9 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           const existing = bg.messages.find((message) => message.id === assistantMessageId);
           if (existing) {
             return {
-                messages: bg.messages.map((message) => message.id === assistantMessageId ? recoveryMessage : message),
+              messages: bg.messages.map((message) =>
+                message.id === assistantMessageId ? { ...message, content: recoveryMessage.content } : message
+              ),
             };
           }
           return { messages: [...bg.messages, recoveryMessage] };
@@ -517,14 +531,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           metadata: options?.metadata,
           ...(options?.retryFailureId ? { retryFailureId: options.retryFailureId } : {}),
           onContextWarning: (warning) => {
-            if (isActive()) {
-              setContextWindowWarning(warning);
-              return;
-            }
-
-            updateBackground(() => ({
-              contextWindowWarning: warning,
-            }));
+            if (warning.managed) legacyContextNotice = warning.message;
           },
         })) {
           if (requestToken !== requestTokenRef.current && isActive()) {
@@ -545,6 +552,10 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           }
 
           switch (event.type) {
+            case "context_notice":
+              legacyContextNotice = undefined;
+              addContextNotice(event.action, contextNoticeContent[event.action]);
+              break;
             case "text-delta": {
               const assistantMessageId = replyMessageId;
               if (event.delta.trim().length > 0) {
@@ -552,8 +563,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               }
               // The save receipt is the visible conclusion of the creation turn.
               if (confirmedExpertSave) break;
-              if (options?.onReplyComplete) draftReply += event.delta;
-              streamedReplies.add(assistantMessageId);
               if (isActive()) {
                 setToolStatus(null);
                 setMessages((current) => {
@@ -567,7 +576,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                       {
                         id: assistantMessageId,
                         role: "assistant",
-                        incomplete: true,
                         content: event.delta
                       }
                     ];
@@ -585,7 +593,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                   if (!existing) {
                     return {
                       toolStatus: null,
-                      messages: [...bg.messages, { id: assistantMessageId, role: "assistant", incomplete: true, content: event.delta }]
+                      messages: [...bg.messages, { id: assistantMessageId, role: "assistant" as const, content: event.delta }]
                     };
                   }
                   return {
@@ -600,20 +608,15 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               }
               break;
             }
-            case "done": {
-              const finishReplies = (items: Message[]) => items.map((item) =>
-                item.role === "assistant" && streamedReplies.has(item.id) ? { id: item.id, role: item.role, content: item.content } : item
-              );
+            case "done":
+              if (legacyContextNotice) addContextNotice("legacy", legacyContextNotice);
               if (isActive()) {
-                if (streamedReplies.size) setMessages(finishReplies);
                 setToolStatus(null);
                 setError(null);
                 setErrorCode(null);
                 updateConversationId(event.conversation_id);
-                if (draftReply.trim()) options?.onReplyComplete?.(draftReply);
               } else {
-                updateBackground((bg) => ({
-                  messages: streamedReplies.size ? finishReplies(bg.messages) : bg.messages,
+                updateBackground(() => ({
                   toolStatus: null,
                   isLoading: false,
                   error: null,
@@ -622,7 +625,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                 }));
               }
               return;
-            }
             case "error": {
               const turnError = event.failure ? new ChatTurnError(event.failure) : new Error(event.message);
               if (!assistantResponseStarted && !event.failure) {
@@ -788,7 +790,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     toolStatus,
     pendingApprovals,
     activity,
-    contextWindowWarning,
     append,
     resolveApproval,
     stop,
