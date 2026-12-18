@@ -80,7 +80,7 @@ Do not store BrainDrive Models keys in memory documents, provider preferences by
 
 ## History, export, backup, restore, and migration
 
-Conversation failure metadata preserves the provider connection reason for recovery after reopening a chat. When a request fails before reaching the model because the context size is unknown, the owner can set the limit and retry the saved message.
+Conversation failure metadata preserves the provider connection reason for recovery after reopening a chat. When BrainDrive cannot determine a safe context size, the owner can choose another model in **AI Models** and retry the saved message.
 
 Expert plan saves record a checkpoint in the conversation before writing. It fingerprints the Goals, Plan, and Journal files and keeps any proposed draft edits for recovery. The Memory tool checks the revision inside the existing page write lock. If files changed during an interrupted save, the owner reviews the page before making another write.
 

@@ -327,7 +327,7 @@ export default function ChatPanel({
   const visibleChatError =
     chatError && (turnFailure?.id ?? chatError) !== dismissedError ? chatError : null;
   const turnErrorCode = turnFailure?.code ?? errorCode;
-  const isUnknownContextLimit = turnErrorCode === "context_limit_unknown";
+  const isUnknownContextLimit = !historyError && turnErrorCode === "context_limit_unknown";
   const normalizedVisibleChatError = visibleChatError?.toLowerCase() ?? "";
   const isProviderError = visibleChatError != null && (
     turnErrorCode === "provider_error" || !turnErrorCode && (
@@ -342,7 +342,9 @@ export default function ChatPanel({
   );
   const lastUserMessage = [...messages].reverse().find((message) => message.role === "user") ?? null;
   const canRetry = Boolean(turnFailure?.retryable && lastUserMessage?.content && conversationId && !isLoading);
-  const visibleRecoveryMessage = turnFailure?.reason === "insufficient_credits"
+  const visibleRecoveryMessage = isUnknownContextLimit
+    ? "BrainDrive could not determine a safe context size for the selected model. Choose another model in AI Models and try again."
+    : turnFailure?.reason === "insufficient_credits"
     ? "The model provider has no available credits. Add credits or save a funded key in Settings, then try again."
     : turnFailure?.reason === "provider_unreachable"
       ? "BrainDrive couldn't reach the selected provider. Check its server address in AI Models and try again."

@@ -452,34 +452,19 @@ describe("SettingsModal", () => {
     expect(screen.queryByRole("button", { name: "Use Ollama" })).not.toBeInTheDocument();
   });
 
-  it("saves and clears the context window for the selected Ollama endpoint and model", async () => {
-    const user = userEvent.setup();
-    const settings = {
+  it("keeps Ollama model selection available without a context window editor", async () => {
+    getSettingsMock.mockResolvedValue({
       ...baseSettings,
       active_provider_profile: "ollama",
       default_model: "qwen3.5:9b",
-      ollama_context_window: { model: "qwen3.5:9b", tokens: null },
-    };
-    const scope = {
-      provider_profile: "ollama",
-      base_url: settings.provider_profiles.find(({ id }) => id === "ollama")!.base_url,
-      model: "qwen3.5:9b",
-    };
-    getSettingsMock.mockResolvedValue(settings);
-    updateSettingsMock.mockResolvedValueOnce({ ...settings, ollama_context_window: { model: scope.model, tokens: 4096 } });
-    updateSettingsMock.mockResolvedValueOnce(settings);
+      ollama_context_window: { model: "qwen3.5:9b", tokens: 4096 },
+    });
     render(<SettingsModal mode="local" onClose={() => {}} />);
 
-    const [input] = await screen.findAllByRole("textbox", { name: "Context window (tokens)" });
-    await user.type(input, "4096");
-    await user.click(screen.getAllByRole("button", { name: "Save context window" })[0]!);
-    expect(updateSettingsMock).toHaveBeenNthCalledWith(1, { ollama_context_window: { ...scope, tokens: 4096 } });
-
-    await waitFor(() => expect(screen.getAllByDisplayValue("4096")).toHaveLength(2));
-    const savedInput = screen.getAllByDisplayValue("4096")[0]!;
-    await user.clear(savedInput);
-    await user.click(screen.getAllByRole("button", { name: "Save context window" })[0]!);
-    expect(updateSettingsMock).toHaveBeenNthCalledWith(2, { ollama_context_window: { ...scope, tokens: null } });
+    expect((await screen.findAllByRole("button", { name: "Show installed models" }))[0]).toBeEnabled();
+    expect(screen.queryAllByRole("textbox", { name: "Context window (tokens)" })).toHaveLength(0);
+    expect(screen.queryAllByRole("button", { name: "Save context window" })).toHaveLength(0);
+    expect(updateSettingsMock).not.toHaveBeenCalled();
   });
 
   it("supports one-step keyboard activation for Ollama", async () => {

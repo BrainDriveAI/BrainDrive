@@ -26,7 +26,7 @@ Release evidence for BrainDrive Models credit changes must show the provider bou
 
 The gateway resolves the effective profile and credential immediately before the chat model adapter is created. Provider network errors are classified for the stream. Endpoint reachability, model availability, account entitlement, and provider-specific behavior are not established by config parsing.
 
-The Ollama adapter reads the selected model's allocated `context_length` from `/api/ps`. On a chat request, it can load a cold model with an empty `/api/chat` request and read the allocation again before sending conversation content. If native metadata is unavailable, it checks the OpenAI-compatible catalog. The owner can supply a limit for the selected Ollama model in **Settings → AI Models**. The gateway applies the lowest available limit. [Ollama running models API](https://docs.ollama.com/api/ps)
+The Ollama adapter automatically reads the selected model's allocated `context_length` from `/api/ps`. On a chat request, it can load a cold model with an empty `/api/chat` request and read the allocation again before sending conversation content. If native metadata is unavailable, it checks the OpenAI-compatible catalog. The gateway applies the lowest available limit, including any explicit limit previously saved through Settings or supplied through the [settings API](gateway.md#current-contract-shape). [Ollama running models API](https://docs.ollama.com/api/ps)
 
 ## Streaming behavior
 
