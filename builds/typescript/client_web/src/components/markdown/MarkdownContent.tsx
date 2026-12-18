@@ -4,6 +4,7 @@ import type { Nodes } from "mdast";
 import { Dialog } from "radix-ui";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
+import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { Button } from "@/components/ui/button";
 import { openExternalUrl, parseExternalLink } from "@/utils/external-url";
@@ -88,9 +89,10 @@ function remarkHideHtmlComments() {
   };
 }
 
-export default function MarkdownContent({ content, hideHtmlComments = false }: {
+export default function MarkdownContent({ content, hideHtmlComments = false, preserveLineBreaks = false }: {
   content: string;
   hideHtmlComments?: boolean;
+  preserveLineBreaks?: boolean;
 }) {
   // Strip XML blocks that some models/proxies emit as plain text
   const cleaned = content
@@ -104,7 +106,11 @@ export default function MarkdownContent({ content, hideHtmlComments = false }: {
 
   return (
     <ReactMarkdown
-      remarkPlugins={hideHtmlComments ? [remarkGfm, remarkHideHtmlComments] : [remarkGfm]}
+      remarkPlugins={[
+        remarkGfm,
+        ...(preserveLineBreaks ? [remarkBreaks] : []),
+        ...(hideHtmlComments ? [remarkHideHtmlComments] : []),
+      ]}
       rehypePlugins={[rehypeHighlight]}
       urlTransform={(value, key, node) =>
         node.tagName === "img" && key === "src" ? value : defaultUrlTransform(value)}

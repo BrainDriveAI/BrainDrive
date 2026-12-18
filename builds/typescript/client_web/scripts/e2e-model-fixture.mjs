@@ -50,6 +50,33 @@ function replyTo(messages, tools) {
       content: earlierDraft ? "The workshop draft carried over." : "How would you like to group the photos?",
     };
   }
+  const potCheck = /^Pot Check: parsley (dry|damp), chives (dry|damp)\.$/u.exec(prompt);
+  if (potCheck) {
+    const turn = messages.slice(lastUser + 1);
+    const context = turn.find((message) => message.tool_call_id === "fixture-pot-context");
+    if (!context) return toolCall("fixture-pot-context", "memory_read_expert_context", { include: ["instructions"] });
+    const skillPath = /plugins\/[0-9a-f-]+\/package\/skills\/pot-check\/SKILL\.md/u.exec(context.content)?.[0];
+    const read = turn.find((message) => message.tool_call_id === "fixture-pot-skill");
+    if (skillPath && !read) return toolCall("fixture-pot-skill", "memory_read", { path: skillPath });
+    const skill = read ? JSON.parse(read.content) : null;
+    if (skill?.status !== "ok" || !skill.output?.content?.includes("Write exactly three short lines.")) {
+      return { role: "assistant", content: "The saved Pot Check skill was unavailable." };
+    }
+    const [, parsley, chives] = potCheck;
+    return { role: "assistant", content: [
+      "Balcony check.",
+      `Parsley: ${parsley === "dry" ? "WATER" : "WAIT"}.`,
+      `Chives: ${chives === "dry" ? "WATER" : "WAIT"}.`,
+    ].join("\n") };
+  }
+  if (prompt === "Show a plant care formatting example.") {
+    return { role: "assistant", content: [
+      "Check the soil near the roots before deciding whether either plant needs water. ".repeat(14).trim(),
+      "- Check the soil\n- Read the label",
+      "| Plant | Action |\n| --- | --- |\n| Parsley | WATER |",
+      "```text\ndry\ndamp\n```",
+    ].join("\n\n") };
+  }
   if (prompt === balconyPrompt) {
     return { role: "assistant", content: [
       "How much afternoon sun reaches your balcony?",
