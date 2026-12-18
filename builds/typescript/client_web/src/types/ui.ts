@@ -9,7 +9,7 @@ export type Message = {
 } & ({ role: "user" | "assistant" } | {
   role: "notice";
   label?: string;
-  presentation?: "expert-saved" | "review";
+  presentation?: "expert-saved" | "review" | "context-notice";
   pageWork?: PageWorkSave & { turnId: string };
 });
 
