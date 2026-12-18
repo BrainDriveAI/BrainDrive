@@ -80,8 +80,12 @@ export default function ExpertCreationForm({
   const showReply = started && !restoring && !revising && !activeReview && !recovery
     && hasReply && (!working || workingLabel === preparingNextStep);
   const waitingForReply = restoring || (working && !revising);
-  const previousMessages = messages.filter((message) => message.role !== "notice"
-    && (!showReply || message.id !== lastReply?.id) && (!recovery || message.id !== lastAnswer?.id));
+  const currentContextNotices = messages.slice(latestTurnStart + 1).filter((message) =>
+    message.role === "notice" && message.presentation === "context-notice");
+  const previousMessages = messages.filter((message, index) => {
+    if (message.role === "notice") return message.presentation === "context-notice" && index < latestTurnStart;
+    return (!showReply || message.id !== lastReply?.id) && (!recovery || message.id !== lastAnswer?.id);
+  });
   const saveFailed = messages.slice(latestTurnStart + 1).some((message) =>
     message.role === "notice" && message.content === "BrainDrive couldn’t save this Expert.");
   const editingRequest = started && !hasReply && !revising;
@@ -192,6 +196,9 @@ export default function ExpertCreationForm({
           </li>
         ))}
       </ol>
+      {currentContextNotices.map((notice) => (
+        <p key={notice.id} role="status" className="text-xs leading-relaxed text-bd-text-secondary">{notice.content}</p>
+      ))}
       {recovery ? (
         <div className="space-y-3">
           {recovery}
@@ -321,7 +328,9 @@ export default function ExpertCreationForm({
           <ol className="mt-2 space-y-3 border-t border-bd-border py-2">
             {previousMessages.map((message) => (
               <li key={message.id}>
-                <p className="font-semibold text-bd-text-heading">{message.role === "user" ? "You" : "BrainDrive"}</p>
+                {message.role === "notice" ? null : (
+                  <p className="font-semibold text-bd-text-heading">{message.role === "user" ? "You" : "BrainDrive"}</p>
+                )}
                 <p className="whitespace-pre-wrap break-words">{message.content}</p>
               </li>
             ))}

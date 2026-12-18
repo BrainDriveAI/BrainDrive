@@ -115,6 +115,13 @@ export type DoneEvent = BaseChatEvent & {
   };
 };
 
+export type ContextNoticeEvent = BaseChatEvent & {
+  type: "context_notice";
+  action: "omitted" | "summarized";
+  omitted_turn_count: number;
+  message: string;
+};
+
 export type ChatEvent =
   | TextDeltaEvent
   | ToolCallEvent
@@ -122,6 +129,7 @@ export type ChatEvent =
   | ApprovalRequestEvent
   | ApprovalResultEvent
   | ChatErrorEvent
+  | ContextNoticeEvent
   | DoneEvent;
 
 export type ContextWindowWarning = {

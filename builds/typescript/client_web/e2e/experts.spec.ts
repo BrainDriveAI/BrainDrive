@@ -147,8 +147,7 @@ test("restores the Expert chat reading position and keeps Finance open after con
   await expectLatest();
 
   let conversationId: string | undefined;
-  let summarized = false;
-  for (let turn = 1; turn <= 9 && !summarized; turn++) {
+  async function sendFinanceDetail(turn: number) {
     const sent = page.waitForResponse((response) =>
       new URL(response.url()).pathname === "/api/message" && response.request().method() === "POST");
     const composer = visibleComposer(page);
@@ -163,11 +162,23 @@ test("restores the Expert chat reading position and keeps Finance open after con
     expect(stream).toContain("event: done");
     expect(stream).not.toContain("event: error");
     expect(response.headers()["x-context-window-warning"]).toBeUndefined();
-    summarized = stream.includes('"action":"summarized"');
+    return stream.includes('"action":"summarized"');
   }
 
-  expect(summarized).toBe(true);
-  await expect(page.getByText(/Earlier messages were summarized/u)).toBeVisible();
+  let summarizedAt: number | undefined;
+  for (let turn = 1; turn <= 9 && summarizedAt === undefined; turn++) {
+    if (await sendFinanceDetail(turn)) summarizedAt = turn;
+  }
+  expect(summarizedAt).toBeDefined();
+  const notice = chat.getByRole("status").filter({ hasText: "BrainDrive summarized earlier messages for this reply." });
+  await expect(notice).toHaveCount(1);
+  const noticePrompt = notice.locator("xpath=preceding-sibling::article[1]");
+  await expect(noticePrompt).toContainText(`Synthetic Finance detail ${summarizedAt}.`);
+
+  expect(await sendFinanceDetail(summarizedAt! + 1)).toBe(true);
+  await expect(notice).toHaveCount(1);
+  await expect(noticePrompt).toContainText(`Synthetic Finance detail ${summarizedAt}.`);
+  await expect(notice).not.toBeInViewport();
   await expect(page.getByText(/Start a new conversation|current prompt budget/u)).toHaveCount(0);
   await expect(visibleComposer(page)).toBeEnabled();
 

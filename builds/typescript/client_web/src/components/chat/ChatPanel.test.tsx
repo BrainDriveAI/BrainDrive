@@ -21,14 +21,6 @@ function makeHookState(overrides: Partial<{
   conversationId: string | null;
   toolStatus: string | null;
   pendingApprovals: PendingApproval[];
-  contextWindowWarning: {
-    estimated_tokens: number;
-    budget_tokens: number;
-    ratio: number;
-    threshold: number;
-    managed: boolean;
-    message: string;
-  } | null;
 }> = {}) {
   return {
     messages: overrides.messages ?? [],
@@ -39,7 +31,6 @@ function makeHookState(overrides: Partial<{
     toolStatus: overrides.toolStatus ?? null,
     pendingApprovals: overrides.pendingApprovals ?? [],
     activity: [],
-    contextWindowWarning: overrides.contextWindowWarning ?? null,
     append: vi.fn(),
     resolveApproval: vi.fn(async () => undefined),
     stop: vi.fn(),
@@ -144,37 +135,20 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(screen.getByText("Thinking...")).toBeInTheDocument();
   });
 
-  it("suppresses the older advisory banner for nearing the context limit", () => {
-    useGatewayChatMock.mockReturnValue(
-      makeHookState({
-        contextWindowWarning: {
-          estimated_tokens: 80_000,
-          budget_tokens: 100_000,
-          ratio: 0.8,
-          threshold: 0.8,
-          managed: false,
-          message: "This session is getting long.",
-        },
-      })
-    );
-
-    render(<ChatPanel activeConversationId={null} isEmpty={false} />);
-
-    expect(screen.queryByText("This session is getting long.")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Start New Conversation" })).not.toBeInTheDocument();
-  });
-
-  it("shows the required context disclosure without a budget warning or restart action", () => {
-    const message = "Earlier messages were summarized. Your full conversation is still available.";
+  it("shows the context disclosure inline as a status", () => {
+    const message = "BrainDrive summarized earlier messages for this reply. Your full chat is still here.";
     useGatewayChatMock.mockReturnValue(makeHookState({
-      contextWindowWarning: {
-        estimated_tokens: 80_000, budget_tokens: 100_000, ratio: 0.8,
-        threshold: 0.8, managed: true, message,
-      },
+      messages: [
+        { id: "user-turn", role: "user", content: "Continue with the plan." },
+        { id: "context-summarized", role: "notice", presentation: "context-notice", content: message },
+        { id: "assistant-turn", role: "assistant", content: "Here's the next step." },
+      ],
     }));
     render(<ChatPanel activeConversationId={null} isEmpty={false} />);
-    expect(screen.getByText(message)).toHaveAttribute("role", "status");
-    expect(screen.queryByText(/current prompt budget/u)).not.toBeInTheDocument();
+    const notice = screen.getByText(message);
+    expect(notice).toHaveAttribute("role", "status");
+    expect(notice.previousElementSibling).toHaveTextContent("Continue with the plan.");
+    expect(notice.nextElementSibling).toHaveTextContent("Here's the next step.");
     expect(screen.queryByRole("button", { name: "Start New Conversation" })).not.toBeInTheDocument();
   });
 

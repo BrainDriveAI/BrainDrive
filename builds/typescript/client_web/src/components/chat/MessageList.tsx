@@ -200,6 +200,9 @@ export default function MessageList({
             return <SavedPageWork key={message.id} saves={message.saves} activePageName={activePageName} />;
           }
           if (message.role === "notice") {
+            if (message.presentation === "context-notice") {
+              return <p key={message.id} role="status" className="text-xs leading-relaxed text-bd-text-secondary">{message.content}</p>;
+            }
             if (message.presentation === "expert-saved" && onOpenExpertSettings) {
               return <ExpertSavedNotice key={message.id} onOpenSettings={onOpenExpertSettings}
                 ref={message.id === expertSaveId ? expertSavedRef : undefined} />;

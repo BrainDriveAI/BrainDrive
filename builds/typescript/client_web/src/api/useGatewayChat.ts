@@ -11,7 +11,7 @@ import {
   updateConversationSkills,
   updateProjectSkills,
 } from "./gateway-adapter";
-import { ChatTurnError, type ActivityEvent, type ApprovalDecision, type ContextWindowWarning, type PendingApproval } from "./types";
+import { ChatTurnError, type ActivityEvent, type ApprovalDecision, type ContextNoticeEvent, type PendingApproval } from "./types";
 import { expertSkillNotice, pageWorkNotice } from "./page-work-notice";
 
 const EMPTY_MESSAGES: Message[] = [];
@@ -19,6 +19,10 @@ const EMPTY_ACTIVITY: ActivityEvent[] = [];
 const EMPTY_APPROVALS: PendingApproval[] = [];
 const MAX_ACTIVITY_EVENTS = 30;
 const GATEWAY_CHAT_RUNTIME_RESET_EVENT = "braindrive:gateway-chat-runtime-reset";
+const contextNoticeContent: Record<ContextNoticeEvent["action"], string> = {
+  summarized: "BrainDrive summarized earlier messages for this reply. Your full chat is still here.",
+  omitted: "Some earlier messages are outside the AI’s current context. Your full chat is still here.",
+};
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
@@ -40,7 +44,6 @@ type ConversationState = {
   toolStatus: string | null;
   pendingApprovals: PendingApproval[];
   activity: ActivityEvent[];
-  contextWindowWarning: ContextWindowWarning | null;
   conversationId: string | null;
   abortController: AbortController | null;
   requestToken: number;
@@ -90,7 +93,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
   toolStatus: string | null;
   pendingApprovals: PendingApproval[];
   activity: ActivityEvent[];
-  contextWindowWarning: ContextWindowWarning | null;
   append: (content: string, options?: AppendOptions) => void;
   resolveApproval: (requestId: string, decision: ApprovalDecision) => Promise<void>;
   stop: (expectedProjectId?: string) => void;
@@ -121,9 +123,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     cached?.pendingApprovals ?? EMPTY_APPROVALS
   );
   const [activity, setActivity] = useState<ActivityEvent[]>(cached?.activity ?? EMPTY_ACTIVITY);
-  const [contextWindowWarning, setContextWindowWarning] = useState<ContextWindowWarning | null>(
-    cached?.contextWindowWarning ?? null
-  );
 
   const abortControllerRef = useRef<AbortController | null>(cached?.abortController ?? null);
   const requestTokenRef = useRef(cached?.requestToken ?? 0);
@@ -154,7 +153,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       setToolStatus(null);
       setPendingApprovals([]);
       setActivity([]);
-      setContextWindowWarning(null);
     }
 
     window.addEventListener(GATEWAY_CHAT_RUNTIME_RESET_EVENT, handleRuntimeReset);
@@ -190,7 +188,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
         toolStatus,
         pendingApprovals,
         activity,
-        contextWindowWarning,
         conversationId,
         abortController: abortControllerRef.current,
         requestToken: requestTokenRef.current,
@@ -212,7 +209,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       setToolStatus(restored.toolStatus);
       setPendingApprovals(restored.pendingApprovals);
       setActivity(restored.activity);
-      setContextWindowWarning(restored.contextWindowWarning);
       setConversationId(restored.conversationId);
       abortControllerRef.current = restored.abortController;
       requestTokenRef.current = restored.requestToken;
@@ -231,7 +227,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       setToolStatus(null);
       setPendingApprovals([]);
       setActivity([]);
-      setContextWindowWarning(null);
       setConversationId(externalConversationId);
       abortControllerRef.current = null;
       requestTokenRef.current = 0;
@@ -295,7 +290,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     setToolStatus(null);
     setPendingApprovals([]);
     setActivity([]);
-    setContextWindowWarning(null);
     setConversationId(null);
 
     conversationIdRef.current = null;
@@ -382,7 +376,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     setError(null);
     setErrorCode(null);
     setIsLoading(true);
-    setContextWindowWarning(null);
     if (echoUserMessage) {
       setMessages((current) => [...current, userMessage]);
     }
@@ -473,9 +466,30 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
         appendMessage({ id, role: "notice", content, label, ...(presentation ? { presentation } : {}) });
       }
 
+      function addContextNotice(action: ContextNoticeEvent["action"] | "legacy", content: string) {
+        const id = `context-notice-${action}`;
+        const notice: Message = { id, content, role: "notice", presentation: "context-notice" };
+        function placeNotice(current: Message[]) {
+          if (current.some((message) => message.role === "notice" && message.presentation === "context-notice"
+            && (message.id === id || action === "legacy"))) return current;
+
+          const turn = echoUserMessage ? userMessage : current.filter((message) => message.role === "user").at(-1);
+          const turnIndex = current.findIndex((message) => message.id === turn?.id);
+          // Continuation events can arrive after part of the reply. Keep the notice with its prompt.
+          const afterNotices = current.findIndex((message, index) => index > turnIndex &&
+            (message.role !== "notice" || message.presentation !== "context-notice"));
+          const index = turnIndex === -1 || afterNotices === -1 ? current.length : afterNotices;
+          return [...current.slice(0, index), notice, ...current.slice(index)];
+        }
+
+        if (isActive()) setMessages(placeNotice);
+        else updateBackground((bg) => ({ messages: placeNotice(bg.messages) }));
+      }
+
       let assistantResponseStarted = false;
       let confirmedSavedWork = false;
       let confirmedExpertSave = false;
+      let legacyContextNotice: string | undefined;
 
       function appendFailureRecoveryMessage() {
         const assistantMessageId = replyMessageId;
@@ -517,14 +531,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           metadata: options?.metadata,
           ...(options?.retryFailureId ? { retryFailureId: options.retryFailureId } : {}),
           onContextWarning: (warning) => {
-            if (isActive()) {
-              setContextWindowWarning(warning);
-              return;
-            }
-
-            updateBackground(() => ({
-              contextWindowWarning: warning,
-            }));
+            if (warning.managed) legacyContextNotice = warning.message;
           },
         })) {
           if (requestToken !== requestTokenRef.current && isActive()) {
@@ -545,6 +552,10 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           }
 
           switch (event.type) {
+            case "context_notice":
+              legacyContextNotice = undefined;
+              addContextNotice(event.action, contextNoticeContent[event.action]);
+              break;
             case "text-delta": {
               const assistantMessageId = replyMessageId;
               if (event.delta.trim().length > 0) {
@@ -598,6 +609,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               break;
             }
             case "done":
+              if (legacyContextNotice) addContextNotice("legacy", legacyContextNotice);
               if (isActive()) {
                 setToolStatus(null);
                 setError(null);
@@ -778,7 +790,6 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     toolStatus,
     pendingApprovals,
     activity,
-    contextWindowWarning,
     append,
     resolveApproval,
     stop,

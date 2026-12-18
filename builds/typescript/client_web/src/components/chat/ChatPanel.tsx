@@ -220,7 +220,6 @@ export default function ChatPanel({
     toolStatus,
     pendingApprovals,
     resolveApproval,
-    contextWindowWarning,
     append,
     stop,
   } = useGatewayChat({
@@ -567,11 +566,6 @@ export default function ChatPanel({
                   {approvalError ? <p role="alert">{approvalError}</p> : null}
                 </section>;
               })}
-              {contextWindowWarning?.managed && !visibleChatError && (
-                <p role="status" className="mx-auto w-full max-w-[780px] py-2 text-xs text-bd-text-secondary">
-                  {contextWindowWarning.message}
-                </p>
-              )}
               {!creation && errorMessage}
             </MessageList>
           )) : contentOverride}
