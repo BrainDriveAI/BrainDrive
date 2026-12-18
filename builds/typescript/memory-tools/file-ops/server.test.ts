@@ -100,8 +100,13 @@ describe("Expert page work", () => {
       await expect(tool.execute(context, input)).rejects.toMatchObject({ code: "permission_denied" });
       expect(await readFiles()).toEqual(original);
       authorize.mockImplementation(local.authorize);
-      await expect(tool.execute(context, { ...input, plan_edits: [{ find: "missing text", replace: "new" }] }))
-        .rejects.toMatchObject({ code: "invalid_input" });
+      await expect(tool.execute(context, {
+        ...input,
+        plan_edits: [...input.plan_edits, { find: "missing text", replace: "new" }],
+      })).rejects.toMatchObject({
+        code: "invalid_input",
+        message: expect.stringMatching(/Edit 2 to Your Plan.*Reread Your Plan/u),
+      });
       expect(await readFiles()).toEqual(original);
 
       const indexLock = path.join(root, ".git/index.lock");

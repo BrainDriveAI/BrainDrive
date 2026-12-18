@@ -1019,11 +1019,19 @@ describe("Phase 1 Expert package workflow", () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const pageGuidance = path.join(memoryRoot, EXPERT_PAGE_GUIDANCE_PATH);
-    const previousSnapshotGuidance = bundled.pageGuidance.replace(
+    const previousAvailabilityGuidance = bundled.pageGuidance.replace(
+      /^When saving or changing a timed action[^\n]+\n\n/mu,
+      "",
+    ).replace(
+      "To add a changelog entry under a unique heading, match the heading itself and include it with the new entry in the replacement. Keep earlier entries and template comments. ",
+      "",
+    );
+    expect(previousAvailabilityGuidance).not.toBe(bundled.pageGuidance);
+    const previousSnapshotGuidance = previousAvailabilityGuidance.replace(
       /^## Preserve the starting snapshot\n[\s\S]*?(?=^## Keep journal corrections and routing precise)/mu,
       "",
     );
-    expect(previousSnapshotGuidance).not.toBe(bundled.pageGuidance);
+    expect(previousSnapshotGuidance).not.toBe(previousAvailabilityGuidance);
     const previousSaveGuidance = previousSnapshotGuidance
       .replace(/^A handoff follows[^\n]+/mu,
         "Save the starting snapshot yourself before confirming the handoff.")
@@ -1089,7 +1097,7 @@ describe("Phase 1 Expert package workflow", () => {
 
     for (const stock of [
       earlier, previous, priorProfileGuidance, previousRouting, previousStock, previousProfileRead,
-      previousFirstPlan, previousProfilePolicy, previousBundled, previousSnapshotGuidance,
+      previousFirstPlan, previousProfilePolicy, previousBundled, previousSnapshotGuidance, previousAvailabilityGuidance,
     ]) {
       await writeFile(pageGuidance, stock);
       await commitMemoryChange(memoryRoot, "Record previous Page guidance");
