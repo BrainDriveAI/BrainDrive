@@ -694,6 +694,24 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(response.statusCode).toBe(200);
   });
 
+  it("reports the launcher version ahead of an older applied release in Memory", async () => {
+    context = await createTestServer({ desktopApiToken: "desktop-test-token" });
+    const updateRoot = path.join(context.tempRoot, "memory", "system", "updates");
+    await mkdir(updateRoot, { recursive: true });
+    await writeFile(path.join(updateRoot, "state.json"), JSON.stringify({ last_applied_version: "26.4.19" }));
+
+    await restartTestServer(context);
+    const desktop = await context.app.inject({ method: "GET", url: "/config" });
+    expect(desktop.statusCode).toBe(200);
+    expect(desktop.json()).toMatchObject({ app_version: "26.4.20" });
+
+    delete process.env.BRAINDRIVE_APP_VERSION;
+    await restartTestServer(context);
+    const withoutLauncherVersion = await context.app.inject({ method: "GET", url: "/config" });
+    expect(withoutLauncherVersion.statusCode).toBe(200);
+    expect(withoutLauncherVersion.json()).toMatchObject({ app_version: "26.4.19" });
+  });
+
   it("does not treat internal transport token as local owner auth", async () => {
     context = await createTestServer({ internalTransportToken: "bridge-transport-token" });
 

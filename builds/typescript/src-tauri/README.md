@@ -31,6 +31,8 @@ This directory owns the native shell, not normal-user desktop installation. The 
 
 During `desktop:dev`, the before-dev hook creates the ignored `desktop-runtime/` resource root when it is absent, then Vite serves the frontend. Rust resolves the source workspace, starts the built MCP package and gateway on free loopback ports, waits for health, and exposes runtime status through a Tauri command. Release builds replace that root with the staged runtime. Generated/staged runtime content is not hand-edited.
 
+The desktop shell passes its Tauri package version to the embedded gateway as `BRAINDRIVE_APP_VERSION` on each launch. Settings → Migrate reads that version from `GET /config`. When verifying a macOS release, compare `CFBundleShortVersionString`, `/config` → `app_version`, and the release version on a fresh profile and after reopening a profile from the previous release.
+
 macOS release staging builds a checksum-pinned Git source archive with the macOS SDK and bundles Git, its HTTP helpers, templates, and license and source files under `desktop-runtime/git/`. The release signing step covers the bundled executables. The supervisor checks the bundle before launching local services and passes its absolute Git path to the gateway and MCP processes. A failed startup presents **Retry** before any account screen. Retrying rechecks the runtime and account state.
 
 The Git build disables Git's optional Rust components. Staging verifies that the bundled Git can initialize a scratch repository, commit a file, and read it back with only the bundled Git directory on `PATH`. The macOS staging CI job runs the same build hook used for packaging.
