@@ -723,7 +723,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     const content = "# Week One\n\n- Check both pots.\n";
     const readPageFile = (name: string) =>
       `/projects/${pageId}/file-content?path=${encodeURIComponent(`documents/${pageId}/${name}`)}`;
-    const coreFiles = ["spec.md", "plan.md", "journal.md"];
+    const coreFiles = ["goals.md", "plan.md", "journal.md"];
     const before = await Promise.all(coreFiles.map((name) => context!.app.inject({
       method: "GET", url: readPageFile(name), headers,
     })));

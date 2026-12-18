@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,7 @@ import { buildServer } from "./server.js";
 const runtimeRoot = fileURLToPath(new URL("../", import.meta.url));
 const initialRequest = "Save the walking plan we reviewed.";
 const proposedPlan = "Walk 20 minutes on Tuesdays and Thursdays.";
-const workFiles = ["spec.md", "plan.md", "journal.md"];
+const workFiles = ["goals.md", "plan.md", "journal.md"];
 let root: string;
 let app: Awaited<ReturnType<typeof buildServer>>["app"];
 let headers: Record<string, string>;
@@ -214,6 +214,24 @@ describe("Expert plan save recovery", () => {
     const [, plan, journal] = await planFiles();
     expect(plan).toContain(proposedPlan);
     expect(journal!.match(/ - Starting snapshot/g)).toHaveLength(1);
+  });
+
+  it("saves a first plan against the existing legacy Goals file", async () => {
+    const folder = path.join(root, "owner-memory", "documents", pageId);
+    const goals = path.join(folder, "goals.md");
+    const legacy = path.join(folder, "spec.md");
+    await rename(goals, legacy);
+    modelSequence(
+      modelWrite("legacy", "memory_save_first_plan", firstPlan()),
+      modelResponse({ content: "Your walking plan is saved." }),
+    );
+    const result = await chat();
+    expect(result.body).toContain("event: done");
+    expect(result.body).not.toContain("event: error");
+    await expect(readFile(legacy, "utf8")).resolves.toContain("Walk a 5K.");
+    await expect(readFile(goals)).rejects.toHaveProperty("code", "ENOENT");
+    await expect(readFile(path.join(folder, "plan.md"), "utf8")).resolves.toContain(proposedPlan);
+    await expect(readFile(path.join(folder, "journal.md"), "utf8")).resolves.toContain("Starting snapshot");
   });
 
   it("retries a rejected save once after restart and retains the original local day after midnight", async () => {

@@ -22,7 +22,7 @@ A handoff follows a verified save. Follow the first-plan procedure below for the
 
 ## Find and use the current files
 
-Point the owner to their page in the BrainDrive sidebar, then Your Files, then Goals, Plan or Journal. When the owner asks where the files are actually stored, also give their exact paths relative to Your Memory. Use the current page's actual folder from your workspace context. Its files are `spec.md` for Goals, `plan.md` for Plan, and `journal.md` for Journal. Read saved files before relying on their current content or editing them.
+Point the owner to their page in the BrainDrive sidebar, then Your Files, then Goals, Plan or Journal. When the owner asks where the files are actually stored, give their exact paths relative to Your Memory. Use the active Goals path returned by the Expert context tool. New Experts use `goals.md`. Some existing pages keep Goals in `spec.md`. If both files exist, tell the owner and wait to update Goals until they resolve the duplicate. Plan and Journal are `plan.md` and `journal.md`. Read saved files before relying on their current content or editing them.
 
 Read `me/pages.md` alongside `me/profile.md` when orienting. The index shows each page's purpose and whether its Goals, Plan and Journal are filled in.
 

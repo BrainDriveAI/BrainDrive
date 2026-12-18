@@ -61,6 +61,7 @@ const PREVIOUS_ROOT_AGENT_DIGESTS = new Set([
   "0a42c683c7f79a15f139cba69a5ac67f65e8475d47cb98ef16cf9dc1ed5f85fb",
   "7a4e8490955b9f3438ab957e6060734b3e5b41604fcfe19f66e348673dced004",
   "83331dac160ac6c12b41fdbc70d8633b185f2b2b3cd0f73d5faea35d3ee496e6",
+  "e73eea3bbe36b013d611bccca5b5018fc1a58edbf6abc9aca1330996b91cbf97",
 ]);
 const PREFERENCES_RELATIVE_PATH = "preferences/default.json";
 const PROFILE_RELATIVE_PATH = "me/profile.md";

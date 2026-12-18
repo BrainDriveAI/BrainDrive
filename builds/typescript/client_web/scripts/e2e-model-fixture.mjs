@@ -206,7 +206,7 @@ function replyTo(messages, tools) {
     });
     const goals = results.get("fixture-goals");
     if (!goals) return toolCall("fixture-goals", "memory_update_page_work", {
-      path: planPath.replace(/plan\.md$/u, "spec.md"),
+      path: planPath.replace(/plan\.md$/u, "goals.md"),
       find: "# Your Goals", replace: "# Your Goals\n\nKeep Wednesday open.",
       change: "Kept Wednesday open for the workshop", reason: "The owner confirmed their availability",
     });

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 
 import { commitMemoryChange, commitWorkFileChange, ensureGitReady, exportMemoryArchive, historyForPath, memoryGitDirectory,
   readFileAtCommit, withWorkFileLock, WorkFileConflictError } from "./git.js";
@@ -59,6 +59,7 @@ export type ProjectEntry = {
 type ManifestProjectEntry = {
   id: string;
   name: string;
+  expertInstanceId?: string;
 };
 
 export async function ensureMemoryLayout(memoryRoot: string): Promise<void> {
@@ -130,9 +131,42 @@ export function isReservedMemoryPath(memoryRoot: string, absolutePath: string): 
   return reservedMemoryRoots.has(firstSegment);
 }
 
+async function isExpertGoalsPath(memoryRoot: string, file: string): Promise<boolean> {
+  const match = /^documents\/([^/]+)\/(?:goals|spec)\.md$/u.exec(toMemoryRelativePath(memoryRoot, file));
+  if (!match) return false;
+  return Boolean((await readProjectsManifest(memoryRoot))?.some((page) => page.id === match[1] && page.expertInstanceId));
+}
+
+async function resolveExpertGoalsTarget(memoryRoot: string, file: string, mode: "read" | "write" | "delete"): Promise<string> {
+  const physicalRoot = await realpath(memoryRoot);
+  const folder = path.dirname(file);
+  async function exists(name: string) {
+    const candidate = path.join(folder, name);
+    const info = await lstat(candidate).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (info && (!info.isFile() || info.nlink !== 1 || await realpath(candidate) !== path.join(physicalRoot, path.relative(memoryRoot, candidate)))) {
+      throw new ToolFailure("invalid_input", "Your Goals is unavailable.");
+    }
+    return info !== null;
+  }
+  const [canonical, legacy] = await Promise.all([exists("goals.md"), exists("spec.md")]);
+  if (canonical && legacy) {
+    if (mode !== "read") {
+      throw new ToolFailure("invalid_input", "Both goals.md and spec.md exist on this Expert page. Review both files in Your Files before updating Your Goals.");
+    }
+    return file;
+  }
+  if (mode === "delete" || (mode === "read" && !canonical && !legacy)) return file;
+  return path.join(folder, legacy ? "spec.md" : "goals.md");
+}
+
 export async function readMemoryFile(memoryRoot: string, requestedPath: string): Promise<{ path: string; content: string }> {
   try {
-    const absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
+    const requested = resolveMemoryPath(memoryRoot, requestedPath);
+    const absolutePath = await isExpertGoalsPath(memoryRoot, requested)
+      ? await resolveExpertGoalsTarget(memoryRoot, requested, "read") : requested;
     const details = await stat(absolutePath);
     if (details.isDirectory()) {
       throw new ToolFailure(
@@ -161,9 +195,11 @@ export async function writeMemoryFile(
   content: string
 ): Promise<{ path: string; bytes_written: number }> {
   try {
-    const absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
+    let absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
+    const goals = await isExpertGoalsPath(memoryRoot, absolutePath);
     await ensureGitReady(memoryRoot);
     await withWorkFileLock(memoryRoot, absolutePath, async (isWorkFile) => {
+      if (goals) absolutePath = await resolveExpertGoalsTarget(memoryRoot, absolutePath, "write");
       if (isWorkFile || toMemoryRelativePath(memoryRoot, absolutePath) === "me/profile.md") {
         await saveWorkFile(memoryRoot, absolutePath, await readExistingFile(absolutePath), content, "Write");
       } else {
@@ -171,7 +207,7 @@ export async function writeMemoryFile(
         await writeFile(absolutePath, content, "utf8");
         await commitMemoryChange(memoryRoot, `Write ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
       }
-    });
+    }, goals);
     return { path: absolutePath, bytes_written: Buffer.byteLength(content) };
   } catch (error) {
     throw toToolFailure(error);
@@ -189,9 +225,11 @@ export async function editMemoryFile(
   }
 
   try {
-    const absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
+    let absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
+    const goals = await isExpertGoalsPath(memoryRoot, absolutePath);
     await ensureGitReady(memoryRoot);
     await withWorkFileLock(memoryRoot, absolutePath, async (isWorkFile) => {
+      if (goals) absolutePath = await resolveExpertGoalsTarget(memoryRoot, absolutePath, "write");
       const previous = await readFile(absolutePath);
       const original = previous.toString("utf8");
       const first = original.indexOf(find);
@@ -210,7 +248,7 @@ export async function editMemoryFile(
         await writeFile(absolutePath, updated, "utf8");
         await commitMemoryChange(memoryRoot, `Edit ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
       }
-    });
+    }, goals);
     return { path: absolutePath, updated: true };
   } catch (error) {
     throw toToolFailure(error);
@@ -220,8 +258,10 @@ export async function editMemoryFile(
 export async function deleteMemoryPath(memoryRoot: string, requestedPath: string): Promise<{ path: string; deleted: true }> {
   try {
     const absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
+    const goals = await isExpertGoalsPath(memoryRoot, absolutePath);
     await ensureGitReady(memoryRoot);
     await withWorkFileLock(memoryRoot, absolutePath, async (isWorkFile) => {
+      if (goals) await resolveExpertGoalsTarget(memoryRoot, absolutePath, "delete");
       if (isWorkFile) return deleteWorkPath(memoryRoot, absolutePath);
       const details = await stat(absolutePath).catch(() => null);
       const indexTarget = details ? projectIndexTargetForDeletedPath(memoryRoot, absolutePath, details.isFile()) : null;
@@ -230,7 +270,7 @@ export async function deleteMemoryPath(memoryRoot: string, requestedPath: string
         await removeProjectIndexEntry(memoryRoot, indexTarget.projectId, indexTarget.fileName);
       }
       await commitMemoryChange(memoryRoot, `Delete ${toMemoryRelativePath(memoryRoot, absolutePath)}`);
-    });
+    }, goals);
     return { path: absolutePath, deleted: true };
   } catch (error) {
     throw toToolFailure(error);
@@ -476,7 +516,9 @@ export async function searchMemory(
 export async function getMemoryHistory(memoryRoot: string, requestedPath: string, commit?: string): Promise<HistoryEntry[]> {
   try {
     await ensureGitReady(memoryRoot);
-    const absolutePath = resolveMemoryPath(memoryRoot, requestedPath);
+    const requested = resolveMemoryPath(memoryRoot, requestedPath);
+    const absolutePath = await isExpertGoalsPath(memoryRoot, requested)
+      ? await resolveExpertGoalsTarget(memoryRoot, requested, "read") : requested;
     const history = await historyForPath(memoryRoot, absolutePath);
 
     const results: HistoryEntry[] = [];
@@ -486,7 +528,7 @@ export async function getMemoryHistory(memoryRoot: string, requestedPath: string
         commit: entry.commit,
         message: entry.message,
         timestamp: entry.timestamp,
-        path: requestedPath,
+        path: absolutePath === requested ? requestedPath : toMemoryRelativePath(memoryRoot, absolutePath),
         previous_state: includePreviousState
           ? await readFileAtCommit(memoryRoot, absolutePath, entry.commit).catch(() => undefined)
           : undefined,
@@ -578,6 +620,7 @@ function parseManifestProject(value: unknown): ManifestProjectEntry | null {
   return {
     id,
     name: rawName || id,
+    ...(typeof record.expert_instance_id === "string" ? { expertInstanceId: record.expert_instance_id } : {}),
   };
 }
 

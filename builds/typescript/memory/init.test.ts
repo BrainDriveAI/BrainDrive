@@ -46,15 +46,21 @@ describe("memory init project scaffolding", () => {
       expect(bundled).not.toMatch(/run-(interview|planning|journal)\.md|-user\.md/u);
       expect(bundled).toContain("the first acknowledgment covers later unsolicited details added to that same entry");
 
-      const previous = bundled.replace(
+      const previousGoalsName = bundled
+        .replace(/^- `goals\.md`:[^\n]+/mu, "- `spec.md`: the owner's goals and current reality. Shown as **Your Goals**.")
+        .replace(/^Read `me\/pages\.md` with `memory_read` to identify[^\n]+/mu,
+          "Read `me/pages.md` with `memory_read` to identify the pages relevant to the owner's question. For advice across saved plans, use `memory_read` on the current Goals (`spec.md`) and Plan (`plan.md`) from those pages, even if an earlier reply already named an activity. Goals can hold a limit that the action in Plan does not repeat. Open a page's instructions or skills when the request needs that page's workflow. Keep the other reads focused on specific facts that could change the answer.");
+      const previous = previousGoalsName.replace(
         /^Read `me\/pages\.md` with `memory_read` to identify[^\n]+\n\nCompare the duration[^\n]+\n\n/mu,
         "You see the owner's whole system. Read other project `AGENT.md` files for awareness. Read another project's full spec only when the current conversation makes that connection relevant. Make connections naturally, and never ask for information already present in the files.\n\n",
       );
       expect(previous).not.toBe(bundled);
-      await writeFile(rootAgent, previous);
-      const refreshed = await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
-      expect(refreshed.updated).toContain("AGENT.md");
-      await expect(readFile(rootAgent, "utf8")).resolves.toBe(bundled);
+      for (const stock of [previousGoalsName, previous]) {
+        await writeFile(rootAgent, stock);
+        const refreshed = await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
+        expect(refreshed.updated).toContain("AGENT.md");
+        await expect(readFile(rootAgent, "utf8")).resolves.toBe(bundled);
+      }
 
       const customized = `${bundled}\nI prefer shorter answers.\n`;
       await writeFile(rootAgent, customized);
