@@ -1,5 +1,7 @@
 import type { ExpertDraft, ExpertDraftReview, ExpertFile, ExpertFinding } from "@/api/expert-adapter";
 
+const skillFilePath = /^skills\/[^/]+\/SKILL\.md$/u;
+
 // Approval transport carries a generic string. Preserve the legacy presentation
 // if a pending review originated on an older BrainDrive version.
 export function parseExpertDraftReview(summary: string): ExpertDraftReview | null {
@@ -35,7 +37,7 @@ export function parseLegacyExpertDraft(summary: string): ExpertDraft | null {
 export function editableExpertDraft(review: ExpertDraftReview): ExpertDraft | null {
   if (review.editable) return review.editable;
   const primary = review.files.find((file) => file.path === review.instructions_path);
-  if (!primary || !/^skills\/[^/]+\/SKILL\.md$/u.test(primary.path)) return null;
+  if (!primary || !skillFilePath.test(primary.path)) return null;
   const skill = (file: ExpertFile) => {
     const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/u.exec(file.content);
     if (!match) return null;
@@ -59,7 +61,7 @@ export function editableExpertDraft(review: ExpertDraftReview): ExpertDraft | nu
   const references: NonNullable<ExpertDraft["references"]> = [];
   for (const file of review.files) {
     if (file === primary || file.path === "plugin.json") continue;
-    if (/^skills\/[^/]+\/SKILL\.md$/u.test(file.path)) {
+    if (skillFilePath.test(file.path)) {
       const additional = skill(file);
       if (!additional) return null;
       skills.push(additional);
@@ -100,8 +102,16 @@ export function ExpertDraftExample({ firstTask }: { firstTask: ExpertDraftReview
   </section>;
 }
 
+export function ExpertDraftSkillSummary({ count }: { count: number }) {
+  return <p className="text-sm text-bd-text-secondary">{count
+    ? `${count} ${count === 1 ? "skill" : "skills"} included.`
+    : "This Expert can work from its instructions alone. After saving, you can add a skill in Page Settings."}</p>;
+}
+
 export function ExpertDraftReviewContent({ review }: { review: ExpertDraftReview }) {
   const { name, files, work, findings } = review;
+  const skillCount = review.editable?.skills?.length
+    ?? files.filter(({ path }) => path !== review.instructions_path && skillFilePath.test(path)).length;
   const orderedFiles = [
     ...files.filter((file) => file.path === review.instructions_path),
     ...files.filter((file) => file.path !== review.instructions_path && file.path !== "plugin.json"),
@@ -116,6 +126,7 @@ export function ExpertDraftReviewContent({ review }: { review: ExpertDraftReview
     <section aria-label="What you can share" className="space-y-3">
       <h4 className="font-semibold text-bd-text-heading">What you can share</h4>
       <p className="text-bd-text-secondary">These files go with the Expert when you share it.</p>
+      <ExpertDraftSkillSummary count={skillCount} />
       {orderedFiles.map((file) => {
         const parts = file.path.split("/");
         const label = file.path === review.instructions_path ? "Instructions"

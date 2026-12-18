@@ -175,9 +175,10 @@ export default function ExpertCreationForm({
           <h1 tabIndex={-1} ref={focusHeading} className="font-heading text-2xl font-semibold text-bd-text-heading sm:text-3xl">
             Create an Expert
           </h1>
-          {!started && !restoring ? <p className="max-w-lg text-sm leading-relaxed text-bd-text-secondary">
-            BrainDrive will turn the work you describe into skills you can review before saving.
-          </p> : null}
+          {!started && !restoring ? <div className="max-w-lg space-y-1 text-sm leading-relaxed text-bd-text-secondary">
+            <p>Describe what you want help with. You can review and edit your Expert before saving.</p>
+            <p>Instructions guide how your Expert helps. Skills are optional.</p>
+          </div> : null}
         </div>
       </div>
       <ol aria-label="Expert creation progress" className="grid grid-cols-3 gap-2 text-sm">
