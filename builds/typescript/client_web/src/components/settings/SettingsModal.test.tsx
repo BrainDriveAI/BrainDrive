@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { TailscaleAccessStatus } from "@/api/desktop-tailscale-access";
 
 import type {
+  GatewayCreditsStatus,
   GatewayMemoryBackupRestoreRequest,
   GatewayMemoryBackupRunRequest,
   GatewayMemoryBackupSettingsUpdateRequest,
@@ -964,13 +965,12 @@ describe("SettingsModal", () => {
     expect(claimEmailCreditMock).toHaveBeenCalledTimes(1);
   });
 
-  it("plainly says that no credit was added when no email credit is available", async () => {
+  it("keeps checkout available without a notice when no email credit is available", async () => {
     const user = userEvent.setup();
+    const claim = createDeferred<never>();
     getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
     getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
-    claimEmailCreditMock.mockRejectedValueOnce(
-      Object.assign(new Error("No available email credit was found"), { code: "no_available_credit" })
-    );
+    claimEmailCreditMock.mockReturnValueOnce(claim.promise);
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
     fireEvent.change(await screen.findByLabelText("Email for your receipt"), {
@@ -978,7 +978,10 @@ describe("SettingsModal", () => {
     });
 
     await waitFor(() => expect(claimEmailCreditMock).toHaveBeenCalledTimes(1));
-    expect(await screen.findByRole("status")).toHaveTextContent("No credit was added.");
+    await act(async () => {
+      claim.reject(Object.assign(new Error("No available email credit was found"), { code: "no_available_credit" }));
+    });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(
       screen.getAllByRole("button", { name: /Continue to checkout/i }).some((button) => !button.hasAttribute("disabled"))
     ).toBe(true);
@@ -1332,20 +1335,24 @@ describe("SettingsModal", () => {
   });
 
   it("shows ready when credits status reports funded balance", async () => {
+    const status = createDeferred<GatewayCreditsStatus>();
     getSettingsMock.mockResolvedValueOnce(brainDriveModelsReadySettings);
-    getCreditsStatusMock.mockResolvedValue({
-      remaining_usd: 12,
-      total_purchased_usd: 25,
-      total_spent_usd: 13,
-      key_valid: true,
-      purchase_status: "ready",
-    });
+    getCreditsStatusMock.mockReturnValue(status.promise);
     render(<SettingsModal mode="local" onClose={() => {}} />);
 
-    await waitFor(() => {
-      expect(getSettingsMock).toHaveBeenCalledTimes(1);
+    expect((await screen.findAllByText("Checking your balance…")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("$0.00")).not.toBeInTheDocument();
+    await act(async () => {
+      status.resolve({
+        remaining_usd: 12,
+        total_purchased_usd: 25,
+        total_spent_usd: 13,
+        key_valid: true,
+        purchase_status: "ready",
+      });
     });
 
+    expect(screen.queryByText("Checking your balance…")).not.toBeInTheDocument();
     expect((await screen.findAllByText("$12.00")).length).toBeGreaterThan(0);
     expect(screen.getAllByText("credits remaining").length).toBeGreaterThan(0);
     expect((await screen.findAllByRole("button", { name: "Add credits" })).length).toBeGreaterThan(0);
