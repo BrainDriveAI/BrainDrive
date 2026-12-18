@@ -2,6 +2,7 @@ import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 
 export const PAGE_JOURNAL_ANCHOR = "<!-- New entries go directly below this line, newest first. Keep this line in place. -->";
+export const STARTING_SNAPSHOT_EDIT_MESSAGE = "Keep the starting snapshot as recorded. Add a separate dated Journal entry for the correction or change.";
 const heading = /^## \d{4}-\d{2}-\d{2}\b[^\r\n]*/gmu;
 const anchor = /^<!-- New entries go directly below this line, newest first[^\r\n]*Keep this line in place\. -->/gmu;
 const entryField = /^- Entry:[\t ]*(?:\S|\r?\n[\t ]+\S)/mu;
@@ -67,6 +68,20 @@ export function prependJournalEntry(content: string, entry: string): string {
   const anchored = restoreJournalAnchor(content || "# Your Journal\n\n");
   const newline = anchored.includes("\r\n") ? "\r\n" : "\n";
   return anchored.replace(anchor, (line) => `${line}${newline}${newline}${entry.replace(/\n/g, newline).trimEnd()}${newline}`);
+}
+
+function startingSnapshots(content: string): string[] {
+  const headings = [...content.matchAll(heading)];
+  return headings.flatMap((entry, index) => entry[0].trimEnd().endsWith(" - Starting snapshot")
+    ? [content.slice(entry.index, headings[index + 1]?.index).trimEnd()]
+    : []);
+}
+
+export function preservesStartingSnapshots(before: string, after: string): boolean {
+  const original = startingSnapshots(before);
+  if (original.length === 0) return true;
+  const updated = startingSnapshots(after);
+  return original.length === updated.length && original.every((entry, index) => entry === updated[index]);
 }
 
 const JOURNAL_PAGE_BYTES = 6_000;

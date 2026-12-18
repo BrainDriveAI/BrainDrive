@@ -43,6 +43,8 @@ import {
 import {
   deleteProviderModel,
   downloadLibraryExport,
+  downloadMigrationRecovery,
+  getMigrationRecovery,
   importLibraryArchive,
   createCreditsCheckout,
   claimEmailCredit,
@@ -91,6 +93,17 @@ import type {
 import type { UserProfile } from "@/types/ui";
 
 type SettingsPatch = Parameters<typeof updateGatewaySettings>[0];
+
+function saveDownload({ blob, fileName }: { blob: Blob; fileName: string }): void {
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+}
 
 type SettingsModalProps = {
   mode?: "local" | "managed";
@@ -159,6 +172,9 @@ export default function SettingsModal({
   const [isImporting, setIsImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importResult, setImportResult] = useState<GatewayMigrationImportResult | null>(null);
+  const [hasMigrationRecovery, setHasMigrationRecovery] = useState(false);
+  const [isDownloadingRecovery, setIsDownloadingRecovery] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [catalogRefreshKey, setCatalogRefreshKey] = useState(0);
   const overlayRef = useRef<HTMLDivElement>(null);
   const emailCreditClaimAttempts = useRef<EmailCreditClaimAttempts>(new Map()).current;
@@ -224,6 +240,20 @@ export default function SettingsModal({
       onClose();
     }
   }
+
+  useEffect(() => {
+    if (activeTab !== "export" || isImporting) return;
+    let current = true;
+    void getMigrationRecovery().then((available) => {
+      if (current) {
+        setHasMigrationRecovery(available);
+        setRecoveryError(null);
+      }
+    }).catch(() => {
+      if (current) setRecoveryError("Could not check for a recovery copy. Reopen Migrate to try again.");
+    });
+    return () => { current = false; };
+  }, [activeTab, isImporting]);
 
   useEffect(() => {
     if (mode !== "local") {
@@ -443,19 +473,23 @@ export default function SettingsModal({
     setIsExporting(true);
     setExportError(null);
     try {
-      const exported = await downloadLibraryExport();
-      const objectUrl = URL.createObjectURL(exported.blob);
-      const link = document.createElement("a");
-      link.href = objectUrl;
-      link.download = exported.fileName;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(objectUrl);
+      saveDownload(await downloadLibraryExport());
     } catch (downloadError) {
       setExportError(downloadError instanceof Error ? downloadError.message : String(downloadError));
     } finally {
       setIsExporting(false);
+    }
+  }
+
+  async function handleDownloadRecovery(): Promise<void> {
+    setIsDownloadingRecovery(true);
+    setRecoveryError(null);
+    try {
+      saveDownload(await downloadMigrationRecovery());
+    } catch (error) {
+      setRecoveryError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsDownloadingRecovery(false);
     }
   }
 
@@ -472,9 +506,8 @@ export default function SettingsModal({
         resetGatewayChatRuntime();
         setCatalogRefreshKey((current) => current + 1);
         if (result.logout_required) {
-          if (result.warnings.length) {
-            window.alert(`Import complete.\n\n${result.warnings.join("\n")}`);
-          }
+          window.alert(["Import complete. Sign in again, then open Settings → Migrate to download the recovery copy if you need your previous work.",
+            ...result.warnings].join("\n\n"));
           await logout();
           window.location.reload();
         }
@@ -570,6 +603,10 @@ export default function SettingsModal({
               isImporting={isImporting}
               importError={importError}
               importResult={importResult}
+              hasMigrationRecovery={hasMigrationRecovery}
+              onDownloadRecovery={handleDownloadRecovery}
+              isDownloadingRecovery={isDownloadingRecovery}
+              recoveryError={recoveryError}
               installMode={installMode}
               installLocation={installLocation}
               appVersion={appVersion}
@@ -645,6 +682,10 @@ export default function SettingsModal({
             isImporting={isImporting}
             importError={importError}
             importResult={importResult}
+            hasMigrationRecovery={hasMigrationRecovery}
+            onDownloadRecovery={handleDownloadRecovery}
+            isDownloadingRecovery={isDownloadingRecovery}
+            recoveryError={recoveryError}
             installMode={installMode}
             installLocation={installLocation}
             appVersion={appVersion}
@@ -801,6 +842,10 @@ function TabContent({
   isImporting,
   importError,
   importResult,
+  hasMigrationRecovery,
+  onDownloadRecovery,
+  isDownloadingRecovery,
+  recoveryError,
   installMode,
   installLocation,
   appVersion,
@@ -837,6 +882,10 @@ function TabContent({
   isImporting: boolean;
   importError: string | null;
   importResult: GatewayMigrationImportResult | null;
+  hasMigrationRecovery: boolean;
+  onDownloadRecovery: () => Promise<void>;
+  isDownloadingRecovery: boolean;
+  recoveryError: string | null;
   installMode: "dev" | "local" | "prod" | "unknown";
   installLocation: "local" | "managed" | "unknown";
   appVersion: string;
@@ -905,6 +954,10 @@ function TabContent({
           isImporting={isImporting}
           importError={importError}
           importResult={importResult}
+          hasMigrationRecovery={hasMigrationRecovery}
+          onDownloadRecovery={onDownloadRecovery}
+          isDownloadingRecovery={isDownloadingRecovery}
+          recoveryError={recoveryError}
         />
       );
   }
@@ -4612,6 +4665,10 @@ function ExportSection({
   isImporting,
   importError,
   importResult,
+  hasMigrationRecovery,
+  onDownloadRecovery,
+  isDownloadingRecovery,
+  recoveryError,
 }: {
   installMode: "dev" | "local" | "prod" | "unknown";
   installLocation: "local" | "managed" | "unknown";
@@ -4623,8 +4680,29 @@ function ExportSection({
   isImporting: boolean;
   importError: string | null;
   importResult: GatewayMigrationImportResult | null;
+  hasMigrationRecovery: boolean;
+  onDownloadRecovery: () => Promise<void>;
+  isDownloadingRecovery: boolean;
+  recoveryError: string | null;
 }) {
   const [selectedImportFile, setSelectedImportFile] = useState<File | null>(null);
+  const [reviewingImport, setReviewingImport] = useState(false);
+  const importId = useId();
+  const importButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (reviewingImport) cancelButton.current?.focus();
+  }, [reviewingImport]);
+  function cancelImportReview() {
+    setReviewingImport(false);
+    importButton.current?.focus();
+  }
+  function handleReviewKeyDown(event: React.KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      cancelImportReview();
+    }
+  }
   const isImportDisabled = isImporting || !selectedImportFile;
   const installLabel = formatInstallModeLabel(installMode);
   const installLocationLabel = formatInstallLocationLabel(installLocation);
@@ -4687,31 +4765,29 @@ function ExportSection({
               Import
             </div>
             <div className="text-xs text-bd-text-muted">
-              Restore from a previous export.
+              Replace your current Memory with a previous export.
             </div>
           </div>
         </div>
 
-        <label className="mt-4 block text-xs font-medium text-bd-text-secondary" htmlFor="library-import-file">
+        <label className="mt-4 block text-xs font-medium text-bd-text-secondary" htmlFor={importId}>
           Choose file
         </label>
         <input
-          id="library-import-file"
+          id={importId}
           type="file"
           accept=".tar.gz,application/gzip,application/x-gzip"
           onChange={(event) => {
             setSelectedImportFile(event.target.files?.[0] ?? null);
+            setReviewingImport(false);
           }}
           className="mt-1 block w-full rounded-lg border border-bd-border bg-bd-bg-secondary px-3 py-2 text-sm text-bd-text-primary file:mr-3 file:rounded-md file:border-0 file:bg-bd-bg-hover file:px-2.5 file:py-1 file:text-xs file:text-bd-text-secondary"
         />
 
         <button
+          ref={importButton}
           type="button"
-          onClick={() => {
-            if (selectedImportFile) {
-              void onImport(selectedImportFile);
-            }
-          }}
+          onClick={() => setReviewingImport(true)}
           disabled={isImportDisabled}
           className={`mt-4 w-full rounded-xl px-4 py-2.5 text-sm font-medium transition-colors duration-200 ${
             isImportDisabled
@@ -4722,6 +4798,33 @@ function ExportSection({
           {isImporting ? "Importing..." : "Import"}
         </button>
 
+        {reviewingImport && selectedImportFile && (
+          <section
+            role="alertdialog"
+            aria-labelledby={`${importId}-title`}
+            aria-describedby={`${importId}-description`}
+            className="mt-4 space-y-3 rounded-lg border border-bd-danger-border bg-bd-danger-bg p-3"
+          >
+            <h4 id={`${importId}-title`} className="text-sm font-medium text-bd-text-primary">Replace your current Memory?</h4>
+            <p id={`${importId}-description`} className="text-sm text-bd-text-secondary">
+              Importing <strong className="break-all">{selectedImportFile.name}</strong> replaces your current Memory, including work added since the export.
+              BrainDrive saves a recovery copy of your current Memory in Migrate before replacing it.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button ref={cancelButton} type="button" onClick={cancelImportReview} onKeyDown={handleReviewKeyDown}
+                className="rounded-lg border border-bd-border px-3 py-2 text-sm text-bd-text-secondary hover:bg-bd-bg-hover">
+                Cancel
+              </button>
+              <button type="button" disabled={isImporting} onKeyDown={handleReviewKeyDown} onClick={() => {
+                setReviewingImport(false);
+                void onImport(selectedImportFile);
+              }} className="rounded-lg bg-bd-amber px-3 py-2 text-sm font-medium text-bd-bg-primary hover:bg-bd-amber-hover">
+                Replace Memory
+              </button>
+            </div>
+          </section>
+        )}
+
         {importError && (
           <div className="mt-3 rounded-lg border border-bd-danger-border bg-bd-danger-bg px-3 py-2.5 text-sm text-bd-text-primary">
             {importError}
@@ -4730,9 +4833,7 @@ function ExportSection({
 
         {importResult && (
           <div className="mt-3 rounded-lg border border-bd-border bg-bd-bg-tertiary px-3 py-2.5 text-sm text-bd-text-primary">
-            <p>
-              Import complete. Format: {importResult.source_format}. Secrets restored: {importResult.restored.secrets ? "yes" : "no"}.
-            </p>
+            <p>Import complete. In Migrate, you can download a copy of your Memory from before the import.</p>
             {importResult.warnings.length > 0 && (
               <p className="mt-1 text-xs text-bd-text-muted">
                 {importResult.warnings.join(" ")}
@@ -4741,6 +4842,24 @@ function ExportSection({
           </div>
         )}
       </div>
+
+      {(hasMigrationRecovery || recoveryError) && (
+        <section className="space-y-3 rounded-lg border border-bd-border p-4">
+          <div>
+            <h4 className="text-sm font-medium text-bd-text-primary">Pre-import recovery</h4>
+            <p className="mt-1 text-xs text-bd-text-secondary">
+              Download the latest copy to retrieve individual files or import the whole copy. It contains Memory only. Keep the download private.
+            </p>
+          </div>
+          {hasMigrationRecovery && (
+            <button type="button" disabled={isImporting || isDownloadingRecovery} onClick={() => { void onDownloadRecovery(); }}
+              className="rounded-lg border border-bd-border px-3 py-2 text-sm font-medium text-bd-text-secondary hover:bg-bd-bg-hover disabled:opacity-60">
+              {isDownloadingRecovery ? "Preparing recovery copy..." : "Download recovery copy"}
+            </button>
+          )}
+          {recoveryError && <p role="alert" className="text-sm text-bd-text-primary">{recoveryError}</p>}
+        </section>
+      )}
 
       <div className="mt-auto rounded-lg border border-bd-border bg-bd-bg-tertiary px-3 py-2.5">
         <div className="flex flex-wrap items-center gap-4 text-xs text-bd-text-muted">

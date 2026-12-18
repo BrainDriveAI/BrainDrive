@@ -12,7 +12,12 @@ type ErrorMessageProps = {
   onPrimaryAction?: () => void;
   secondaryActionLabel?: string;
   onSecondaryAction?: () => void;
+  focusMessage?: boolean;
 };
+
+function focusError(message: HTMLParagraphElement | null) {
+  message?.focus();
+}
 
 export default function ErrorMessage({
   message,
@@ -25,6 +30,7 @@ export default function ErrorMessage({
   onPrimaryAction,
   secondaryActionLabel,
   onSecondaryAction,
+  focusMessage,
 }: ErrorMessageProps) {
   return (
     <div className="mx-auto w-full max-w-[780px] py-2">
@@ -35,9 +41,10 @@ export default function ErrorMessage({
           className="mt-0.5 shrink-0 text-bd-danger"
         />
         <div className="min-w-0 flex-1">
-          <p className="whitespace-pre-line text-sm text-bd-text-primary">{message}</p>
+          <p ref={focusMessage ? focusError : undefined} tabIndex={focusMessage ? -1 : undefined}
+            className="whitespace-pre-line text-sm text-bd-text-primary">{message}</p>
           {children}
-          <div className="mt-2 flex gap-2">
+          <div className="mt-2 flex flex-wrap gap-2">
             {onPrimaryAction && primaryActionLabel && (
               <button
                 type="button"

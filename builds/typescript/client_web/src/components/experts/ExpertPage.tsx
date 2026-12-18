@@ -1,13 +1,14 @@
 import { ArrowLeft, ArrowUpRight, ChevronDown, FilePlus, FileText, MessagesSquare, PackageOpen, ShieldCheck, Sparkles, Trash2, TriangleAlert } from "lucide-react";
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 
 import {
-  addExpertSkill, createExpert, createExpertWorkFile, downloadExpertExport, getExpertSettings, installExpert,
+  addExpertSkill, createExpert, downloadExpertExport, getExpertSettings, installExpert,
   readExpertFile, removeExpertSkill, reviewExpertCreation, ExpertReviewError, reviewExpertExport, reviewExpertInstall, reviewExpertInstructionEdit, saveExpertFile,
   type ExpertDraft, type ExpertFinding, type ExpertExportOptions, type ExpertExportReview, type ExpertFile, type ExpertInstallReview,
   type ExpertSettings, type InstallSource,
 } from "@/api/expert-adapter";
 import { ExpertDraftReviewContent, ExpertFindings } from "./ExpertDraftReview";
+import NewWorkFile from "./NewWorkFile";
 import { deleteProject } from "@/api/gateway-adapter";
 import { formatFileSavedAt, sidebarFileLabel } from "@/components/layout/sidebar-labels";
 import type { Project, ProjectFile } from "@/types/ui";
@@ -31,7 +32,6 @@ const focus = "focus-visible:outline focus-visible:outline-2 focus-visible:outli
 const button = `min-h-11 rounded-lg border border-bd-border px-4 py-2 text-sm hover:bg-bd-bg-hover disabled:opacity-50 ${focus}`;
 const primary = `min-h-11 rounded-lg bg-bd-amber px-4 py-2 text-sm font-medium text-bd-bg-primary hover:bg-bd-amber-hover disabled:opacity-50 ${focus}`;
 const field = `mt-1 block w-full rounded-lg border border-bd-border bg-bd-bg-primary px-3 py-2 text-sm ${focus}`;
-const maxWorkFileLength = 200_000;
 const memoryNotice = "Like every Expert, this one can read all of your Memory through Your Agent, and the AI model you chose sees whatever is sent to it. It has no web search or other outside tools. It can add notes, plans and what it learns. It cannot change your preferences, instructions or other Experts without your approval.";
 
 function ErrorNotice({ error }: { error: string | null }) {
@@ -235,7 +235,9 @@ function ExpertFiles({ page, files, loading, failed, openFile, onFilesChanged, o
   if (loading) return <p role="status">Loading your files…</p>;
   if (failed) return <p role="alert">Your files couldn’t be loaded. Reopen this page to try again.</p>;
 
+  const goalsConflict = files.some(({ name }) => name === "goals.md") && files.some(({ name }) => name === "spec.md");
   const shortcuts = new Map([
+    ["goals.md", "What you want to achieve"],
     ["spec.md", "What you want to achieve"],
     ["plan.md", "Your approach and next steps"],
     ["journal.md", "Notes and progress over time"],
@@ -243,13 +245,18 @@ function ExpertFiles({ page, files, loading, failed, openFile, onFilesChanged, o
   const shortcutFiles = [...shortcuts.keys()].flatMap((name) => files.filter((file) => file.name === name));
   const work = files.filter((file) => !shortcuts.has(file.name) && file.name !== "AGENT.md");
   function fileRow(file: ProjectFile): FileRow {
+    const conflictingGoal = goalsConflict && (file.name === "goals.md" || file.name === "spec.md");
     return {
-      path: file.path, label: sidebarFileLabel(file, page.id), description: shortcuts.get(file.name), savedAt: file.last_saved_at,
+      path: file.path, label: conflictingGoal ? file.name : sidebarFileLabel(file, page.id),
+      description: conflictingGoal ? undefined : shortcuts.get(file.name), savedAt: file.last_saved_at,
       open: () => openFile(file),
     };
   }
   return <>
     {shortcutFiles.length ? <section aria-label="Goals, Plan and Journal">
+      {goalsConflict ? <p role="alert" className="mb-3 rounded-lg border border-bd-amber/40 p-3 text-sm text-bd-text-primary">
+        This page has both goals.md and spec.md. Review both files. BrainDrive will wait to update Your Goals until the duplicate is resolved.
+      </p> : null}
       <FileList rows={shortcutFiles.map(fileRow)} />
     </section> : null}
     <ContentSection title="Your work" action={page.expertInstanceId && !addingFile ? (
@@ -262,77 +269,6 @@ function ExpertFiles({ page, files, loading, failed, openFile, onFilesChanged, o
       <FileList rows={work.map(fileRow)} empty="No outputs saved yet. Briefs, documents, and other work saved for this page will appear here." />
     </ContentSection>
   </>;
-}
-
-function NewWorkFile({ pageId, onClose, onSaved, onDirtyChange }: {
-  pageId: string; onClose: () => void; onSaved: () => void; onDirtyChange: (dirty: boolean) => void;
-}) {
-  const [name, setName] = useState("");
-  const [text, setText] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  function close() {
-    onDirtyChange(false);
-    onClose();
-  }
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const slug = name.normalize("NFKC").trim().toLowerCase().replace(/\.md$/u, "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/gu, "");
-    if (!slug) {
-      setError("Enter a file name that contains a letter or number.");
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      await createExpertWorkFile(pageId, `${slug}.md`, text);
-      onSaved();
-      close();
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return <form onSubmit={(event) => void save(event)} className="mb-3 space-y-3 rounded-lg border border-bd-border p-4">
-    <p className="text-sm text-bd-text-secondary">Text is saved as written. Pasted spreadsheet cells are kept as a table. This file stays in Your Memory when you share the Expert.</p>
-    <label className="block text-sm">File name
-      <input required maxLength={120} className={field} value={name} onChange={(event) => {
-        setName(event.target.value);
-        onDirtyChange(Boolean(event.target.value || text));
-      }} />
-    </label>
-    <label className="block text-sm">Paste or type your text
-      <textarea required rows={6} maxLength={maxWorkFileLength} value={text} className={field} onChange={(event) => {
-        setText(event.target.value);
-        onDirtyChange(Boolean(name || event.target.value));
-      }} onPaste={(event) => {
-        const pasted = event.clipboardData.getData("text/plain");
-        if (pasted.length > maxWorkFileLength) return;
-        const rows = pasted.replace(/\r\n?/gu, "\n").replace(/\n+$/u, "").split("\n");
-        if (rows.length < 2 || !rows.every((row) => row.includes("\t"))) return;
-        const cells = rows.map((row) => row.split("\t").map((cell) => cell.trim().replace(/\|/gu, "\\|")));
-        const width = cells.reduce((largest, row) => Math.max(largest, row.length), 0);
-        if (cells.length * (width * 3 + 4) > maxWorkFileLength) return;
-        const table = cells.map((row) => `| ${Array.from({ length: width }, (_, index) => row[index] ?? "").join(" | ")} |`);
-        table.splice(1, 0, `|${" --- |".repeat(width)}`);
-        const input = event.currentTarget;
-        const next = text.slice(0, input.selectionStart) + table.join("\n") + text.slice(input.selectionEnd);
-        if (next.length > maxWorkFileLength) return;
-        event.preventDefault();
-        setText(next);
-        onDirtyChange(true);
-      }} />
-    </label>
-    <ErrorNotice error={error} />
-    <div className="flex flex-wrap gap-2">
-      <button type="submit" className={primary} disabled={saving}>Save file</button>
-      <button type="button" className={button} disabled={saving} onClick={close}>Cancel</button>
-    </div>
-  </form>;
 }
 
 function focusDraftHeading(heading: HTMLHeadingElement | null) {
@@ -729,7 +665,7 @@ function humanize(name: string): string {
 
 function packageFileLabel(path: string): string {
   const fileName = path.split("/").at(-1) ?? path;
-  if (fileName === "spec.md") return "Goals template";
+  if (fileName === "goals.md" || fileName === "spec.md") return "Goals template";
   if (fileName === "plan.md") return "Plan template";
   if (fileName === "journal.md") return "Journal template";
   return humanize(fileName.replace(/\.md$/iu, ""));
@@ -746,8 +682,10 @@ function FactList({ rows, label }: { rows: [string, string][]; label?: string })
   </dl>;
 }
 
-export function ExpertReviewCard({ label, children, tone = "review" }: { label: string; children: ReactNode; tone?: "plain" | "review" }) {
-  return <section aria-label={label} className={`space-y-3 rounded-xl border bg-bd-bg-secondary p-4 text-sm leading-relaxed ${tone === "review" ? "border-bd-amber/60" : "border-bd-border"}`}>
+export function ExpertReviewCard({ label, children, tone = "review", ref }: {
+  label: string; children: ReactNode; tone?: "plain" | "review"; ref?: Ref<HTMLElement>;
+}) {
+  return <section ref={ref} aria-label={label} className={`space-y-3 rounded-xl border bg-bd-bg-secondary p-4 text-sm leading-relaxed ${tone === "review" ? "border-bd-amber/60" : "border-bd-border"}`}>
     <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-bd-amber">
       <ShieldCheck size={14} aria-hidden="true" />{label}
     </p>
@@ -755,10 +693,10 @@ export function ExpertReviewCard({ label, children, tone = "review" }: { label: 
   </section>;
 }
 
-export function ExpertSavedNotice({ onOpenSettings }: { onOpenSettings: () => void }) {
-  return <ExpertReviewCard label="From BrainDrive" tone="plain">
+export function ExpertSavedNotice({ onOpenSettings, ref }: { onOpenSettings: () => void; ref?: Ref<HTMLElement> }) {
+  return <ExpertReviewCard label="From BrainDrive" tone="plain" ref={ref}>
     <h2 className="font-heading text-base text-bd-text-heading">Your Expert is saved.</h2>
-    <p>Send a message to try it out, or open Expert Settings to review its skills.</p>
+    <p>Send a message to try it out, or open Expert Settings to make changes.</p>
     <button type="button" className={button} onClick={onOpenSettings}>Open Expert Settings</button>
   </ExpertReviewCard>;
 }

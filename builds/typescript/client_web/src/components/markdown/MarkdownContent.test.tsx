@@ -4,6 +4,33 @@ import userEvent from "@testing-library/user-event";
 import MarkdownContent from "./MarkdownContent";
 
 describe("MarkdownContent", () => {
+  it("preserves assistant line breaks alongside ordinary Markdown structure", () => {
+    const prose = "A single paragraph should wrap as needed when the chat column gets narrower.";
+    const content = [
+      "Balcony check.  \r\nParsley: **WATER**.\r\nChives: WAIT.",
+      prose,
+      "- Check the soil\n- Read the label",
+      "| Plant | Action |\n| --- | --- |\n| Parsley | WATER |",
+      "```text\ndry\ndamp\n```",
+    ].join("\n\n");
+    const { container } = render(<MarkdownContent content={content} preserveLineBreaks />);
+
+    const paragraph = screen.getByText(/Balcony check/u).closest("p")!;
+    expect(paragraph.querySelectorAll("br")).toHaveLength(2);
+    expect(within(paragraph).getByText("WATER")).toHaveProperty("tagName", "STRONG");
+    expect(screen.getByText(prose).querySelector("br")).toBeNull();
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByRole("table")).toBeVisible();
+    expect(container.querySelector("pre code")?.textContent).toBe("dry\ndamp\n");
+    expect(container.querySelector("pre br")).toBeNull();
+  });
+
+  it("uses ordinary soft breaks outside assistant chat", () => {
+    const { container } = render(<MarkdownContent content={"First part of a paragraph\ncontinued on the next source line."} />);
+
+    expect(container.querySelector("p br")).toBeNull();
+  });
+
   it("renders markdown headings, paragraphs, lists, tables, links, checklists, and long sections", () => {
     const longParagraph = "Readable section content. ".repeat(30);
     const content = `# Owner goals
@@ -35,8 +62,8 @@ ${longParagraph}`;
     expect(container.textContent).not.toContain("| Goal | Status |");
   });
 
-  it("displays resource addresses as text and keeps markup and unsupported links inert", () => {
-    const { container } = render(<MarkdownContent content={`
+  it.each([false, true])("keeps external resources and unsupported markup inert with line-break preservation set to %s", (preserveLineBreaks) => {
+    const { container } = render(<MarkdownContent preserveLineBreaks={preserveLineBreaks} content={`
 ![Cabinet diagram](https://example.test/cabinet.svg)
 
 <iframe src="https://example.test/frame"></iframe>

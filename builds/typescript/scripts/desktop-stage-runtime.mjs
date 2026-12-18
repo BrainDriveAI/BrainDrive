@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { access, chmod, cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -73,6 +73,8 @@ async function stageMacGit() {
       PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
       SDKROOT: sdk.trim(),
       MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET || "11.0",
+      // The bundled Git commands use the C implementation and build without Cargo.
+      NO_RUST: "YesPlease",
     };
     await execFileAsync("/usr/bin/make", [
       "-j", String(Math.min(availableParallelism(), 8)), "CC=/usr/bin/clang", "prefix=/usr/local",
@@ -97,9 +99,35 @@ async function stageMacGit() {
     await copyFile(path.join(source, "COPYING"), path.join(destination, "COPYING"));
     await copyFile(archive, path.join(destination, archiveName));
 
-    const { stdout: version } = await execFileAsync(path.join(destination, "git"), ["--version"], { env });
+    const git = path.join(destination, "git");
+    const repository = path.join(scratch, "verify-git");
+    await mkdir(repository);
+    const gitOptions = {
+      cwd: repository,
+      env: {
+        PATH: destination,
+        GIT_EXEC_PATH: destination,
+        GIT_TEMPLATE_DIR: path.join(destination, "templates"),
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+      },
+    };
+    const { stdout: version } = await execFileAsync(git, ["--version"], gitOptions);
     if (version.trim() !== `git version ${macGitVersion}`) {
       throw new Error(`Unexpected bundled Git version: ${version.trim()}`);
+    }
+
+    const contents = "BrainDrive bundled Git check\n";
+    await execFileAsync(git, ["init", "--quiet"], gitOptions);
+    await writeFile(path.join(repository, "verification.txt"), contents);
+    await execFileAsync(git, ["add", "--", "verification.txt"], gitOptions);
+    await execFileAsync(git, [
+      "-c", "user.name=BrainDrive build", "-c", "user.email=build@example.invalid",
+      "commit", "--quiet", "-m", "Verify bundled Git",
+    ], gitOptions);
+    const { stdout } = await execFileAsync(git, ["show", "HEAD:verification.txt"], gitOptions);
+    if (stdout !== contents) {
+      throw new Error("Bundled Git could not read back the verification commit");
     }
   } finally {
     await rm(scratch, { recursive: true, force: true });

@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, FilePlus } from "lucide-react";
 
 import type { Message, PageWorkSave } from "@/types/ui";
 import MarkdownContent from "@/components/markdown/MarkdownContent";
@@ -21,6 +21,9 @@ type MessageListProps = {
     streaming: boolean;
   };
   onOpenExpertSettings?: () => void;
+  onSaveReply?: (content: string) => void;
+  disableSaveReply?: boolean;
+  revealExpertSave?: () => boolean;
   children?: ReactNode;
 };
 
@@ -86,16 +89,23 @@ export default function MessageList({
   showJumpButton = true,
   conversationScroll,
   onOpenExpertSettings,
+  onSaveReply,
+  disableSaveReply,
+  revealExpertSave,
   children
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const expertSavedRef = useRef<HTMLElement>(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const isNearBottomRef = useRef(true);
   const prevMessageCountRef = useRef(0);
   const hasRenderedMessagesRef = useRef(false);
   const restoredConversationRef = useRef<string | null>(null);
   const { id: scrollConversationId, positions, ready, streaming } = conversationScroll ?? {};
+  const expertSaveId = revealExpertSave
+    ? messages.filter((message) => message.role === "notice" && message.presentation === "expert-saved").at(-1)?.id
+    : undefined;
 
   const updateScrollIndicators = useCallback((container: HTMLDivElement) => {
     const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
@@ -144,7 +154,12 @@ export default function MessageList({
       lastMessage?.role === "user" &&
       isNearBottomRef.current;
 
-    if (shouldRestore && scrollConversationId) {
+    const savedNotice = expertSavedRef.current;
+    if (savedNotice && revealExpertSave?.()) {
+      // A confirmed creation suddenly replaces the builder with the full chat history.
+      savedNotice.scrollIntoView({ block: "start" });
+      updateScrollIndicators(container);
+    } else if (shouldRestore && scrollConversationId) {
       // Assigning an ID to a draft already on screen should keep its current viewport.
       const draftAlreadyVisible = restoredConversationRef.current === null && prevMessageCountRef.current > 0;
       if (!draftAlreadyVisible) {
@@ -163,7 +178,7 @@ export default function MessageList({
     restoredConversationRef.current = scrollConversationId ?? null;
     hasRenderedMessagesRef.current = true;
     prevMessageCountRef.current = messageCount;
-  }, [messages, scrollConversationId, positions, ready, streaming, updateScrollIndicators]);
+  }, [messages, scrollConversationId, positions, ready, streaming, revealExpertSave, updateScrollIndicators]);
 
   function scrollToBottom() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -190,7 +205,8 @@ export default function MessageList({
           }
           if (message.role === "notice") {
             if (message.presentation === "expert-saved" && onOpenExpertSettings) {
-              return <ExpertSavedNotice key={message.id} onOpenSettings={onOpenExpertSettings} />;
+              return <ExpertSavedNotice key={message.id} onOpenSettings={onOpenExpertSettings}
+                ref={message.id === expertSaveId ? expertSavedRef : undefined} />;
             }
             if (message.presentation) {
               return <ExpertReviewCard key={message.id} label={message.label ?? "From BrainDrive"} tone="plain">
@@ -208,8 +224,14 @@ export default function MessageList({
             return (
               <article key={message.id} className="py-4">
                 <div className="prose-bd max-w-full text-[15px] leading-7 text-bd-text-primary">
-                  <MarkdownContent content={message.content} />
+                  <MarkdownContent content={message.content} preserveLineBreaks />
                 </div>
+                {onSaveReply && !message.incomplete && message.content.trim() ? (
+                  <button type="button" disabled={disableSaveReply} onClick={() => onSaveReply(message.content)}
+                    className="mt-2 inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm text-bd-text-secondary hover:bg-bd-bg-hover hover:text-bd-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-bd-amber disabled:opacity-50">
+                    <FilePlus size={16} aria-hidden="true" /> Save to Your Files
+                  </button>
+                ) : null}
               </article>
             );
           }

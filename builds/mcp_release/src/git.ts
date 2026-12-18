@@ -20,10 +20,12 @@ export async function withWorkFileLock<T>(
   memoryRoot: string,
   file: string,
   action: (isWorkFile: boolean) => Promise<T>,
+  includeGoals = false,
 ): Promise<T> {
-  const [area, page, folder] = path.relative(memoryRoot, file).replace(/\\/g, "/").toLowerCase().split("/");
+  const [area, page, folder, nested] = path.relative(memoryRoot, file).replace(/\\/g, "/").toLowerCase().split("/");
+  const goals = includeGoals && nested === undefined && (folder === "goals.md" || folder === "spec.md");
   const profile = area === "me" && page === "profile.md" && folder === undefined;
-  if (!profile && (area !== "documents" || !page || (folder !== "added" && folder !== undefined))) {
+  if (!profile && (area !== "documents" || !page || (folder !== "added" && folder !== undefined && !goals))) {
     return action(false);
   }
 
@@ -58,7 +60,7 @@ export async function withWorkFileLock<T>(
       }
       throw new Error("The Work file lock could not be opened.");
     }
-    return await action(folder === "added");
+    return await action(folder === "added" || goals);
   } finally {
     // Ending the session aborts the transaction and releases the lock without creating a ref.
     git.stdin.end();

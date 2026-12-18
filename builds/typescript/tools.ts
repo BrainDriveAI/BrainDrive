@@ -4,7 +4,7 @@ import { readAuthState } from "./memory/auth-state.js";
 import { exportMemory } from "./memory/export.js";
 import { getMemoryHistory } from "./memory/history.js";
 import { resolveMemoryPath } from "./memory/paths.js";
-import { fileOpsTools } from "./memory-tools/file-ops/server.js";
+import { expertGoalsTarget, fileOpsTools } from "./memory-tools/file-ops/server.js";
 import { pageWorkTools } from "./memory-tools/file-ops/page-work.js";
 import { loadMcpServers } from "./mcp/config.js";
 import { discoverMcpToolDefinitions } from "./mcp/registry.js";
@@ -151,7 +151,7 @@ function memoryHistoryTool(memoryRoot: string): ToolDefinition {
       required: ["path"],
     },
     execute: async (_, input) => {
-      const targetPath = resolveMemoryPath(memoryRoot, String(input.path ?? ""));
+      const targetPath = await expertGoalsTarget(memoryRoot, resolveMemoryPath(memoryRoot, String(input.path ?? "")), "read");
       const commit = typeof input.commit === "string" ? input.commit : undefined;
       return getMemoryHistory(memoryRoot, targetPath, commit);
     },
