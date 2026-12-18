@@ -253,7 +253,7 @@ async function installDeterministicGateway(
     if (path === "/api/credits/status" && method === "GET") {
       if (scenario === "low-balance") {
         await fulfillJson(route, {
-          remaining_usd: 1.25,
+          remaining_usd: "1.25",
           total_purchased_usd: 12.5,
           total_spent_usd: 11.25,
           key_valid: true,
@@ -426,10 +426,14 @@ test("delayed checkout opens on a direct gesture and can reuse the same Stripe s
   }));
 
   await page.goto("/");
+  const emailCreditResponse = page.waitForResponse(
+    (response) => response.url().endsWith("/api/credits/entitlements/claim") && response.status() === 404
+  );
   await page.locator("#bd-models-billing-email:visible").fill("checkout@example.test");
   await page.getByRole("button", { name: /Continue to checkout/i }).filter({ visible: true }).click();
   try {
     await expect.poll(() => checkoutRequests).toBe(1);
+    await emailCreditResponse;
     await expect(page.getByText("Preparing checkout...", { exact: true }).filter({ visible: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Open Stripe checkout" })).toHaveCount(0);
     // Chromium's transient user activation expires after five seconds.
@@ -456,6 +460,7 @@ test("delayed checkout opens on a direct gesture and can reuse the same Stripe s
 
   paid = true;
   await expect(page.getByText("$5.00", { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(page.getByText("No credit was added.", { exact: true })).toHaveCount(0);
   await expect(reopen).toHaveCount(0);
 });
 
@@ -489,26 +494,41 @@ test("email grant preserves an existing credential and reports the funded ready 
   expect(panelText).not.toMatch(/\b(API key|route|provider|token|LiteLLM|webhook)\b/i);
 });
 
-test("an unmatched grant email reports no credit without disclosing grant state", async ({ page }) => {
+test("an unmatched grant email leaves paid checkout available without a notice", async ({ page }) => {
   const gateway = await installDeterministicGateway(page, "no-matching-grant");
 
   await page.goto("/");
+  const emailCreditResponse = page.waitForResponse(
+    (response) => response.url().endsWith("/api/credits/entitlements/claim") && response.status() === 404
+  );
   await page.locator("#bd-models-billing-email:visible").fill("unmatched@example.test");
+  await emailCreditResponse;
   await expect.poll(gateway.claimRequestCount).toBe(1);
 
-  await expect(page.getByRole("status").filter({ visible: true })).toHaveText(
-    "No credit was added."
-  );
+  await expect(page.getByRole("status").filter({ visible: true })).toHaveCount(0);
   await expect(page.getByText("$12.50", { exact: true }).filter({ visible: true })).not.toBeVisible();
-  await expect(page.getByRole("status").filter({ visible: true })).not.toContainText(/grant|available/i);
+  await expect(page.getByRole("button", { name: /Continue to checkout/i }).filter({ visible: true })).toBeEnabled();
 });
 
-test("low balance remains visible with a clear add-credits action", async ({ page }) => {
+test("a delayed balance shows progress, then the actual balance and add-credits action", async ({ page }) => {
   await installDeterministicGateway(page, "low-balance");
+  const releaseBalance = createDeferred<void>();
+  await page.route("**/api/credits/status", async (route) => {
+    await releaseBalance.promise;
+    await route.fallback();
+  });
 
-  await page.goto("/");
+  const checkingBalance = page.getByText("Checking your balance…", { exact: true }).filter({ visible: true });
+  try {
+    await page.goto("/");
+    await expect(checkingBalance).toBeVisible();
+    await expect(page.getByText("$0.00", { exact: true })).toHaveCount(0);
+  } finally {
+    releaseBalance.resolve(undefined);
+  }
 
   await expect(page.getByText("$1.25", { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(checkingBalance).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Add credits" }).filter({ visible: true })).toBeVisible();
 });
 

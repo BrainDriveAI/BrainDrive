@@ -749,8 +749,6 @@ function emailCreditErrorMessage(code: string): string {
       return "BrainDrive Models needs its existing key repaired before credit can be applied.";
     case "key_preparation_failed":
       return "BrainDrive Models could not be prepared. Try again.";
-    case "no_available_credit":
-      return "No available email credit was found.";
     case "throttled":
       return "Please wait before trying again.";
     case "campaign_unavailable":
@@ -2463,8 +2461,6 @@ function BrainDriveModelsPanel({
           }
           if (code === "no_available_credit") {
             setClaimResult(null);
-            setClaimMessage("No credit was added.");
-            setClaimNeedsRepair(false);
             return;
           }
           setClaimNeedsRepair(code === "key_repair_required");
@@ -2593,6 +2589,15 @@ function BrainDriveModelsPanel({
     </div>
   );
 
+  const creditBalance = balance === null ? (
+    <p role="status" className="text-sm text-bd-text-secondary">Checking your balance…</p>
+  ) : (
+    <div className="flex items-baseline gap-2">
+      <span className="text-xl font-semibold text-bd-text-primary">${Number(balance.remaining_usd).toFixed(2)}</span>
+      <span className="text-xs text-bd-text-muted">credits remaining</span>
+    </div>
+  );
+
   return (
     <div className="space-y-3 pt-1">
       {(appliedCreditMessage || claimMessage) && (
@@ -2710,10 +2715,7 @@ function BrainDriveModelsPanel({
         </div>
       ) : isReady && !showTopUp ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-baseline gap-2">
-            <span className="text-xl font-semibold text-bd-text-primary">${(balance?.remaining_usd ?? 0).toFixed(2)}</span>
-            <span className="text-xs text-bd-text-muted">credits remaining</span>
-          </div>
+          {creditBalance}
           <button
             type="button"
             onClick={() => setShowTopUp(true)}
@@ -2724,12 +2726,7 @@ function BrainDriveModelsPanel({
         </div>
       ) : (
         <div className="space-y-3">
-          {hasConfiguredKey && (
-            <div className="flex items-baseline gap-2">
-              <span className="text-xl font-semibold text-bd-text-primary">${(balance?.remaining_usd ?? 0).toFixed(2)}</span>
-              <span className="text-xs text-bd-text-muted">credits remaining</span>
-            </div>
-          )}
+          {hasConfiguredKey && creditBalance}
           <div>
             <label htmlFor="bd-models-billing-email" className="mb-1.5 block text-xs font-medium text-bd-text-secondary">
               Email for your receipt
