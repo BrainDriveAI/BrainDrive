@@ -40,6 +40,8 @@ The bundled `starter/expert-page-work.md` file directs the model to keep advice 
 
 After a confirmed first-plan snapshot save, the client draws a BrainDrive notice that tells the owner where they can read or edit Your Journal. The same notice is available in the saved conversation because it is derived from the tool receipt.
 
+The starting snapshot preserves the first handoff in Your Journal. Later corrections to starting facts and new Goals or Plan decisions add a dated record alongside the original snapshot. The Memory tools continue to support exact corrections to ordinary check-ins, and the owner can edit the Journal directly in Your Files.
+
 When a Journal repair saves a pending check-in to a recovery file, the client shows the exact recovery path and confirms that the original was preserved. The save notice also appears in the saved conversation.
 
 Expert archive review uses the local package catalog bundled with the runtime. A package claiming BrainDrive as creator can be installed when its validated file paths and contents match a bundled Expert. Other packages making that claim remain inspectable in the review card and cannot be confirmed. The fingerprint shown in the card identifies the exact uploaded ZIP.

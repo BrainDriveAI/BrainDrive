@@ -1019,7 +1019,12 @@ describe("Phase 1 Expert package workflow", () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const pageGuidance = path.join(memoryRoot, EXPERT_PAGE_GUIDANCE_PATH);
-    const previousSaveGuidance = bundled.pageGuidance
+    const previousSnapshotGuidance = bundled.pageGuidance.replace(
+      /^## Preserve the starting snapshot\n[\s\S]*?(?=^## Keep journal corrections and routing precise)/mu,
+      "",
+    );
+    expect(previousSnapshotGuidance).not.toBe(bundled.pageGuidance);
+    const previousSaveGuidance = previousSnapshotGuidance
       .replace(/^A handoff follows[^\n]+/mu,
         "Save the starting snapshot yourself before confirming the handoff.")
       .replace(/^For a first plan, the combined[^\n]+/mu,
@@ -1082,7 +1087,10 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.provisionBundled(bundled, false);
     expect(await readFile(pageGuidance, "utf8")).toBe(customized);
 
-    for (const stock of [earlier, previous, priorProfileGuidance, previousRouting, previousStock, previousProfileRead, previousFirstPlan, previousProfilePolicy, previousBundled]) {
+    for (const stock of [
+      earlier, previous, priorProfileGuidance, previousRouting, previousStock, previousProfileRead,
+      previousFirstPlan, previousProfilePolicy, previousBundled, previousSnapshotGuidance,
+    ]) {
       await writeFile(pageGuidance, stock);
       await commitMemoryChange(memoryRoot, "Record previous Page guidance");
       await experts.provisionBundled(bundled, false);
