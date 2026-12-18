@@ -6,9 +6,10 @@ import { commitMemoryChange, withWorkFileLock, WorkFileConflictError } from "../
 import { auditLog } from "../../logger.js";
 import { removeProjectIndexEntry } from "../../memory/folder-index.js";
 import { writeMemoryFileAtomically } from "../../memory/expert-setup.js";
+import { preservesStartingSnapshots, STARTING_SNAPSHOT_EDIT_MESSAGE } from "../../memory/page-journal.js";
 import { deleteWorkPath, readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../../memory/work-file-history.js";
 import { isReservedMemoryPath, resolveMemoryPath, toMemoryRelativePath } from "../../memory/paths.js";
-import { activePageFile, refreshYourPages } from "../../memory/your-pages.js";
+import { activePageFile, activePageWorkFile, GOALS_FILE_CONFLICT, isGoalsFile, refreshYourPages, resolveExpertGoals } from "../../memory/your-pages.js";
 import { ToolExecutionFailure, toToolFailure } from "../../tool-error.js";
 import { pageWorkTools, readActivePageJournal } from "./page-work.js";
 
@@ -17,10 +18,21 @@ const MAX_SEARCH_MATCHES = 50;
 const MAX_SEARCH_MATCH_CONTENT_CHARS = 500;
 const MAX_SEARCH_TOTAL_CONTENT_CHARS = 20_000;
 
+export async function expertGoalsTarget(memoryRoot: string, file: string, mode: "read" | "write" | "delete") {
+  if (!isGoalsFile(path.basename(file))) return file;
+  const page = await activePageWorkFile(memoryRoot, file);
+  if (!page) return file;
+  const goals = await resolveExpertGoals(memoryRoot, page.id);
+  if (goals.status === "unavailable") throw new ToolExecutionFailure("invalid_input", "Your Goals is unavailable.");
+  if (goals.status === "conflict" && mode !== "read") throw new ToolExecutionFailure("invalid_input", GOALS_FILE_CONFLICT);
+  if (mode === "delete" || goals.status === "conflict" || (mode === "read" && goals.status === "missing")) return file;
+  return path.join(path.dirname(file), goals.name);
+}
+
 async function readTool(context: ToolContext, input: Record<string, unknown>): Promise<unknown> {
   const targetPath = String(input.path ?? "");
   try {
-    const absolutePath = resolveToolPath(context, targetPath);
+    const absolutePath = await expertGoalsTarget(context.memoryRoot, resolveToolPath(context, targetPath), "read");
     if (path.basename(absolutePath) === "journal.md" && await activePageFile(context.memoryRoot, absolutePath)) {
       return await readActivePageJournal(context.memoryRoot, absolutePath);
     }
@@ -51,9 +63,10 @@ async function writeTool(context: ToolContext, input: Record<string, unknown>): 
   const content = String(input.content ?? "");
 
   try {
-    const absolutePath = resolveToolPath(context, targetPath);
+    let absolutePath = resolveToolPath(context, targetPath);
     const isPageFile = await activePageFile(context.memoryRoot, absolutePath);
     await withWorkFileLock(context.memoryRoot, absolutePath, async (isWorkFile) => {
+      absolutePath = await expertGoalsTarget(context.memoryRoot, absolutePath, "write");
       if (isWorkFile) {
         await saveWorkFile(context, absolutePath, await readExistingFile(absolutePath), content, "Write");
       } else {
@@ -80,9 +93,10 @@ async function editTool(context: ToolContext, input: Record<string, unknown>): P
   const replace = String(input.replace ?? "");
 
   try {
-    const absolutePath = resolveToolPath(context, targetPath);
+    let absolutePath = resolveToolPath(context, targetPath);
     const isPageFile = await activePageFile(context.memoryRoot, absolutePath);
     await withWorkFileLock(context.memoryRoot, absolutePath, async (isWorkFile) => {
+      absolutePath = await expertGoalsTarget(context.memoryRoot, absolutePath, "write");
       const previous = await readFile(absolutePath);
       const original = previous.toString("utf8");
       if (find.length === 0) throw new ToolExecutionFailure("invalid_input", "Edit target must not be empty");
@@ -113,6 +127,9 @@ async function editTool(context: ToolContext, input: Record<string, unknown>): P
 }
 
 async function saveWorkFile(context: ToolContext, file: string, before: Buffer | null, content: string, action: string) {
+  if (before && path.basename(file) === "journal.md" && !preservesStartingSnapshots(before.toString("utf8"), content)) {
+    throw new ToolExecutionFailure("invalid_input", STARTING_SNAPSHOT_EDIT_MESSAGE);
+  }
   const details = before ? await stat(file) : undefined;
   const next = Buffer.from(content);
   await writeMemoryFileAtomically(file, next, { exclusive: before === null, mode: details && (details.mode & 0o777) });
@@ -148,6 +165,7 @@ async function deleteTool(context: ToolContext, input: Record<string, unknown>):
     const absolutePath = resolveToolPath(context, targetPath);
     const isPageFile = await activePageFile(context.memoryRoot, absolutePath);
     await withWorkFileLock(context.memoryRoot, absolutePath, async (isWorkFile) => {
+      await expertGoalsTarget(context.memoryRoot, absolutePath, "delete");
       if (isWorkFile) return deleteWorkPath(context.memoryRoot, absolutePath);
       await access(absolutePath);
       const details = await stat(absolutePath);

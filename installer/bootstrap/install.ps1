@@ -37,7 +37,7 @@ function Require-Command {
   }
 }
 
-$bootstrapReleaseTagDefault = "26.12.17"
+$bootstrapReleaseTagDefault = "26.12.18"
 $trustedReleaseKeySha256 = "c92a784b" + "e74b30f8" + "e754e302" + "5a11a7c6" + "9b44d620" + "c8f0e213" + "31b46e17" + "72b179b6"
 $repo = if ($env:BRAINDRIVE_BOOTSTRAP_REPO) { $env:BRAINDRIVE_BOOTSTRAP_REPO } else { "BrainDriveAI/BrainDrive" }
 $releaseTag = if ($env:BRAINDRIVE_BOOTSTRAP_RELEASE_TAG) { $env:BRAINDRIVE_BOOTSTRAP_RELEASE_TAG } else { $bootstrapReleaseTagDefault }

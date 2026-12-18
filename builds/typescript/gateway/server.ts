@@ -8,6 +8,7 @@ import Fastify from "fastify";
 import type { FastifyReply, FastifyRequest, RouteHandlerMethod } from "fastify";
 import { z } from "zod";
 
+import { CLIENT_TIME_ZONE_HEADER, formatCalendarDate } from "../calendar-date.js";
 import { createGatewayAdapter } from "../adapters/gateway.js";
 import { canonicalizeRootAgentProjectId, ROOT_AGENT_CANONICAL_ID } from "../memory/root-agent.js";
 import {
@@ -69,7 +70,7 @@ import { exportMemoryDownload } from "../memory/export.js";
 import { readYourPages } from "../memory/your-pages.js";
 import { createPromptAuditRecorder } from "../memory/prompt-audit-store.js";
 import { restoreMemoryBackup } from "../memory/backup-restore.js";
-import { importMigrationArchive } from "../memory/migration.js";
+import { findMigrationRecovery, importMigrationArchive } from "../memory/migration.js";
 import { resolveMemoryPath } from "../memory/paths.js";
 import {
   createSupportBundle,
@@ -970,8 +971,9 @@ export async function buildServer(rootDir = process.cwd()) {
         return;
       }
     }
+    const draftingWorkFile = Boolean(scopedExpertId && body.metadata?.expert_work_file_draft);
     const contextTool = scopedExpertId && expertContext
-      ? createExpertContextTool(scopedExpertId, expertContext, () => experts.sharedGuidance())
+      ? createExpertContextTool(scopedExpertId, expertContext, () => experts.sharedGuidance(), draftingWorkFile)
       : undefined;
     const recallTool = createConversationRecallTool(conversationId, currentUserMessage.id,
       () => conversationRepository.getConversation(conversationId)?.messages ?? []);
@@ -994,15 +996,17 @@ export async function buildServer(rootDir = process.cwd()) {
     const alwaysSend = contextTool
       ? [contextTool.name, recallTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
       : undefined;
+    const turnTools = draftingWorkFile ? chatTools.filter((tool) => tool.readOnly === true) : chatTools;
     const turnExecutor = new ToolExecutor(
-      pageSave ? chatTools.map((tool) => pageSave.wrap(tool)) : chatTools,
+      pageSave ? turnTools.map((tool) => pageSave.wrap(tool)) : turnTools,
       { authService, requireDurableAudit: true, alwaysSend },
     );
     const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);
     const starterInstructions = isStarterTurn ? await experts.starterGuidance() : "";
     const conversationSkillIds = conversations.getConversationSkills(conversationId) ?? [];
     const projectSkillIds = projectId ? (await projects.getProjectSkills(projectId)) ?? [] : [];
-    const bootstrapPrompt = buildBootstrapPrompt();
+    const localDate = formatCalendarDate(new Date(currentUserMessage.timestamp), request.headers[CLIENT_TIME_ZONE_HEADER]);
+    const bootstrapPrompt = buildBootstrapPrompt(localDate);
     const skillIds = isExpertTurn ? [] : [...projectSkillIds, ...conversationSkillIds];
     const promptWithSkills = await skills.composePromptWithSkills("", skillIds);
 
@@ -1211,6 +1215,7 @@ export async function buildServer(rootDir = process.cwd()) {
         {
           memoryRoot: runtimeConfig.memory_root,
           bootstrapPrompt,
+          localDate,
           contextBudget,
           refreshWorkingContext(tools, liveMessageTokens) {
             const prepared = prepareContextWindow({
@@ -3781,9 +3786,38 @@ export async function buildServer(rootDir = process.cwd()) {
     return reply.send(download.stream);
   });
 
-  app.post("/migration/import", async (request, reply) => {
+  app.get("/migration/recovery", async (request, reply) => {
     authorize(request.authContext, "memory_access");
     authorize(request.authContext, "administration");
+    reply.header("cache-control", "no-store");
+    return { available: Boolean(await findMigrationRecovery(runtimeConfig.memory_root)) };
+  });
+
+  app.get("/migration/recovery/download", async (request, reply) => {
+    authorize(request.authContext, "memory_access");
+    authorize(request.authContext, "administration");
+    const recovery = await findMigrationRecovery(runtimeConfig.memory_root);
+    if (!recovery) return reply.code(404).send({ error: "There is no pre-import recovery copy yet." });
+    let archive: Awaited<ReturnType<typeof openFile>>;
+    try {
+      archive = await openFile(recovery.archivePath, "r");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return reply.code(404).send({ error: "The recovery copy changed. Reopen Migrate and try again." });
+    }
+    reply.header("cache-control", "no-store");
+    reply.header("content-type", "application/gzip");
+    reply.header("content-disposition", `attachment; filename="${recovery.fileName}"`);
+    return reply.send(archive.createReadStream());
+  });
+
+  app.post<{ Querystring: { confirm?: string } }>("/migration/import", async (request, reply) => {
+    authorize(request.authContext, "memory_access");
+    authorize(request.authContext, "administration");
+
+    if (request.query.confirm !== "replace-memory") {
+      return reply.code(400).send({ error: "Confirm that you want to replace your current Memory before importing." });
+    }
 
     const contentType = String(request.headers["content-type"] ?? "").toLowerCase();
     const acceptsImport =
@@ -3813,6 +3847,7 @@ export async function buildServer(rootDir = process.cwd()) {
         memoryRoot: runtimeConfig.memory_root,
         secretsPaths: resolveSecretsPaths(),
         validateMemory: (stagedRoot) => prepareRestoredExperts(stagedRoot, bundledExperts, Boolean(bundledExperts)),
+        preserveRecovery: true,
       });
       experts.invalidateReviews();
       authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });
@@ -4318,7 +4353,7 @@ function buildDesktopCorsHeaders(
     vary: "origin",
     "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
     "access-control-allow-headers":
-      "authorization,content-type,x-actor-id,x-actor-type,x-auth-mode,x-actor-permissions,x-braindrive-desktop-token,x-conversation-id",
+      `authorization,content-type,x-actor-id,x-actor-type,x-auth-mode,x-actor-permissions,x-braindrive-desktop-token,x-conversation-id,${CLIENT_TIME_ZONE_HEADER}`,
     "access-control-expose-headers":
       "x-conversation-id,x-context-window-warning,x-context-window-estimated-tokens,x-context-window-budget-tokens,x-context-window-ratio,x-context-window-threshold,x-context-window-managed,x-context-window-message",
     "access-control-allow-credentials": "true",

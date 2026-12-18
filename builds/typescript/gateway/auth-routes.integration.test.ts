@@ -108,7 +108,8 @@ vi.mock("../tools.js", async (importOriginal) => ({
   discoverTools: vi.fn(async () => []),
 }));
 
-vi.mock("../git.js", () => ({
+vi.mock("../git.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../git.js")>(),
   ensureGitReady: vi.fn(async () => {}),
   commitMemoryChange: commitMemoryChangeMock,
   commitMemorySnapshot: vi.fn(async () => {}),
@@ -692,6 +693,86 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     });
 
     expect(response.statusCode).toBe(200);
+  });
+
+  it("reopens a standalone Expert work file on its original page after gateway restart", async () => {
+    const headers = { "x-braindrive-desktop-token": "desktop-test-token" };
+    context = await createTestServer({ desktopApiToken: headers["x-braindrive-desktop-token"] });
+    const { ensureGitReady } = await vi.importActual<typeof import("../git.js")>("../git.js");
+    await ensureGitReady(path.join(context.tempRoot, "memory"));
+    const signup = await context.app.inject({
+      method: "POST", url: "/auth/signup", headers, payload: { identifier: "owner", password: "password123" },
+    });
+    expect(signup.statusCode).toBe(201);
+    const blank = await context.app.inject({ method: "POST", url: "/experts/pages", headers });
+    expect(blank.statusCode).toBe(201);
+    const pageId = blank.json().id as string;
+    const base = `/experts/pages/${pageId}`;
+    const draft = {
+      name: "Balcony", description: "Care for herbs", instructions: "Create simple care checklists.",
+      work: { goal: "Keep both pots healthy.", first_step: "Measure direct light.", journal: "Started with two herbs." },
+    };
+    const review = await context.app.inject({ method: "POST", url: `${base}/create-review`, headers, payload: draft });
+    expect(review.statusCode).toBe(200);
+    const expert = await context.app.inject({
+      method: "POST", url: `${base}/create`, headers,
+      payload: { ...draft, review_token: review.json().review_token },
+    });
+    expect(expert.statusCode).toBe(201);
+    const filePath = `documents/${pageId}/added/week-one.md`;
+    const content = "# Week One\n\n- Check both pots.\n";
+    const readPageFile = (name: string) =>
+      `/projects/${pageId}/file-content?path=${encodeURIComponent(`documents/${pageId}/${name}`)}`;
+    const coreFiles = ["goals.md", "plan.md", "journal.md"];
+    const before = await Promise.all(coreFiles.map((name) => context!.app.inject({
+      method: "GET", url: readPageFile(name), headers,
+    })));
+    expect(before.map((response) => response.statusCode)).toEqual([200, 200, 200]);
+    const saved = await context.app.inject({
+      method: "POST", url: `${base}/work-file`, headers, payload: { name: "week-one.md", content },
+    });
+    expect(saved.statusCode).toBe(201);
+    expect(saved.json()).toEqual({ ok: true, file: { path: filePath, name: "added/week-one.md" } });
+
+    await restartTestServer(context);
+    const listed = await context.app.inject({ method: "GET", url: `/projects/${pageId}/files`, headers });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json().files).toEqual(expect.arrayContaining([expect.objectContaining({ path: filePath, name: "added/week-one.md" })]));
+    const opened = await context.app.inject({
+      method: "GET", url: readPageFile("added/week-one.md"), headers,
+    });
+    expect(opened.statusCode).toBe(200);
+    expect(opened.json()).toMatchObject({ content });
+    const conflict = await context.app.inject({
+      method: "POST", url: `${base}/work-file`, headers, payload: { name: "week-one.md", content: "Do not replace the original" },
+    });
+    expect(conflict.statusCode).toBe(409);
+    const reopened = await context.app.inject({
+      method: "GET", url: readPageFile("added/week-one.md"), headers,
+    });
+    expect(reopened.json()).toMatchObject({ content });
+    const after = await Promise.all(coreFiles.map((name) => context!.app.inject({
+      method: "GET", url: readPageFile(name), headers,
+    })));
+    expect(after.map((response) => response.json())).toEqual(before.map((response) => response.json()));
+  });
+
+  it("reports the launcher version ahead of an older applied release in Memory", async () => {
+    context = await createTestServer({ desktopApiToken: "desktop-test-token" });
+    const updateRoot = path.join(context.tempRoot, "memory", "system", "updates");
+    await mkdir(updateRoot, { recursive: true });
+    await writeFile(path.join(updateRoot, "state.json"), JSON.stringify({ last_applied_version: "26.4.19" }));
+
+    await restartTestServer(context);
+    const desktop = await context.app.inject({ method: "GET", url: "/config" });
+    expect(desktop.statusCode).toBe(200);
+    expect(desktop.json()).toMatchObject({ app_version: "26.4.20" });
+
+    delete process.env.BRAINDRIVE_APP_VERSION;
+    await restartTestServer(context);
+    const withoutLauncherVersion = await context.app.inject({ method: "GET", url: "/config" });
+    expect(withoutLauncherVersion.statusCode).toBe(200);
+    expect(withoutLauncherVersion.json()).toMatchObject({ app_version: "26.4.19" });
   });
 
   it("does not treat internal transport token as local owner auth", async () => {
@@ -1309,7 +1390,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(buildBootstrapPromptConfigMock).toHaveBeenCalledWith();
+    expect(buildBootstrapPromptConfigMock).toHaveBeenCalledWith(expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u));
     expect(providerRequestBody).not.toBeNull();
     const capturedProviderRequestBody = providerRequestBody as unknown as ProviderRequestBody;
     expect(capturedProviderRequestBody.messages?.[0]).toMatchObject({
@@ -4573,17 +4654,23 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(exportResponse.statusCode).toBe(200);
     expect(exportResponse.headers["content-type"]).toContain("application/gzip");
 
-    await writeFile(path.join(memoryRoot, "documents", "migration-note.md"), "mutated\n", "utf8");
-
-    const importResponse = await context.app.inject({
-      method: "POST",
-      url: "/migration/import",
-      headers: {
-        authorization: `Bearer ${tokenPayload.access_token}`,
-        "content-type": "application/gzip",
-      },
-      payload: exportResponse.rawPayload,
+    const existingNote = path.join(memoryRoot, "documents", "migration-note.md");
+    const newNote = path.join(memoryRoot, "documents", "saturday-prep.md");
+    await writeFile(existingNote, "newer revision\n");
+    await writeFile(newNote, "Pack the blue folder on Saturday.\n");
+    const ownerHeaders = { authorization: `Bearer ${tokenPayload.access_token}` };
+    const importArchive = (url: string, payload: Buffer, headers = ownerHeaders) => context!.app.inject({
+      method: "POST", url, headers: { ...headers, "content-type": "application/gzip" }, payload,
     });
+    const importPath = "/migration/import?confirm=replace-memory";
+    const recoveryPath = "/migration/recovery";
+    expect((await importArchive("/migration/import", exportResponse.rawPayload)).statusCode).toBe(400);
+    expect((await importArchive(importPath, Buffer.from("not a gzip archive"))).statusCode).toBe(400);
+    expect((await context.app.inject({ method: "GET", url: recoveryPath, headers: ownerHeaders })).json()).toEqual({ available: false });
+    expect(await readFile(existingNote, "utf8")).toBe("newer revision\n");
+    expect(await readFile(newNote, "utf8")).toBe("Pack the blue folder on Saturday.\n");
+
+    const importResponse = await importArchive(importPath, exportResponse.rawPayload);
     expect(importResponse.statusCode).toBe(201);
     const imported = parseJson<{
       restored: { memory: boolean; secrets: boolean };
@@ -4600,8 +4687,27 @@ describe("gateway auth route integration", { concurrent: false }, () => {
 
     const restoredFile = await readFile(path.join(memoryRoot, "documents", "migration-note.md"), "utf8");
     expect(restoredFile).toBe("original\n");
+    await expect(readFile(newNote, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 
     const restoredVault = await readFile(path.join(secretsRoot, "vault.json"), "utf8");
     expect(restoredVault).toContain("auth/jwt/signing_key");
+
+    expect((await context.app.inject({ method: "GET", url: recoveryPath + "/download" })).statusCode).toBe(401);
+    const login = await context.app.inject({
+      method: "POST", url: "/auth/login",
+      payload: { identifier: "owner", password: "password123" },
+    });
+    expect(login.statusCode).toBe(200);
+    const freshHeaders = { authorization: `Bearer ${login.json().access_token}` };
+    const status = await context.app.inject({ method: "GET", url: recoveryPath, headers: freshHeaders });
+    expect(status.json()).toEqual({ available: true });
+    const recovery = await context.app.inject({ method: "GET", url: recoveryPath + "/download", headers: freshHeaders });
+    expect(recovery.statusCode).toBe(200);
+    expect(recovery.headers["content-disposition"]).toMatch(/attachment; filename="memory-before-import-/u);
+    const reapplied = await importArchive(importPath, recovery.rawPayload, freshHeaders);
+    expect(reapplied.statusCode).toBe(201);
+    expect(reapplied.json().restored).toEqual({ memory: true, secrets: false });
+    expect(await readFile(existingNote, "utf8")).toBe("newer revision\n");
+    expect(await readFile(newNote, "utf8")).toBe("Pack the blue folder on Saturday.\n");
   });
 });

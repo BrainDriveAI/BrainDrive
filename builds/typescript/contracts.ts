@@ -249,6 +249,7 @@ export type ToolContext = {
   paaAuthContext?: PaaAuthContext;
   authService?: AuthService;
   pagePlanRevision?: string;
+  localDate?: string;
 };
 
 export type ToolCallRequest = {

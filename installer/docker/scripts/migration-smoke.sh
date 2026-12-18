@@ -14,10 +14,10 @@ if [[ -n "${BASE_URL}" ]]; then
   BRAINDRIVE_MIGRATION_MODE="${MODE}" BRAINDRIVE_MIGRATION_BASE_URL="${BASE_URL}" \
     "${SCRIPT_DIR}/migration-export.sh" "${TMP_ARCHIVE}" "${BASE_URL}"
   BRAINDRIVE_MIGRATION_MODE="${MODE}" BRAINDRIVE_MIGRATION_BASE_URL="${BASE_URL}" \
-    "${SCRIPT_DIR}/migration-import.sh" "${TMP_ARCHIVE}" "${BASE_URL}"
+    "${SCRIPT_DIR}/migration-import.sh" --replace-memory "${TMP_ARCHIVE}" "${BASE_URL}"
 else
   BRAINDRIVE_MIGRATION_MODE="${MODE}" "${SCRIPT_DIR}/migration-export.sh" "${TMP_ARCHIVE}"
-  BRAINDRIVE_MIGRATION_MODE="${MODE}" "${SCRIPT_DIR}/migration-import.sh" "${TMP_ARCHIVE}"
+  BRAINDRIVE_MIGRATION_MODE="${MODE}" "${SCRIPT_DIR}/migration-import.sh" --replace-memory "${TMP_ARCHIVE}"
 fi
 
 echo "Migration smoke test passed: ${TMP_ARCHIVE}"

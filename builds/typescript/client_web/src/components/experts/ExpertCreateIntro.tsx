@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, Check, Sparkles } from "lucide-react";
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 
 import type { ExpertCreationContext } from "@/api/expert-adapter";
 import { GatewayError, type PendingApproval } from "@/api/types";
@@ -20,6 +20,7 @@ type ExpertCreationFormProps = ExpertCreationOptions & {
   messages: Message[];
   restoring: boolean;
   working: boolean;
+  recovery?: ReactNode;
   review?: PendingApproval;
   onSend: (message: string, context: ExpertCreationContext) => boolean;
   onDecide: (requestId: string, decision: "approved" | "denied") => Promise<void>;
@@ -49,10 +50,10 @@ function WaitingDots() {
 }
 
 export default function ExpertCreationForm({
-  messages, restoring, working, review, onSend, onDecide, onBack, onOpenSettings, pageId, onEditedDraftSaved, onDraftDirtyChange,
+  messages, restoring, working, recovery, review, onSend, onDecide, onBack, onOpenSettings, pageId, onEditedDraftSaved, onDraftDirtyChange,
 }: ExpertCreationFormProps) {
   const inputId = useId();
-  const [answer, setAnswer] = useState("");
+  const [answer, setAnswer] = useState<string | null>(null);
   const [editingReview, setEditingReview] = useState<PendingApproval>();
   const [source, setSource] = useState<{ name: string; text: string } | null>(null);
   const [sourceError, setSourceError] = useState("");
@@ -75,26 +76,31 @@ export default function ExpertCreationForm({
   const latestTurnStart = lastAnswer ? messages.lastIndexOf(lastAnswer) : -1;
   const started = Boolean(lastAnswer);
   // Interview text can stream. A draft stays in preparation until its review is ready.
-  const streamingReply = workingLabel === preparingNextStep && lastReply && messages.lastIndexOf(lastReply) > latestTurnStart;
-  const showReply = started && !restoring && !revising && !activeReview
-    && Boolean(lastReply?.content.trim()) && (!working || streamingReply);
+  const hasReply = Boolean(lastReply?.content.trim() && messages.lastIndexOf(lastReply) > latestTurnStart);
+  const showReply = started && !restoring && !revising && !activeReview && !recovery
+    && hasReply && (!working || workingLabel === preparingNextStep);
   const waitingForReply = restoring || (working && !revising);
-  const previousMessages = messages.filter((message) => message.role !== "notice" && (!showReply || message.id !== lastReply?.id));
+  const previousMessages = messages.filter((message) => message.role !== "notice"
+    && (!showReply || message.id !== lastReply?.id) && (!recovery || message.id !== lastAnswer?.id));
   const saveFailed = messages.slice(latestTurnStart + 1).some((message) =>
     message.role === "notice" && message.content === "BrainDrive couldn’t save this Expert.");
+  const editingRequest = started && !hasReply && !revising;
+  const input = answer ?? (editingRequest && !saveFailed ? lastAnswer?.content ?? "" : "");
+  const describing = !lastReply;
+  const canDraft = started && !revising && (!editingRequest || saveFailed);
   const phase = activeReview || revising ? 2 : started ? 1 : 0;
   const busy = working || restoring || readingSource || decision !== null;
 
   function send(message: string, label: string, action: ExpertCreationContext["action"] = "continue") {
-    const input = source ? `${message}\n\nSource I chose for this draft: ${source.name}\n\n${source.text}` : message;
+    const submitted = source ? `${message}\n\nSource I chose for this draft: ${source.name}\n\n${source.text}` : message;
     const context: ExpertCreationContext = {
-      stage: revising ? "review" : started ? "shape" : "describe",
+      stage: revising ? "review" : describing ? "describe" : "shape",
       action,
-      available_actions: revising ? ["revise", "add_source"] : started ? ["continue", "draft", "add_source"] : ["continue", "add_source"],
+      available_actions: revising ? ["revise", "add_source"] : canDraft ? ["continue", "draft", "add_source"] : ["continue", "add_source"],
     };
-    if (busy || !onSend(input, context)) return;
+    if (busy || !onSend(submitted, context)) return;
     setWorkingLabel(label);
-    setAnswer("");
+    setAnswer(null);
     setSource(null);
     setSourceError("");
     setRevising(false);
@@ -102,7 +108,7 @@ export default function ExpertCreationForm({
 
   function submitAnswer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const text = answer.trim();
+    const text = input.trim();
     if (!text) return;
     if (revising) {
       send(`Please revise my Expert draft with this feedback and show me the updated draft.\n\n${text}`, "Preparing your revised draft", "revise");
@@ -112,7 +118,7 @@ export default function ExpertCreationForm({
   }
 
   function requestDraft() {
-    const text = answer.trim();
+    const text = input.trim();
     send(text ? `${draftRequest} Please include this detail.\n\n${text}` : draftRequest, "Preparing your Expert draft", "draft");
   }
 
@@ -153,7 +159,7 @@ export default function ExpertCreationForm({
   }
 
   const fieldLabel = revising ? "What would you like to change?"
-    : started ? "Your answer" : "What should this Expert help you do?";
+    : editingRequest ? "Your request" : started ? "Your answer" : "What should this Expert help you do?";
 
   return (
     <section aria-label="Create an Expert" className="space-y-5 rounded-2xl border border-bd-border bg-bd-bg-secondary p-5 sm:space-y-6 sm:p-8">
@@ -169,9 +175,10 @@ export default function ExpertCreationForm({
           <h1 tabIndex={-1} ref={focusHeading} className="font-heading text-2xl font-semibold text-bd-text-heading sm:text-3xl">
             Create an Expert
           </h1>
-          {!started && !restoring ? <p className="max-w-lg text-sm leading-relaxed text-bd-text-secondary">
-            BrainDrive will turn the work you describe into skills you can review before saving.
-          </p> : null}
+          {!started && !restoring ? <div className="max-w-lg space-y-1 text-sm leading-relaxed text-bd-text-secondary">
+            <p>Describe what you want help with. You can review and edit your Expert before saving.</p>
+            <p>Instructions guide how your Expert helps. Skills are optional.</p>
+          </div> : null}
         </div>
       </div>
       <ol aria-label="Expert creation progress" className="grid grid-cols-3 gap-2 text-sm">
@@ -185,6 +192,17 @@ export default function ExpertCreationForm({
           </li>
         ))}
       </ol>
+      {recovery ? (
+        <div className="space-y-3">
+          {recovery}
+          {lastAnswer ? (
+            <div className="rounded-xl border border-bd-border p-4 text-sm">
+              <h2 className="font-semibold text-bd-text-heading">Your request</h2>
+              <p className="mt-2 whitespace-pre-wrap break-words text-bd-text-secondary">{lastAnswer.content}</p>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {activeReview ? (
         <section key={activeReview.requestId} aria-label="Review Expert draft" className="space-y-4">
           <header className="space-y-1">
@@ -216,7 +234,7 @@ export default function ExpertCreationForm({
             {decisionError ? <p role="alert" className="text-sm text-red-400">BrainDrive couldn’t record your choice. Try again.</p> : null}
           </>}
         </section>
-      ) : waitingForReply && !showReply ? (
+      ) : recovery ? null : waitingForReply && !showReply ? (
         <p role="status" className="rounded-xl border border-bd-border bg-bd-bg-primary p-4 text-sm text-bd-text-secondary">
           {restoring ? "Loading your answers" : workingLabel}<WaitingDots />
         </p>
@@ -242,12 +260,12 @@ export default function ExpertCreationForm({
             ) : null}
             <div className="space-y-2">
               <label htmlFor={inputId} className="block text-sm font-semibold text-bd-text-heading">{fieldLabel}</label>
-              <textarea id={inputId} rows={started ? 3 : 4} required value={answer}
+              <textarea id={inputId} rows={started ? 3 : 4} required value={input}
                 onChange={(event) => setAnswer(event.target.value)}
                 placeholder={revising ? "For example, include a due date for each action."
                   : started ? undefined : "For example, turn my meeting notes into a short list of next steps."}
                 className={`block w-full resize-y rounded-xl border border-bd-border bg-bd-bg-primary px-4 py-3 text-base leading-relaxed text-bd-text-primary placeholder:text-bd-text-muted ${focus}`} />
-              {started && !revising && !onOpenSettings ? (
+              {canDraft && hasReply && !onOpenSettings ? (
                 <p className="text-sm text-bd-text-secondary">Answer to refine your Expert, or draft it with what you’ve shared.</p>
               ) : null}
             </div>
@@ -284,11 +302,11 @@ export default function ExpertCreationForm({
                 </>
               ) : (
                 <>
-                  <button type="submit" disabled={busy || !answer.trim()} className={primary}>
-                    {revising ? "Update draft" : started ? "Continue" : "Continue with BrainDrive"}
+                  <button type="submit" disabled={busy || !input.trim()} className={primary}>
+                    {revising ? "Update draft" : describing ? "Continue with BrainDrive" : "Continue"}
                     <ArrowRight size={16} aria-hidden="true" />
                   </button>
-                  {started && !revising ? (
+                  {canDraft ? (
                     <button type="button" disabled={busy} className={secondary} onClick={requestDraft}>Draft Expert</button>
                   ) : null}
                 </>

@@ -19,6 +19,11 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+export function clientTimeZoneHeaders(): Record<string, string> {
+  const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+  return timeZone ? { "x-braindrive-time-zone": timeZone } : {};
+}
+
 export function setGatewayBaseUrlForTests(baseUrl: string | null): void {
   gatewayBaseUrlOverride = baseUrl;
   cachedGatewayBaseUrl = null;

@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import type { ToolDefinition } from "../contracts.js";
+import { GOALS_FILE_CONFLICT, LEGACY_GOALS_FILE, resolveExpertGoals } from "../memory/your-pages.js";
 import { newExpertSkillFile, type ExpertFile, type ExpertPackage } from "../memory/expert-package.js";
 import { ExpertPortabilityError, inspectExpertFiles } from "../memory/expert-portability.js";
 import { ToolExecutionFailure } from "../tool-error.js";
@@ -106,7 +107,7 @@ export function createExpertContextTool(pageId: string, expert: {
   openingQuestion?: string;
   taskSkills: ExpertPackage["skills"];
   packageFiles?: string[];
-}, loadGuidance: () => Promise<string>): ToolDefinition {
+}, loadGuidance: () => Promise<string>, draftingWorkFile = false): ToolDefinition {
   const page = `documents/${pageId}`;
   const packageRoot = `plugins/${expert.instanceId}/package`;
   const paths = {
@@ -114,7 +115,7 @@ export function createExpertContextTool(pageId: string, expert: {
     instructions: `${packageRoot}/${expert.file.path}`,
     page_overlay: `${page}/AGENT-user.md`,
     profile: "me/profile.md",
-    goals: `${page}/spec.md`,
+    goals: `${page}/goals.md`,
     plan: `${page}/plan.md`,
     recent_journal: `${page}/journal.md`,
   };
@@ -123,7 +124,9 @@ export function createExpertContextTool(pageId: string, expert: {
   let pendingGuidance: Promise<string> | undefined;
   return {
     name: "memory_read_expert_context",
-    description: "Load the Expert's instructions, skill inventory, and BrainDrive host guidance on the first context read of your turn. Request only the current files needed to answer. To start or resume an interview, select root, page_overlay, profile, goals, and plan as needed. For follow-up with Journal history, select recent_journal for a bounded read of the latest entries. Use memory_read_page_journal with the returned next_page fields when you need more. Reuse current results and follow the host guidance for tools and owner files. Use tool_discover by exact name for a tool that is not listed.",
+    description: draftingWorkFile
+      ? "This turn prepares a standalone document for the owner. Return the requested document as your reply, without save commentary. BrainDrive will open the New file editor after the reply so the owner can edit and save the document. Load the active Expert's instructions and only the files needed to draft it."
+      : "Load the Expert's instructions, skill inventory, and BrainDrive host guidance on the first context read of your turn. Request only the current files needed to answer. To start or resume an interview, select root, page_overlay, profile, goals, and plan as needed. For follow-up with Journal history, select recent_journal for a bounded read of the latest entries. Use memory_read_page_journal with the returned next_page fields when you need more. Reuse current results and follow the host guidance for tools and owner files. Use tool_discover by exact name for a tool that is not listed.",
     readOnly: true,
     requiresApproval: false,
     inputSchema: {
@@ -137,9 +140,13 @@ export function createExpertContextTool(pageId: string, expert: {
       const parsed = contextInput.safeParse(input);
       if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Select the Expert context files you need.");
       const root = await realpath(context.memoryRoot);
+      const goals = await resolveExpertGoals(root, pageId);
       const files = await Promise.all([...new Set(parsed.data.include)].map(async (kind) => {
-        const relative = paths[kind];
+        const relative = kind === "goals" ? `${page}/${goals.name}` : paths[kind];
         if (kind === "instructions") return { kind, ...primaryInstructions };
+        if (kind === "goals" && goals.status === "conflict") {
+          return { kind, path: relative, status: "conflict", paths: [relative, `${page}/${LEGACY_GOALS_FILE}`], message: GOALS_FILE_CONFLICT };
+        }
         const target = path.join(root, relative);
         if (kind === "recent_journal") {
           const journal = await readActivePageJournal(root, target);
@@ -164,6 +171,8 @@ export function createExpertContextTool(pageId: string, expert: {
       deliveredInstructions = true;
       return {
         page_id: pageId, package_root: packageRoot, opening_question: expert.openingQuestion, files,
+        ...(goals.status === "ready" ? { goals_path: `${page}/${goals.name}` } : {}),
+        ...(goals.status === "conflict" ? { goals_conflict: GOALS_FILE_CONFLICT } : {}),
         ...(firstRead ? {
           host_guidance: hostGuidance,
           ...(expert.packageFiles?.length ? { package_files: expert.packageFiles.map((name) => `${packageRoot}/${name}`) } : {}),

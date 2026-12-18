@@ -22,6 +22,8 @@
     "plan.md",
     "run-planning.md"
   ],
+  "expert_page_work_files": ["goals.md", "plan.md", "journal.md"],
+  "legacy_expert_goals_file": "spec.md",
   "overlay_naming": {
     "managed_base_suffix": ".md",
     "owner_overlay_suffix": "-user.md",

@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ensureGitReady, exportMemoryArchive } from "../git.js";
 import { exportMemoryDownload } from "./export.js";
-import { exportMigrationArchive, importMigrationArchive } from "./migration.js";
+import { exportMigrationArchive, findMigrationRecovery, importMigrationArchive } from "./migration.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -87,20 +87,34 @@ describe("memory migration archive", () => {
       });
 
       await writeFile(path.join(targetMemory, "documents", "old-file.md"), "stale\n", "utf8");
+      const blockedRecoveryDirectory = path.join(targetSecrets, "migration-recovery");
+      await writeFile(blockedRecoveryDirectory, "synthetic unavailable recovery location");
+      await expect(importMigrationArchive(exported.archive_path, {
+        memoryRoot: targetMemory,
+        secretsPaths: targetSecretsPaths,
+        preserveRecovery: true,
+      })).rejects.toThrow();
+      expect(await readFile(path.join(targetMemory, "documents", "old-file.md"), "utf8")).toBe("stale\n");
+      expect(await git("rev-parse", "HEAD")).toBe(previous);
+      await rm(blockedRecoveryDirectory);
+
       const indexLock = path.join(targetMemory, ".git", "index.lock");
       await writeFile(indexLock, "");
       await expect(importMigrationArchive(exported.archive_path, {
         memoryRoot: targetMemory,
         secretsPaths: targetSecretsPaths,
+        preserveRecovery: true,
       })).rejects.toThrow(/index\.lock/u);
       expect(await readFile(path.join(targetMemory, "documents", "old-file.md"), "utf8")).toBe("stale\n");
       expect(await readFile(targetSecretsPaths.vaultPath, "utf8")).toBe('{"entries":{}}\n');
+      expect(await findMigrationRecovery(targetMemory, targetSecretsPaths)).toBeNull();
       expect(await git("rev-parse", "HEAD")).toBe(previous);
       await rm(indexLock);
 
       const imported = await importMigrationArchive(exported.archive_path, {
         memoryRoot: targetMemory,
         secretsPaths: targetSecretsPaths,
+        preserveRecovery: true,
       });
 
       expect(imported.source_format).toBe("migration-v1");
@@ -118,6 +132,11 @@ describe("memory migration archive", () => {
       expect(await git("rev-parse", "HEAD^")).toBe(previous);
       expect(await git("log", "-1", "--format=%s")).toBe("Import Memory download");
       expect(await git("show", "HEAD:AGENT.md")).toBe("# source-model");
+      const recovery = await findMigrationRecovery(targetMemory, targetSecretsPaths);
+      expect(recovery).not.toBeNull();
+      const { stdout } = await execFileAsync("tar", ["-tzf", recovery!.archivePath]);
+      expect(stdout).toContain("./memory/documents/old-file.md");
+      expect(stdout).not.toMatch(/(?:^|\/)secrets\/|(?:vault|master-key)\.json|\/\.git\//mu);
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }

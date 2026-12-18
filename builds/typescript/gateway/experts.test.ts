@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -29,7 +29,7 @@ const bundles = {
   packages: new Map(DEFAULT_EXPERTS.map((name) => [name, {
     files: newExpertFiles(name, "Run a setup fixture", "Use fixture inputs."),
     pageFiles: [
-      ["spec.md", "# Your Goals\n"],
+      ["goals.md", "# Your Goals\n"],
       ["plan.md", "# Your Plan\n"],
       ["journal.md", "# Your Journal\n"],
     ] as const,
@@ -50,6 +50,68 @@ describe("Phase 1 Expert package workflow", () => {
 
   afterEach(async () => {
     await rm(memoryRoot, { recursive: true, force: true });
+  });
+
+  it("creates goals.md and preserves an edited legacy Goals file and its history", async () => {
+    const { id } = await projects.createBlankExpertPage();
+    await experts.create(id, "Collection", "Organize a collection", "Help with the collection.");
+    const folder = path.join(memoryRoot, "documents", id);
+    const canonical = path.join(folder, "goals.md");
+    const legacy = path.join(folder, "spec.md");
+    expect(await readFile(canonical, "utf8")).toBe("# Your Goals\n");
+    await expect(readFile(legacy, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    await rename(canonical, legacy);
+    await writeFile(legacy, "# Your Goals\n\nOriginal owner goal.\n");
+    await commitMemoryChange(memoryRoot, "Keep the original legacy goal");
+    await projects.writeProjectFile(id, `documents/${id}/goals.md`, "# Your Goals\n\nUpdated owner goal.\n");
+    const reopened = new GatewayProjectService(memoryRoot);
+    expect(await reopened.readProjectFile(id, `documents/${id}/spec.md`)).toContain("Updated owner goal.");
+    await expect(readFile(canonical, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    const history = await historyForPath(memoryRoot, legacy);
+    expect(history.some(({ message }) => message === "Keep the original legacy goal")).toBe(true);
+  });
+
+  it("recreates a missing Goals file under the canonical name when an older instruction writes spec.md", async () => {
+    const { id } = await projects.createBlankExpertPage();
+    await experts.create(id, "Notebook", "Organize notes", "Use the owner's observations.");
+    const folder = `documents/${id}`;
+    await rm(path.join(memoryRoot, folder, "goals.md"));
+    const { fileOpsTools } = await import("../memory-tools/file-ops/server.js");
+    const write = fileOpsTools().find((tool) => tool.name === "memory_write")!;
+    const auth = { permissions: { memory_access: true } } as AuthContext;
+    const content = "# Your Goals\n\nReview my notes every Friday.\n";
+    await write.execute({ memoryRoot, auth, correlationId: "missing-goals" }, { path: `${folder}/spec.md`, content });
+    await expect(readFile(path.join(memoryRoot, folder, "goals.md"), "utf8")).resolves.toBe(content);
+    await expect(readFile(path.join(memoryRoot, folder, "spec.md"))).rejects.toHaveProperty("code", "ENOENT");
+  });
+
+  it("reports an ambiguous Goals file in Expert context and refuses to update either Goals file", async () => {
+    const { id } = await projects.createBlankExpertPage();
+    await experts.create(id, "Two drafts", "Compare goal drafts", "Ask which draft the owner wants to use.");
+    const paths = [`documents/${id}/goals.md`, `documents/${id}/spec.md`, `documents/${id}/plan.md`, `documents/${id}/journal.md`];
+    await writeFile(path.join(memoryRoot, paths[0]!), "Updated draft\n");
+    await writeFile(path.join(memoryRoot, paths[1]!), "Legacy draft\n");
+    const before = await Promise.all(paths.map((file) => readFile(path.join(memoryRoot, file), "utf8")));
+    const auth = { permissions: { memory_access: true } } as AuthContext;
+    const context = { memoryRoot, auth, correlationId: "goals-conflict" };
+    const reader = createExpertContextTool(id, await experts.chatContext(id), () => experts.sharedGuidance());
+    await expect(reader.execute(context, { include: ["goals"] })).resolves.toMatchObject({
+      files: [{ kind: "goals", status: "conflict", paths: paths.slice(0, 2) }],
+    });
+    const { pageWorkTools, updatePageWork } = await import("../memory-tools/file-ops/page-work.js");
+    const firstPlan = pageWorkTools().find((tool) => tool.name === "memory_save_first_plan")!;
+    await expect(firstPlan.execute(context, {
+      page_id: id, goals_edits: [{ find: "Updated draft", replace: "Reviewed goal" }],
+      plan_edits: [{ find: "# Your Plan", replace: "# Your Plan\n\nReviewed plan" }],
+      starting_point: "Two drafts exist.", first_action: "Review the appropriate draft.",
+    })).rejects.toThrow(/Both goals.md and spec.md/);
+    for (const [index, file] of paths.slice(0, 2).entries()) {
+      await expect(updatePageWork(context, path.join(memoryRoot, file), {
+        path: file, find: before[index]!, replace: "Rewrite", change: "Rewrite", reason: "Fixture",
+      })).rejects.toThrow(/Both goals.md and spec.md/);
+    }
+    expect(await Promise.all(paths.map((file) => readFile(path.join(memoryRoot, file), "utf8")))).toEqual(before);
   });
 
   it("explains a missing or invalid declaration in Settings for an installed Expert", async () => {
@@ -194,7 +256,7 @@ describe("Phase 1 Expert package workflow", () => {
     const installed = await experts.install(second.id, downloaded.archive, "elsewhere", installReview.review_token);
     expect(installed.expert_instance_id).not.toBe(created.expert_instance_id);
     expect((await projects.listProjectFiles(second.id))?.files.map((file) => file.name)).toEqual([
-      "AGENT.md", "journal.md", "plan.md", "spec.md",
+      "AGENT.md", "goals.md", "journal.md", "plan.md",
     ]);
     expect((await experts.settings(second.id)).record.acquisition_source).toBe("installed");
     expect((await experts.chatContext(second.id)).file.content).toBe((await experts.chatContext(first.id)).file.content);
@@ -259,13 +321,13 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await projects.listProjectFiles(blank.id)).toEqual({ files: [] });
     expect((await projects.getProject(blank.id))?.expert_instance_id).toBeNull();
     const auth = { permissions: { administration: true, memory_access: true } } as AuthContext;
-    await expect(tool.execute({ memoryRoot, auth, correlationId: "first-save" }, draft))
+    await expect(tool.execute({ memoryRoot, auth, correlationId: "first-save", localDate: "2026-12-16" }, draft))
       .resolves.toMatchObject({ page_id: blank.id, saved: true });
     await expect(tool.approvalSummary!(draft)).rejects.toThrow("Choose a blank page");
     const dir = path.join(memoryRoot, "documents", blank.id);
-    expect(await readFile(path.join(dir, "spec.md"), "utf8")).toBe(`# Your Goals\n\n${draft.work.goal}\n`);
+    expect(await readFile(path.join(dir, "goals.md"), "utf8")).toBe(`# Your Goals\n\n${draft.work.goal}\n`);
     expect(await readFile(path.join(dir, "plan.md"), "utf8")).toBe(`# Your Plan\n\n${draft.work.first_step}\n`);
-    expect(await readFile(path.join(dir, "journal.md"), "utf8")).toContain(`- Entry: ${draft.work.journal}`);
+    expect(await readFile(path.join(dir, "journal.md"), "utf8")).toContain(`## 2026-12-16 - First save\n\n- Entry: ${draft.work.journal}`);
     const preview = await experts.reviewExport(blank.id);
     const archive = await readExpertArchive(preview.archive);
     expect(archive.files.map((file) => file.path))
@@ -293,7 +355,7 @@ describe("Phase 1 Expert package workflow", () => {
     const auth = { permissions: { administration: true, memory_access: true } } as AuthContext;
     await expect(tool.execute({ memoryRoot, auth, correlationId: "utility-save" }, draft))
       .resolves.toMatchObject({ page_id: blank.id, saved: true });
-    expect(await readFile(path.join(memoryRoot, "documents", blank.id, "spec.md"), "utf8")).toBe("# Your Goals\n");
+    expect(await readFile(path.join(memoryRoot, "documents", blank.id, "goals.md"), "utf8")).toBe("# Your Goals\n");
     expect(await readFile(path.join(memoryRoot, "documents", blank.id, "plan.md"), "utf8")).toBe("# Your Plan\n");
     expect(await readFile(path.join(memoryRoot, "documents", blank.id, "journal.md"), "utf8")).not.toContain("First save");
     const { archive } = await experts.reviewExport(blank.id);
@@ -358,7 +420,7 @@ describe("Phase 1 Expert package workflow", () => {
     await expect(experts.create(id, name, description, instructions + "\nAnother line.", undefined, [], templates, { token: review.review_token }))
       .rejects.toThrow(/review/);
     const created = await experts.create(id, name, description, instructions, undefined, [], templates, { token: review.review_token });
-    await writeFile(path.join(memoryRoot, "documents", id, "spec.md"), "# Your Goals\n\nSynthetic owner-only value.\n");
+    await writeFile(path.join(memoryRoot, "documents", id, "goals.md"), "# Your Goals\n\nSynthetic owner-only value.\n");
     const good = await experts.reviewExport(id);
     expect(good.findings.some((finding) => finding.severity === "block")).toBe(false);
     const zip = await readExpertArchive((await experts.export(id, good.review_token)).archive);
@@ -403,21 +465,22 @@ describe("Phase 1 Expert package workflow", () => {
     await expect(create({ goal: "Different private goal." })).rejects.toThrow(/review/);
     await expect(create(draft.work, [{ name: "another.md", content: "Changed reference." }])).rejects.toThrow(/review/);
     await create(draft.work);
-    expect(await readFile(path.join(memoryRoot, "documents", id, "spec.md"), "utf8")).toContain(draft.work.goal);
+    expect(await readFile(path.join(memoryRoot, "documents", id, "goals.md"), "utf8")).toContain(draft.work.goal);
     const exportReview = await experts.reviewExport(id);
     const { archive } = await experts.export(id, exportReview.review_token);
     const target = await projects.createBlankExpertPage();
     const install = await experts.reviewInstall(target.id, archive, "elsewhere");
-    expect(install.starting_files).toEqual(["spec.md", "plan.md", "journal.md"]);
+    expect(install.starting_files).toEqual(["goals.md", "plan.md", "journal.md"]);
     if (!install.review_token) throw new Error("Expected installation review");
     await experts.install(target.id, archive, "elsewhere", install.review_token);
-    for (const filename of ["spec.md", "plan.md", "journal.md"]) {
-      const template = draft.templates.find((item) => item.name === filename)!;
+    for (const filename of ["goals.md", "plan.md", "journal.md"]) {
+      const template = draft.templates.find((item) => item.name === (filename === "goals.md" ? "spec.md" : filename))!;
       const workFile = await readFile(path.join(memoryRoot, "documents", target.id, filename), "utf8");
       expect(workFile).toContain(template.content);
       expect(workFile).not.toContain(draft.work.goal);
       if (filename === "journal.md") expect(workFile).toContain(PAGE_JOURNAL_ANCHOR);
     }
+    await expect(readFile(path.join(memoryRoot, "documents", target.id, "spec.md"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     await expect(readFile(path.join(memoryRoot, "documents", target.id, "scorecard.md"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     expect((await experts.settings(target.id)).files.some((item) => item.path.endsWith("references/practice-checks.md"))).toBe(true);
   });
@@ -587,6 +650,7 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await projects.readProjectFile(page.id, work)).toBe("First finding");
     const revision = projectFileRevision("First finding");
     await expect(projects.deleteExpertWorkFile(page.id, `documents/${page.id}/spec.md`, revision)).rejects.toThrow(/protected/);
+    await expect(projects.deleteExpertWorkFile(page.id, `documents/${page.id}/goals.md`, revision)).rejects.toThrow(/protected/);
     await projects.deleteExpertWorkFile(page.id, work, revision);
     expect((await projects.listProjectFiles(page.id))?.files.some((file) => file.path === work)).toBe(false);
     expect((await experts.reviewExport(page.id)).expert.files).toContainEqual({
@@ -871,6 +935,7 @@ describe("Phase 1 Expert package workflow", () => {
     const fitness = setup.defaults.fitness;
     const financeManifest = path.join(memoryRoot, "plugins", finance.instance_id, "package/plugin.json");
     const financeGoals = `documents/${finance.page_id}/spec.md`;
+    await rename(path.join(memoryRoot, "documents", finance.page_id, "goals.md"), path.join(memoryRoot, financeGoals));
     const previous = JSON.parse(await readFile(financeManifest, "utf8"));
     previous.description = "My custom Finance description.";
     await experts.saveFile(finance.page_id, "plugin.json", JSON.stringify(previous) + "\n");
@@ -1019,7 +1084,24 @@ describe("Phase 1 Expert package workflow", () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const pageGuidance = path.join(memoryRoot, EXPERT_PAGE_GUIDANCE_PATH);
-    const previousSaveGuidance = bundled.pageGuidance
+    const previousGoalsName = bundled.pageGuidance.replace(
+      /^Point the owner to their page[^\n]+/mu,
+      "Point the owner to their page in the BrainDrive sidebar, then Your Files, then Goals, Plan or Journal. When the owner asks where the files are actually stored, also give their exact paths relative to Your Memory. Use the current page's actual folder from your workspace context. Its files are `spec.md` for Goals, `plan.md` for Plan, and `journal.md` for Journal. Read saved files before relying on their current content or editing them.",
+    );
+    const previousAvailabilityGuidance = previousGoalsName.replace(
+      /^When saving or changing a timed action[^\n]+\n\n/mu,
+      "",
+    ).replace(
+      "To add a changelog entry under a unique heading, match the heading itself and include it with the new entry in the replacement. Keep earlier entries and template comments. ",
+      "",
+    );
+    expect(previousAvailabilityGuidance).not.toBe(previousGoalsName);
+    const previousSnapshotGuidance = previousAvailabilityGuidance.replace(
+      /^## Preserve the starting snapshot\n[\s\S]*?(?=^## Keep journal corrections and routing precise)/mu,
+      "",
+    );
+    expect(previousSnapshotGuidance).not.toBe(previousAvailabilityGuidance);
+    const previousSaveGuidance = previousSnapshotGuidance
       .replace(/^A handoff follows[^\n]+/mu,
         "Save the starting snapshot yourself before confirming the handoff.")
       .replace(/^For a first plan, the combined[^\n]+/mu,
@@ -1082,7 +1164,11 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.provisionBundled(bundled, false);
     expect(await readFile(pageGuidance, "utf8")).toBe(customized);
 
-    for (const stock of [earlier, previous, priorProfileGuidance, previousRouting, previousStock, previousProfileRead, previousFirstPlan, previousProfilePolicy, previousBundled]) {
+    for (const stock of [
+      earlier, previous, priorProfileGuidance, previousRouting, previousStock, previousProfileRead,
+      previousFirstPlan, previousProfilePolicy, previousBundled, previousSnapshotGuidance, previousAvailabilityGuidance,
+      previousGoalsName,
+    ]) {
       await writeFile(pageGuidance, stock);
       await commitMemoryChange(memoryRoot, "Record previous Page guidance");
       await experts.provisionBundled(bundled, false);

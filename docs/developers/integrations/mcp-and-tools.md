@@ -30,6 +30,8 @@ When an owner has authorized a new check-in and the Journal needs attention, `me
 - `auth`: who-am-I, permission check, and auth-state export.
 - `project`: project listing.
 
+For an installed Expert page, reads and history look up Your Goals under the existing filename, `goals.md` or `spec.md`. Both the built-in and standalone Memory implementations take the page work lock for Goals writes. If both filenames exist, the tools support reading each by name and report the conflict before a Goals write. First-plan saves check for that conflict before writing Goals, Plan, or Journal.
+
 The tracked full MCP configs declare all three as required first-party, system-shipped services. Configured `tool_sources` and the selected tracked JSON determine the tool graph; do not describe every runtime as having MCP tools.
 
 On packaged macOS desktop, the supervisor gives the first-party MCP services the same bundled Git path as the gateway. The Memory service uses that executable for history and the shared Work file lock.

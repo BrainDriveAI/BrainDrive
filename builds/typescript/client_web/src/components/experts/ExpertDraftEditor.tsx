@@ -1,7 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 
 import { createExpert, reviewExpertCreation, type ExpertDraft, type ExpertDraftReview, type ExpertFinding } from "@/api/expert-adapter";
-import { ExpertDraftExample, ExpertFindings } from "./ExpertDraftReview";
+import { ExpertDraftExample, ExpertDraftSkillSummary, ExpertFindings } from "./ExpertDraftReview";
 
 const focus = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-bd-amber";
 const field = `mt-1 block w-full min-w-0 max-w-full rounded-lg border border-bd-border bg-bd-bg-primary px-3 py-2 text-base text-bd-text-primary ${focus}`;
@@ -146,6 +146,7 @@ export default function ExpertDraftEditor({
           <TextField label="Expert name" maxLength={120} value={draft.name} onChange={(name) => update({ name })} />
           <TextField label="What it helps with" maxLength={1024} value={draft.description} onChange={(description) => update({ description })} />
         </div>
+        <ExpertDraftSkillSummary count={skillPaths.length} />
         {draft.skills?.map((skill, index) => <DraftSection key={index} label={skill.name || "New skill"}
           startOpen={!skill.instructions} findings={findingsAt(skillPaths[index])}>
           <TextField label="Skill name" maxLength={120} value={skill.name}

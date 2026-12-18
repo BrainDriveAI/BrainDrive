@@ -16,6 +16,7 @@ const messageRequestSchema = z.object({
         name: z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u).optional(),
       }).strict().optional(),
       expert_creation: expertCreationContext.optional(),
+      expert_work_file_draft: z.literal(true).optional(),
       interface_context: z
         .object({
           location: z.enum(["your-agent", "page"]),

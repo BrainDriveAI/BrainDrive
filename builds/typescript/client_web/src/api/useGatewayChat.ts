@@ -79,6 +79,7 @@ type AppendOptions = {
   metadata?: Record<string, unknown>;
   retryFailureId?: string;
   echoUserMessage?: boolean;
+  onReplyComplete?: (reply: string) => void;
 };
 
 export function useGatewayChat(options: UseGatewayChatOptions = {}): {
@@ -474,6 +475,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
       }
 
       let assistantResponseStarted = false;
+      let draftReply = "";
+      const streamedReplies = new Set<string>();
       let confirmedSavedWork = false;
       let confirmedExpertSave = false;
 
@@ -482,6 +485,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
         const recoveryMessage: Message = {
           id: assistantMessageId,
           role: "assistant",
+          incomplete: true,
           content: buildFailureRecoveryMessage(confirmedSavedWork || confirmedOwnerWorkRef.current),
         };
 
@@ -489,9 +493,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           setMessages((current) => {
             const existing = current.find((message) => message.id === assistantMessageId);
             if (existing) {
-              return current.map((message) =>
-                message.id === assistantMessageId ? { ...message, content: recoveryMessage.content } : message
-              );
+              return current.map((message) => message.id === assistantMessageId ? recoveryMessage : message);
             }
             return [...current, recoveryMessage];
           });
@@ -502,9 +504,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
           const existing = bg.messages.find((message) => message.id === assistantMessageId);
           if (existing) {
             return {
-              messages: bg.messages.map((message) =>
-                message.id === assistantMessageId ? { ...message, content: recoveryMessage.content } : message
-              ),
+                messages: bg.messages.map((message) => message.id === assistantMessageId ? recoveryMessage : message),
             };
           }
           return { messages: [...bg.messages, recoveryMessage] };
@@ -552,6 +552,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               }
               // The save receipt is the visible conclusion of the creation turn.
               if (confirmedExpertSave) break;
+              if (options?.onReplyComplete) draftReply += event.delta;
+              streamedReplies.add(assistantMessageId);
               if (isActive()) {
                 setToolStatus(null);
                 setMessages((current) => {
@@ -565,6 +567,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                       {
                         id: assistantMessageId,
                         role: "assistant",
+                        incomplete: true,
                         content: event.delta
                       }
                     ];
@@ -582,7 +585,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                   if (!existing) {
                     return {
                       toolStatus: null,
-                      messages: [...bg.messages, { id: assistantMessageId, role: "assistant" as const, content: event.delta }]
+                      messages: [...bg.messages, { id: assistantMessageId, role: "assistant", incomplete: true, content: event.delta }]
                     };
                   }
                   return {
@@ -597,14 +600,20 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
               }
               break;
             }
-            case "done":
+            case "done": {
+              const finishReplies = (items: Message[]) => items.map((item) =>
+                item.role === "assistant" && streamedReplies.has(item.id) ? { id: item.id, role: item.role, content: item.content } : item
+              );
               if (isActive()) {
+                if (streamedReplies.size) setMessages(finishReplies);
                 setToolStatus(null);
                 setError(null);
                 setErrorCode(null);
                 updateConversationId(event.conversation_id);
+                if (draftReply.trim()) options?.onReplyComplete?.(draftReply);
               } else {
-                updateBackground(() => ({
+                updateBackground((bg) => ({
+                  messages: streamedReplies.size ? finishReplies(bg.messages) : bg.messages,
                   toolStatus: null,
                   isLoading: false,
                   error: null,
@@ -613,6 +622,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
                 }));
               }
               return;
+            }
             case "error": {
               const turnError = event.failure ? new ChatTurnError(event.failure) : new Error(event.message);
               if (!assistantResponseStarted && !event.failure) {
