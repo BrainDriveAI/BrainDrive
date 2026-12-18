@@ -143,6 +143,39 @@ jobs:
       - name: Build
         run: npm run build
 
+  macos-staging:
+    name: macOS staging
+    runs-on: macos-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: builds/typescript
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            builds/typescript/package-lock.json
+            builds/typescript/client_web/package-lock.json
+            builds/mcp_release/package-lock.json
+
+      - name: Install locked dependencies
+        run: |
+          npm ci
+          npm --prefix client_web ci
+          npm --prefix ../mcp_release ci
+
+      - name: Build and verify the staged runtime
+        run: |
+          npm run desktop:preflight
+          npm run desktop:build:frontend
+          npm run desktop:stage-runtime
+
   docker-smoke:
     name: Docker smoke
     runs-on: ubuntu-latest

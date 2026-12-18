@@ -33,6 +33,8 @@ During `desktop:dev`, the before-dev hook creates the ignored `desktop-runtime/`
 
 macOS release staging builds a checksum-pinned Git source archive with the macOS SDK and bundles Git, its HTTP helpers, templates, and license and source files under `desktop-runtime/git/`. The release signing step covers the bundled executables. The supervisor checks the bundle before launching local services and passes its absolute Git path to the gateway and MCP processes. A failed startup presents **Retry** before any account screen. Retrying rechecks the runtime and account state.
 
+The Git build disables Git's optional Rust components. Staging verifies that the bundled Git can initialize a scratch repository, commit a file, and read it back with only the bundled Git directory on `PATH`. The macOS staging CI job runs the same build hook used for packaging.
+
 ## Commands
 
 Run from `builds/typescript/`:
