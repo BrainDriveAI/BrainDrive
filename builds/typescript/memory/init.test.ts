@@ -46,6 +46,16 @@ describe("memory init project scaffolding", () => {
       expect(bundled).not.toMatch(/run-(interview|planning|journal)\.md|-user\.md/u);
       expect(bundled).toContain("the first acknowledgment covers later unsolicited details added to that same entry");
 
+      const previous = bundled.replace(
+        /^Read `me\/pages\.md` with `memory_read` to identify[^\n]+\n\nCompare the duration[^\n]+\n\n/mu,
+        "You see the owner's whole system. Read other project `AGENT.md` files for awareness. Read another project's full spec only when the current conversation makes that connection relevant. Make connections naturally, and never ask for information already present in the files.\n\n",
+      );
+      expect(previous).not.toBe(bundled);
+      await writeFile(rootAgent, previous);
+      const refreshed = await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });
+      expect(refreshed.updated).toContain("AGENT.md");
+      await expect(readFile(rootAgent, "utf8")).resolves.toBe(bundled);
+
       const customized = `${bundled}\nI prefer shorter answers.\n`;
       await writeFile(rootAgent, customized);
       const preserved = await initializeMemoryLayout(rootDir, memoryRoot, { seedStarterSkills: false });

@@ -103,11 +103,14 @@ async function appendProfileFact(context: ToolContext, input: Record<string, unk
   });
 }
 
-function applyExactEdits(text: string, edits: z.infer<typeof exactEdit>[]) {
-  const patches = edits.map(({ find, replace }) => {
+function applyExactEdits(text: string, edits: z.infer<typeof exactEdit>[], document: string) {
+  const patches = edits.map(({ find, replace }, index) => {
     const start = text.indexOf(find);
     if (start === -1 || start !== text.lastIndexOf(find) || find === replace) {
-      throw new ToolExecutionFailure("invalid_input", "Each requested change must match exactly one passage and change its wording.");
+      throw new ToolExecutionFailure(
+        "invalid_input",
+        `Edit ${index + 1} to ${document} could not be applied. Each requested change must match exactly one passage and change its wording. Reread ${document} and revise that edit.`,
+      );
     }
     return { start, end: start + find.length, replace };
   }).sort((first, second) => second.start - first.start);
@@ -250,8 +253,8 @@ async function saveFirstPlan(context: ToolContext, input: Record<string, unknown
       throw new ToolExecutionFailure("invalid_input", "This page already has a plan. Read the current files before proposing an update.");
     }
     const goalsContent = goals.before.toString("utf8");
-    const nextGoals = goals_edits.length ? applyExactEdits(goalsContent, goals_edits) : goalsContent;
-    const nextPlan = applyExactEdits(plan.before.toString("utf8"), plan_edits);
+    const nextGoals = goals_edits.length ? applyExactEdits(goalsContent, goals_edits, PAGE_WORK_FILES["spec.md"]) : goalsContent;
+    const nextPlan = applyExactEdits(plan.before.toString("utf8"), plan_edits, PAGE_WORK_FILES["plan.md"]);
     if (isBlankPageWork(nextGoals) || isBlankPageWork(nextPlan)) {
       throw new ToolExecutionFailure("invalid_input", "Finish the reviewed Goals and Plan and update their starter status before saving.");
     }
@@ -290,13 +293,13 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     if (!details.isFile() || details.nlink !== 1) throw new ToolExecutionFailure("invalid_input", "That page file is unavailable.");
     const before = await readExistingFile(target);
     if (!before) throw new ToolExecutionFailure("not_found", "That page file is unavailable.");
-    const next = Buffer.from(applyExactEdits(before.toString("utf8"), [{ find, replace }, ...additional_edits]));
+    const title = PAGE_WORK_FILES[name];
+    const next = Buffer.from(applyExactEdits(before.toString("utf8"), [{ find, replace }, ...additional_edits], title));
     const journalFile = path.join(path.dirname(target), "journal.md");
     const journal = await readPageJournal(journalFile);
     if (journal.status === "unreadable" || journal.status === "needs_repair") {
       throw new ToolExecutionFailure("execution_failed", "The page journal needs repair before this change can be saved. Use memory_repair_page_journal.");
     }
-    const title = PAGE_WORK_FILES[name];
     const currentJournal = "content" in journal ? journal.content : "";
     const journalStructure = /(?:^|\n)(?:## |<!-- New entries go directly below this line)/u;
     if (journal_correction && (journalStructure.test(journal_correction.find) || journalStructure.test(journal_correction.replace))) {
@@ -515,7 +518,7 @@ export function pageWorkTools(): ToolDefinition[] {
           },
           plan_edits: {
             type: "array", minItems: 1, maxItems: maxAdditionalEdits,
-            description: "Disjoint exact edits to Your Plan, including any starter status, date and changelog changes.",
+            description: "Disjoint exact edits to Your Plan, including any starter status, date and changelog changes. For timed actions with an owner-stated time limit, include a separate Available time line with the total, scope and exclusivity, alongside the action's duration.",
             items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" } },
               required: ["find", "replace"], additionalProperties: false },
           },
