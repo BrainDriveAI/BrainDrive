@@ -70,7 +70,7 @@ import { exportMemoryDownload } from "../memory/export.js";
 import { readYourPages } from "../memory/your-pages.js";
 import { createPromptAuditRecorder } from "../memory/prompt-audit-store.js";
 import { restoreMemoryBackup } from "../memory/backup-restore.js";
-import { importMigrationArchive } from "../memory/migration.js";
+import { findMigrationRecovery, importMigrationArchive } from "../memory/migration.js";
 import { resolveMemoryPath } from "../memory/paths.js";
 import {
   createSupportBundle,
@@ -3784,9 +3784,38 @@ export async function buildServer(rootDir = process.cwd()) {
     return reply.send(download.stream);
   });
 
-  app.post("/migration/import", async (request, reply) => {
+  app.get("/migration/recovery", async (request, reply) => {
     authorize(request.authContext, "memory_access");
     authorize(request.authContext, "administration");
+    reply.header("cache-control", "no-store");
+    return { available: Boolean(await findMigrationRecovery(runtimeConfig.memory_root)) };
+  });
+
+  app.get("/migration/recovery/download", async (request, reply) => {
+    authorize(request.authContext, "memory_access");
+    authorize(request.authContext, "administration");
+    const recovery = await findMigrationRecovery(runtimeConfig.memory_root);
+    if (!recovery) return reply.code(404).send({ error: "There is no pre-import recovery copy yet." });
+    let archive: Awaited<ReturnType<typeof openFile>>;
+    try {
+      archive = await openFile(recovery.archivePath, "r");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return reply.code(404).send({ error: "The recovery copy changed. Reopen Migrate and try again." });
+    }
+    reply.header("cache-control", "no-store");
+    reply.header("content-type", "application/gzip");
+    reply.header("content-disposition", `attachment; filename="${recovery.fileName}"`);
+    return reply.send(archive.createReadStream());
+  });
+
+  app.post<{ Querystring: { confirm?: string } }>("/migration/import", async (request, reply) => {
+    authorize(request.authContext, "memory_access");
+    authorize(request.authContext, "administration");
+
+    if (request.query.confirm !== "replace-memory") {
+      return reply.code(400).send({ error: "Confirm that you want to replace your current Memory before importing." });
+    }
 
     const contentType = String(request.headers["content-type"] ?? "").toLowerCase();
     const acceptsImport =
@@ -3816,6 +3845,7 @@ export async function buildServer(rootDir = process.cwd()) {
         memoryRoot: runtimeConfig.memory_root,
         secretsPaths: resolveSecretsPaths(),
         validateMemory: (stagedRoot) => prepareRestoredExperts(stagedRoot, bundledExperts, Boolean(bundledExperts)),
+        preserveRecovery: true,
       });
       experts.invalidateReviews();
       authState = await ensureAuthState(runtimeConfig.memory_root, { mode: runtimeConfig.auth_mode });

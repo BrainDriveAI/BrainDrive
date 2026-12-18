@@ -200,7 +200,7 @@ The relative commands in this section use `installer/docker/` as their working d
   - `BRAINDRIVE_APP_REF=ghcr.io/braindriveai/braindrive-app@sha256:<digest> BRAINDRIVE_EDGE_REF=ghcr.io/braindriveai/braindrive-edge@sha256:<digest> ./scripts/upgrade.sh`
 - Backup: `./scripts/backup.sh`
 - Migration export (same method as app UI): `./scripts/migration-export.sh [output-file] [base-url]`
-- Migration import (same method as app UI): `./scripts/migration-import.sh <archive-file> [base-url]`
+- Migration import (replaces current Memory): `./scripts/migration-import.sh --replace-memory <archive-file> [base-url]`
 - Migration smoke test (export + import roundtrip): `./scripts/migration-smoke.sh [dev|local|prod] [base-url]`
 - Support bundle (logs + metadata + audit JSONL): `./scripts/support-bundle.sh [local|prod|dev] [24h]`
 - Restore:
@@ -228,7 +228,7 @@ The relative commands in this section use `installer/docker/` as their working d
   - Migration export (same method as app UI):
     - `./scripts/migration-export.ps1 -Mode dev`
   - Migration import (same method as app UI):
-    - `./scripts/migration-import.ps1 -ArchiveFile <archive-file> -Mode dev`
+    - `./scripts/migration-import.ps1 -ArchiveFile <archive-file> -Mode dev -ReplaceMemory`
   - Migration smoke test:
     - `./scripts/migration-smoke.ps1 -Mode dev`
   - Support bundle (logs + metadata + audit JSONL):

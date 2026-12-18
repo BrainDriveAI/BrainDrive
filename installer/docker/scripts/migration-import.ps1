@@ -3,10 +3,15 @@ param(
   [string]$ArchiveFile,
   [string]$BaseUrl = "",
   [ValidateSet("dev", "local", "prod")]
-  [string]$Mode = "local"
+  [string]$Mode = "local",
+  [switch]$ReplaceMemory
 )
 
 $ErrorActionPreference = "Stop"
+
+if (-not $ReplaceMemory) {
+  throw "Import replaces current Memory, including work added since the export. Pass -ReplaceMemory to confirm."
+}
 
 if (-not (Test-Path $ArchiveFile)) {
   throw "Migration archive not found: $ArchiveFile"
@@ -51,5 +56,5 @@ if (-not [string]::IsNullOrWhiteSpace($accessToken)) {
 
 $resolvedArchive = (Resolve-Path -LiteralPath $ArchiveFile).ProviderPath
 $bytes = [System.IO.File]::ReadAllBytes($resolvedArchive)
-$response = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/migration/import" -Headers $headers -Body $bytes
+$response = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/migration/import?confirm=replace-memory" -Headers $headers -Body $bytes
 $response | ConvertTo-Json -Depth 8
