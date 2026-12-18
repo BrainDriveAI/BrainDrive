@@ -235,7 +235,9 @@ function ExpertFiles({ page, files, loading, failed, openFile, onFilesChanged, o
   if (loading) return <p role="status">Loading your files…</p>;
   if (failed) return <p role="alert">Your files couldn’t be loaded. Reopen this page to try again.</p>;
 
+  const goalsConflict = files.some(({ name }) => name === "goals.md") && files.some(({ name }) => name === "spec.md");
   const shortcuts = new Map([
+    ["goals.md", "What you want to achieve"],
     ["spec.md", "What you want to achieve"],
     ["plan.md", "Your approach and next steps"],
     ["journal.md", "Notes and progress over time"],
@@ -243,13 +245,18 @@ function ExpertFiles({ page, files, loading, failed, openFile, onFilesChanged, o
   const shortcutFiles = [...shortcuts.keys()].flatMap((name) => files.filter((file) => file.name === name));
   const work = files.filter((file) => !shortcuts.has(file.name) && file.name !== "AGENT.md");
   function fileRow(file: ProjectFile): FileRow {
+    const conflictingGoal = goalsConflict && (file.name === "goals.md" || file.name === "spec.md");
     return {
-      path: file.path, label: sidebarFileLabel(file, page.id), description: shortcuts.get(file.name), savedAt: file.last_saved_at,
+      path: file.path, label: conflictingGoal ? file.name : sidebarFileLabel(file, page.id),
+      description: conflictingGoal ? undefined : shortcuts.get(file.name), savedAt: file.last_saved_at,
       open: () => openFile(file),
     };
   }
   return <>
     {shortcutFiles.length ? <section aria-label="Goals, Plan and Journal">
+      {goalsConflict ? <p role="alert" className="mb-3 rounded-lg border border-bd-amber/40 p-3 text-sm text-bd-text-primary">
+        This page has both goals.md and spec.md. Review both files. BrainDrive will wait to update Your Goals until the duplicate is resolved.
+      </p> : null}
       <FileList rows={shortcutFiles.map(fileRow)} />
     </section> : null}
     <ContentSection title="Your work" action={page.expertInstanceId && !addingFile ? (
@@ -658,7 +665,7 @@ function humanize(name: string): string {
 
 function packageFileLabel(path: string): string {
   const fileName = path.split("/").at(-1) ?? path;
-  if (fileName === "spec.md") return "Goals template";
+  if (fileName === "goals.md" || fileName === "spec.md") return "Goals template";
   if (fileName === "plan.md") return "Plan template";
   if (fileName === "journal.md") return "Journal template";
   return humanize(fileName.replace(/\.md$/iu, ""));

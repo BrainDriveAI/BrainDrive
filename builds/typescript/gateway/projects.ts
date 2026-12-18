@@ -9,7 +9,7 @@ import { scaffoldProjectFiles } from "../memory/init.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../memory/paths.js";
 import { applyFileRestore, prepareFileRestore, type FileRestore } from "../memory/history.js";
 import { deleteWorkPath, readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
-import { PAGE_WORK_FILES, refreshYourPages } from "../memory/your-pages.js";
+import { isGoalsFile, PAGE_WORK_FILES, refreshYourPages, resolveExpertGoals } from "../memory/your-pages.js";
 import {
   ROOT_AGENT_CANONICAL_ID,
   ROOT_AGENT_DISPLAY_NAME,
@@ -236,7 +236,8 @@ export class GatewayProjectService {
       throw new Error("Invalid path");
     }
 
-    return readFile(resolvedPath, "utf8");
+    const file = project.expert_instance_id ? await this.resolvePageGoalsAlias(project.id, resolvedPath) : resolvedPath;
+    return readFile(file, "utf8");
   }
 
   async writeProjectFile(projectId: string, requestedPath: string, content: string, expectedRevision?: string): Promise<boolean> {
@@ -253,23 +254,32 @@ export class GatewayProjectService {
       }
 
       return this.changeWorkFile(resolvedPath, async () => {
-        const current = await readExistingFile(resolvedPath);
+        const file = project.expert_instance_id ? await this.resolvePageGoalsAlias(project.id, resolvedPath) : resolvedPath;
+        const current = await readExistingFile(file);
         if (expectedRevision !== undefined && (!current || expectedRevision !== projectFileRevision(current.toString("utf8")))) {
           throw new ExpertPageFileError(409, "The saved file changed while you were editing.", "file_conflict");
         }
         const next = Buffer.from(content, "utf8");
-        const previousStat = current ? await stat(resolvedPath) : undefined;
-        await writeMemoryFileAtomically(resolvedPath, next, {
+        const previousStat = current ? await stat(file) : undefined;
+        await writeMemoryFileAtomically(file, next, {
           exclusive: current === null, mode: previousStat && (previousStat.mode & 0o777),
         });
-        const relativePath = toMemoryRelativePath(this.memoryRoot, resolvedPath);
-        await recordWorkFileChange(this.memoryRoot, resolvedPath, current, next, `Update ${relativePath} via UI`, previousStat);
-        if (project.expert_instance_id && Object.hasOwn(PAGE_WORK_FILES, path.basename(resolvedPath))) {
+        const relativePath = toMemoryRelativePath(this.memoryRoot, file);
+        await recordWorkFileChange(this.memoryRoot, file, current, next, `Update ${relativePath} via UI`, previousStat);
+        if (project.expert_instance_id && Object.hasOwn(PAGE_WORK_FILES, path.relative(this.projectRootPath(project.id), file))) {
           await refreshYourPages(this.memoryRoot);
         }
         return true;
       }, Boolean(project.expert_instance_id));
     });
+  }
+
+  private async resolvePageGoalsAlias(projectId: string, file: string) {
+    if (!isGoalsFile(path.relative(this.projectRootPath(projectId), file))) return file;
+    const goals = await resolveExpertGoals(this.memoryRoot, projectId);
+    if (goals.status === "unavailable") throw new ExpertPageFileError(400, "Your Goals is unavailable.");
+    // Explicit file operations let the owner inspect either file when there is a conflict.
+    return goals.status === "conflict" ? file : path.join(path.dirname(file), goals.name);
   }
 
   async createExpertWorkFile(projectId: string, name: string, content: string): Promise<GatewayProjectFile> {
@@ -331,7 +341,7 @@ export class GatewayProjectService {
 
   async expertPageFileHistory(projectId: string, requestedPath: string, version?: string) {
     await this.pendingChange;
-    const file = await this.expertPageFile(projectId, requestedPath);
+    const file = await this.expertPageFile(projectId, requestedPath, false, true);
     const physicalRoot = await realpath(this.memoryRoot);
     const logicalFile = path.join(this.memoryRoot, path.relative(physicalRoot, file));
     const history = await historyForPath(this.memoryRoot, logicalFile);
@@ -374,7 +384,7 @@ export class GatewayProjectService {
       if (owningPage !== projectId || PAGE_STEERING_FILE.test(canonical)) {
         throw new ExpertPageFileError(400, "Choose a work file on this Expert page. Use Your Agent for protected files.");
       }
-      return this.expertPageFile(projectId, canonical);
+      return this.expertPageFile(projectId, canonical, false, true);
     }
 
     // Your Agent can restore owner files even when their former page is absent
@@ -410,15 +420,16 @@ export class GatewayProjectService {
     return root;
   }
 
-  private async expertPageFile(projectId: string, requestedPath: string, workOnly = false): Promise<string> {
+  private async expertPageFile(projectId: string, requestedPath: string, workOnly = false, goalsAlias = false): Promise<string> {
     const root = await this.expertPageRoot(projectId);
     const candidate = this.resolveProjectScopedPath(projectId, requestedPath);
     if (!candidate) throw new ExpertPageFileError(400, "This file is outside the page.");
     const relative = path.relative(this.projectRootPath(projectId), candidate).split(path.sep).join("/");
-    if (workOnly && (/^(?:spec|plan|journal)\.md$/iu.test(relative) || PAGE_STEERING_FILE.test(relative))) {
+    if (workOnly && (/^(?:goals|spec|plan|journal)\.md$/iu.test(relative) || PAGE_STEERING_FILE.test(relative))) {
       throw new ExpertPageFileError(400, "This page file is protected.");
     }
-    const file = path.join(root, relative);
+    const target = goalsAlias ? await this.resolvePageGoalsAlias(projectId, candidate) : candidate;
+    const file = path.join(root, path.relative(this.projectRootPath(projectId), target));
     const info = await lstat(file).catch(() => null);
     if (!info?.isFile() || info.nlink !== 1 || await realpath(file) !== file) {
       throw new ExpertPageFileError(404, "This page file is unavailable.");

@@ -28,6 +28,19 @@ import { refreshYourPages } from "../memory/your-pages.js";
 import { GatewayProjectService, type GatewayProject } from "./projects.js";
 
 const transactionFolder = "preferences/expert-transactions";
+// Exact file-content digests of the pre-rename beta packages and the updated
+// staged Finance revision. A name or version claim alone never grants trust.
+const compatibleBrainDriveExpertDigests = new Set([
+  "711861ab8ec3555b726f37353820cde15a326e6f515d135f04b514aa2b95dfdf", // Career 1.0.16
+  "59ff3737f7fc4bc6f8c71c4753b633fc7ea7019dbfe45d6b1af975895091eed9", // Career 1.0.17
+  "758674245d0ce42a9070a27d4bf0711d83e513766c98bab8cd8d5f8fac1cec7d", // Finance 1.0.37
+  "d168612fd5f505a3519a75db3e8ca0702a098d031c4a96232c8ce6e96e669924", // Finance 1.0.38-goals.1
+  "ac2d6d6baa02a26cd4f8b3bb94b37e3ee6372782d3b1ca39d334a76c252667a4", // Finance 1.0.43
+  "658592be9ccb4edb81b3319ceef3b33b4f244c3d7f67f212ca9608a74194ff24", // Fitness 1.0.15
+  "30ba9cb0c60208ee646a1d97921880784f83ac6052fd4e6981df2293c5dbfacd", // Fitness 1.0.16
+  "03dce2cb42f98b19b994afd4206a14d1bdd48fb801c06800849bba2857730d4b", // Relationships 1.0.11
+  "315f34268b4c104566a7534e7e06442e403f2e5c8273e36216d8123ae28a9e81", // Start a Business 1.0.14
+]);
 const previousPageGuidanceDigests = [
   "418516f4e66561c18d954e04a1a42435c3eee1ead4b018f2a02c303fbaa1d0ca",
   "61e1e56ea149e7b48e012cc1d5e30c62f31c12f2171230a1e85648c4ed9fc929",
@@ -43,6 +56,7 @@ const previousPageGuidanceDigests = [
   "a9e2f37d3e4e411cfc22656000a279d1e1c35dcec4e47794346615b41b37b17a", // 26.12.14
   "e9767195a20e3cf05d82e04e5efacdacca3ed9ad3645b9dfc68547beb3a5598c",
   "b4490389cbc5becee789680aa338a1f64a7d41d7b79dc8ec8162ae357c376558",
+  "e05432b5d2ca963e259c713eded342137a496cbb81e45b85afa0cd9087a24d9f",
 ];
 const previousSkillGuidanceDigests = [
   "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31",
@@ -60,7 +74,7 @@ const installRecordSchema = z.object({
 type InstallRecord = z.infer<typeof installRecordSchema>;
 export type InstallSource = "forum" | "elsewhere";
 const blankPageFiles = [
-  ["spec.md", "# Your Goals\n"],
+  ["goals.md", "# Your Goals\n"],
   ["plan.md", "# Your Plan\n"],
   ["journal.md", `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n`],
 ] as const;
@@ -78,7 +92,8 @@ export type ExpertCreationDraft = ExpertSkillDraft & {
 export function expertStartingFiles(expert: ExpertPackage): PageFiles {
   return blankPageFiles.map(([name, blank]) => {
     const asset = `skills/${expert.manifest.name}/assets/${name}`;
-    const template = expert.files.find((file) => file.path === asset)?.content;
+    const template = expert.files.find((file) => file.path === asset)?.content
+      ?? (name === "goals.md" ? expert.files.find((file) => file.path === `skills/${expert.manifest.name}/assets/spec.md`)?.content : undefined);
     if (!template?.trim()) return [name, blank];
     return [name, name === "journal.md" ? restoreJournalAnchor(template) : template];
   });
@@ -324,6 +339,7 @@ export class GatewayExpertService {
         "4535ac0a60db223cb2a799012fbd5c5a2a8f01f2a74c0691313711caffc6d36c",
         "2c348db87c6f4e5e85790eca4fef894ba8c97eabca2028ef6674f3fd3696eedf",
         "dd8a65837977e1944f6003c35d7f7a09524b1842f1476d10ecfc76d1cb94937f",
+        "a2499b44b68065e955750df98242f39044101da1a23c72ce141301b1cdf122b0",
       ]);
       const setup = await provisionDefaultExperts(this.memoryRoot, {
         fresh,
@@ -392,9 +408,11 @@ export class GatewayExpertService {
     const review = { ...expert, starting_files, page_name: name, source };
     if (expert.manifest.author?.name?.normalize("NFKC").trim().toLowerCase() === "braindrive") {
       const shipped = this.bundledExperts?.packages.get(expert.manifest.name)?.files;
-      if (shipped?.length !== expert.files.length || !expert.files.every((file, index) =>
+      const matchesBundle = shipped?.length === expert.files.length && expert.files.every((file, index) =>
         file.path === shipped[index]?.path && file.content === shipped[index]?.content
-      )) {
+      );
+      const digest = createHash("sha256").update(JSON.stringify(expert.files.map(({ path, content }) => [path, content]))).digest("hex");
+      if (!matchesBundle && !compatibleBrainDriveExpertDigests.has(digest)) {
         return { ...review, install_blocked: true, review_token: null } as const;
       }
     }
@@ -405,7 +423,7 @@ export class GatewayExpertService {
     return this.change(async () => {
       const review = await this.reviewInstall(pageId, archive, source);
       if (review.install_blocked) {
-        throw new ExpertPackageError("This file claims BrainDrive as its creator but does not match a bundled Expert.");
+        throw new ExpertPackageError("This file claims BrainDrive as its creator but does not match a recognized BrainDrive Expert.");
       }
       this.verifyToken(token, review.review_token);
       return this.finish(pageId, review.page_name, review.files, "installed", undefined, expertStartingFiles(review));
@@ -446,7 +464,7 @@ export class GatewayExpertService {
       }
       requirePortableExpertFiles(expert.files, Boolean(review));
       const workFiles: PageFiles = expertStartingFiles(expert).map(([file, content]) => {
-        if (file === "spec.md" && work?.goal) return [file, `${content.trimEnd()}\n\n${work.goal}\n`];
+        if (file === "goals.md" && work?.goal) return [file, `${content.trimEnd()}\n\n${work.goal}\n`];
         if (file === "plan.md" && work?.first_step) return [file, `${content.trimEnd()}\n\n${work.first_step}\n`];
         if (file === "journal.md" && work?.journal) {
           const entry = `## ${localDate} - First save\n\n- Entry: ${work.journal}`;
@@ -810,7 +828,7 @@ export class GatewayExpertService {
   private async removeUncommittedInstall(pageId: string, instanceId: string): Promise<void> {
     await rm(resolveMemoryPath(this.memoryRoot, `plugins/${instanceId}`), { recursive: true, force: true });
     const directory = resolveMemoryPath(this.memoryRoot, `documents/${pageId}`);
-    const files = new Set<string>(["AGENT.md", ...blankPageFiles.map(([fileName]) => fileName)]);
+    const files = new Set<string>(["AGENT.md", "spec.md", ...blankPageFiles.map(([fileName]) => fileName)]);
     const entries = await readdir(directory).catch((error: unknown) => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;

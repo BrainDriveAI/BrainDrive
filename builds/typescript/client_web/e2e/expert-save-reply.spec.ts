@@ -50,7 +50,7 @@ test("keeps a named Expert reply as private page work", async ({ page, isMobile 
   const headers = authorization ? { authorization } : {};
 
   async function snapshot() {
-    const files = await Promise.all(["spec.md", "plan.md", "journal.md"].map(async (name) => {
+    const files = await Promise.all(["goals.md", "plan.md", "journal.md"].map(async (name) => {
       const url = new URL(`/api/projects/${pageId}/file-content`, gateway);
       url.searchParams.set("path", `documents/${pageId}/${name}`);
       const response = await page.request.get(url.href, { headers });

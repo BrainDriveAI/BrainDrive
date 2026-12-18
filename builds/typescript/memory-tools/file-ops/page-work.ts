@@ -11,7 +11,7 @@ import { writeMemoryFileAtomically } from "../../memory/expert-setup.js";
 import { correctJournalEntry, extendJournalEntry, PAGE_JOURNAL_ANCHOR, prependJournalEntry, preservesStartingSnapshots, readJournalPage, readPageJournal, repairReadableJournal, STARTING_SNAPSHOT_EDIT_MESSAGE, type JournalPageOptions } from "../../memory/page-journal.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../../memory/paths.js";
 import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../../memory/work-file-history.js";
-import { activePageFile, activePageWorkFile, findActiveExpertPages, PAGE_WORK_FILES, refreshYourPages } from "../../memory/your-pages.js";
+import { activePageFile, activePageWorkFile, findActiveExpertPages, GOALS_FILE, GOALS_FILE_CONFLICT, isGoalsFile, LEGACY_GOALS_FILE, PAGE_WORK_FILES, refreshYourPages, resolveExpertGoals } from "../../memory/your-pages.js";
 import { ToolExecutionFailure, toToolFailure } from "../../tool-error.js";
 
 const maxSentenceLength = 500;
@@ -169,7 +169,9 @@ export function pagePlanDraft(toolName: string, input: Record<string, unknown>):
 export async function readPagePlanRevision(memoryRoot: string, pageId: string): Promise<string> {
   const root = await realpath(memoryRoot);
   const folder = path.join(root, "documents", firstPlanPayload.shape.page_id.parse(pageId));
-  const files = await Promise.all(Object.keys(PAGE_WORK_FILES).map(async (name) => {
+  const goals = await resolveExpertGoals(root, pageId);
+  const goalsFiles = goals.status === "conflict" ? [LEGACY_GOALS_FILE, GOALS_FILE] : [goals.name];
+  const files = await Promise.all([...goalsFiles, "plan.md", "journal.md"].map(async (name) => {
     const file = path.join(folder, name);
     const details = await lstat(file).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
@@ -182,7 +184,9 @@ export async function readPagePlanRevision(memoryRoot: string, pageId: string): 
     const bytes = await readExistingFile(file);
     return bytes && createHash("sha256").update(bytes).digest("hex");
   }));
-  return createHash("sha256").update(JSON.stringify(files)).digest("hex");
+  // Keep pending recovery fingerprints valid for pages still using the legacy path.
+  const revision = goalsFiles[0] === LEGACY_GOALS_FILE && goalsFiles.length === 1 ? files : { goalsFiles, files };
+  return createHash("sha256").update(JSON.stringify(revision)).digest("hex");
 }
 
 async function checkPagePlanRevision(context: ToolContext, pageId: string): Promise<void> {
@@ -204,13 +208,17 @@ async function saveFirstPlan(context: ToolContext, input: Record<string, unknown
   const { page_id, goals_edits = [], plan_edits, starting_point, first_action } = parsed.data;
   const { memoryRoot, paaAuthContext, authService, correlationId } = context;
   const folder = `documents/${page_id}`;
-  const paths = { goals: `${folder}/spec.md`, plan: `${folder}/plan.md`, journal: `${folder}/journal.md` };
-  const planFile = resolveMemoryPath(memoryRoot, paths.plan);
+  const planFile = resolveMemoryPath(memoryRoot, `${folder}/plan.md`);
 
   return withWorkFileLock(memoryRoot, planFile, async () => {
     if (!await activePageWorkFile(memoryRoot, planFile)) {
       throw new ToolExecutionFailure("invalid_input", "Choose an active Expert page for the first plan.");
     }
+    const goalsFile = await resolveExpertGoals(memoryRoot, page_id);
+    if (goalsFile.status !== "ready") {
+      throw new ToolExecutionFailure("invalid_input", goalsFile.status === "conflict" ? GOALS_FILE_CONFLICT : "Your Goals is unavailable for this first plan.");
+    }
+    const paths = { goals: `${folder}/${goalsFile.name}`, plan: `${folder}/plan.md`, journal: `${folder}/journal.md` };
     if (!paaAuthContext || !authService) {
       throw new ToolExecutionFailure("permission_denied", "Authorization for this first plan is unavailable.", false);
     }
@@ -254,7 +262,7 @@ async function saveFirstPlan(context: ToolContext, input: Record<string, unknown
       throw new ToolExecutionFailure("invalid_input", "This page already has a plan. Read the current files before proposing an update.");
     }
     const goalsContent = goals.before.toString("utf8");
-    const nextGoals = goals_edits.length ? applyExactEdits(goalsContent, goals_edits, PAGE_WORK_FILES["spec.md"]) : goalsContent;
+    const nextGoals = goals_edits.length ? applyExactEdits(goalsContent, goals_edits, PAGE_WORK_FILES[GOALS_FILE]) : goalsContent;
     const nextPlan = applyExactEdits(plan.before.toString("utf8"), plan_edits, PAGE_WORK_FILES["plan.md"]);
     if (isBlankPageWork(nextGoals) || isBlankPageWork(nextPlan)) {
       throw new ToolExecutionFailure("invalid_input", "Finish the reviewed Goals and Plan and update their starter status before saving.");
@@ -277,17 +285,26 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
   const { memoryRoot } = context;
   const { path: _filePath, ...fields } = input;
   const parsed = changePayload.safeParse(fields);
-  const name = path.basename(file);
-  if (!parsed.success || (name !== "spec.md" && name !== "plan.md")) {
+  const requestedName = path.basename(file);
+  if (!parsed.success || (!isGoalsFile(requestedName) && requestedName !== "plan.md")) {
     throw new ToolExecutionFailure("invalid_input", "Choose Goals or Plan and include an exact edit, a change and a reason.");
   }
   const page = await activePageWorkFile(memoryRoot, file);
   if (!page) throw new ToolExecutionFailure("invalid_input", "Choose Goals or Plan on an active Expert page.");
   const { find, replace, change, reason, journal_correction, additional_edits = [] } = parsed.data;
   return withWorkFileLock(memoryRoot, file, async () => {
-    if (name === "plan.md") await checkPagePlanRevision(context, page.id);
+    let name: keyof typeof PAGE_WORK_FILES = "plan.md";
+    if (isGoalsFile(requestedName)) {
+      const goals = await resolveExpertGoals(memoryRoot, page.id);
+      if (goals.status !== "ready") {
+        throw new ToolExecutionFailure("invalid_input", goals.status === "conflict" ? GOALS_FILE_CONFLICT : "Your Goals is unavailable.");
+      }
+      name = goals.name;
+    } else {
+      await checkPagePlanRevision(context, page.id);
+    }
     const root = await realpath(memoryRoot);
-    const relative = toMemoryRelativePath(memoryRoot, file);
+    const relative = toMemoryRelativePath(memoryRoot, path.join(path.dirname(file), name));
     const target = path.join(root, relative);
     if (await realpath(target) !== target) throw new ToolExecutionFailure("invalid_input", "That page file is unavailable.");
     const details = await lstat(target);
@@ -625,7 +642,7 @@ export function pageWorkTools(): ToolDefinition[] {
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string", description: "Exact Memory path for this page's spec.md or plan.md." },
+          path: { type: "string", description: "Exact Memory path returned for this page's Goals or Plan." },
           find: { type: "string", description: "One exact passage from the current file." },
           replace: { type: "string" },
           additional_edits: {

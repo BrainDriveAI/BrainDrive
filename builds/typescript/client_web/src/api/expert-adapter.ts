@@ -47,7 +47,7 @@ export type ExpertInstallReview = {
   sha256: string;
   page_name: string;
   source: InstallSource;
-  starting_files?: ("spec.md" | "plan.md" | "journal.md")[];
+  starting_files?: ("goals.md" | "spec.md" | "plan.md" | "journal.md")[];
 } & ({ install_blocked: true; review_token: null } | { install_blocked: false; review_token: string });
 export type ExpertSettings = {
   journal_status?: "ok" | "needs_repair" | "missing" | "unreadable";
