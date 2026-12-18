@@ -72,6 +72,20 @@ describe("Phase 1 Expert package workflow", () => {
     expect(history.some(({ message }) => message === "Keep the original legacy goal")).toBe(true);
   });
 
+  it("recreates a missing Goals file under the canonical name when an older instruction writes spec.md", async () => {
+    const { id } = await projects.createBlankExpertPage();
+    await experts.create(id, "Notebook", "Organize notes", "Use the owner's observations.");
+    const folder = `documents/${id}`;
+    await rm(path.join(memoryRoot, folder, "goals.md"));
+    const { fileOpsTools } = await import("../memory-tools/file-ops/server.js");
+    const write = fileOpsTools().find((tool) => tool.name === "memory_write")!;
+    const auth = { permissions: { memory_access: true } } as AuthContext;
+    const content = "# Your Goals\n\nReview my notes every Friday.\n";
+    await write.execute({ memoryRoot, auth, correlationId: "missing-goals" }, { path: `${folder}/spec.md`, content });
+    await expect(readFile(path.join(memoryRoot, folder, "goals.md"), "utf8")).resolves.toBe(content);
+    await expect(readFile(path.join(memoryRoot, folder, "spec.md"))).rejects.toHaveProperty("code", "ENOENT");
+  });
+
   it("reports an ambiguous Goals file in Expert context and refuses to update either Goals file", async () => {
     const { id } = await projects.createBlankExpertPage();
     await experts.create(id, "Two drafts", "Compare goal drafts", "Ask which draft the owner wants to use.");

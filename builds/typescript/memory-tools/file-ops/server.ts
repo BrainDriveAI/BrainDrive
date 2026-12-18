@@ -25,7 +25,8 @@ export async function expertGoalsTarget(memoryRoot: string, file: string, mode: 
   const goals = await resolveExpertGoals(memoryRoot, page.id);
   if (goals.status === "unavailable") throw new ToolExecutionFailure("invalid_input", "Your Goals is unavailable.");
   if (goals.status === "conflict" && mode !== "read") throw new ToolExecutionFailure("invalid_input", GOALS_FILE_CONFLICT);
-  return goals.status === "ready" && mode !== "delete" ? path.join(path.dirname(file), goals.name) : file;
+  if (mode === "delete" || goals.status === "conflict" || (mode === "read" && goals.status === "missing")) return file;
+  return path.join(path.dirname(file), goals.name);
 }
 
 async function readTool(context: ToolContext, input: Record<string, unknown>): Promise<unknown> {

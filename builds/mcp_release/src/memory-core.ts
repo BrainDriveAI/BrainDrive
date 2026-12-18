@@ -158,8 +158,8 @@ async function resolveExpertGoalsTarget(memoryRoot: string, file: string, mode: 
     }
     return file;
   }
-  if (mode === "delete" || (!canonical && !legacy)) return file;
-  return path.join(folder, canonical ? "goals.md" : "spec.md");
+  if (mode === "delete" || (mode === "read" && !canonical && !legacy)) return file;
+  return path.join(folder, legacy ? "spec.md" : "goals.md");
 }
 
 export async function readMemoryFile(memoryRoot: string, requestedPath: string): Promise<{ path: string; content: string }> {

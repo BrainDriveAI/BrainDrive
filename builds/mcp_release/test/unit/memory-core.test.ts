@@ -23,8 +23,9 @@ describe("memory git checkpoints", () => {
       await writeFile(path.join(root, "documents/projects.json"), JSON.stringify([page, legacy].map((file) => ({
         id: path.basename(file), name: path.basename(file), expert_instance_id: "10000000-0000-4000-8000-000000000003",
       }))));
-      await writeMemoryFile(root, goal, "New goal\n");
-      await writeMemoryFile(root, `${legacy}/spec.md`, "Old goal\n");
+      await mkdir(path.join(root, legacy));
+      await writeFile(path.join(root, legacy, "spec.md"), "Old goal\n");
+      await expect(writeMemoryFile(root, oldGoal, "New goal\n")).resolves.toMatchObject({ path: path.join(root, goal) });
       await editMemoryFile(root, oldGoal, "New goal", "Updated goal");
       await editMemoryFile(root, `${legacy}/goals.md`, "Old goal", "Updated old goal");
       await expect(readMemoryFile(root, oldGoal)).resolves.toMatchObject({ content: "Updated goal\n", path: path.join(root, goal) });
