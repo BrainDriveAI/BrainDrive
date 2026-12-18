@@ -4067,7 +4067,7 @@ function YourAgentSection() {
 
               {isManagedOpen && (
                 <div className="border-t border-bd-border px-4 py-4">
-                  <pre className="max-h-[360px] overflow-auto rounded-lg border border-bd-border bg-bd-bg-secondary p-4 text-[12px] leading-5 text-bd-text-secondary">
+                  <pre className="max-h-[360px] overflow-y-auto whitespace-pre-wrap wrap-anywhere rounded-lg border border-bd-border bg-bd-bg-secondary p-4 text-[12px] leading-5 text-bd-text-secondary">
                     <code>{managedContent}</code>
                   </pre>
                 </div>
@@ -4078,7 +4078,7 @@ function YourAgentSection() {
                 <summary className="cursor-pointer text-sm font-semibold text-bd-text-heading">Advanced</summary>
                 <details className="mt-3 rounded-md border border-bd-border p-3">
                   <summary className="cursor-pointer font-mono text-xs text-bd-text-secondary">me/pages.md</summary>
-                  <pre className="mt-3 max-h-[360px] overflow-auto whitespace-pre-wrap rounded-md bg-bd-bg-secondary p-3 text-xs text-bd-text-secondary">
+                  <pre className="mt-3 max-h-[360px] overflow-y-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-bd-bg-secondary p-3 text-xs text-bd-text-secondary">
                     <code>{pagesIndex}</code>
                   </pre>
                 </details>
