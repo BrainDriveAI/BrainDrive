@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, FilePlus } from "lucide-react";
+import { ArrowDown } from "lucide-react";
 
 import type { Message, PageWorkSave } from "@/types/ui";
 import MarkdownContent from "@/components/markdown/MarkdownContent";
@@ -21,8 +21,6 @@ type MessageListProps = {
     streaming: boolean;
   };
   onOpenExpertSettings?: () => void;
-  onSaveReply?: (content: string) => void;
-  disableSaveReply?: boolean;
   revealExpertSave?: () => boolean;
   children?: ReactNode;
 };
@@ -89,8 +87,6 @@ export default function MessageList({
   showJumpButton = true,
   conversationScroll,
   onOpenExpertSettings,
-  onSaveReply,
-  disableSaveReply,
   revealExpertSave,
   children
 }: MessageListProps) {
@@ -226,12 +222,6 @@ export default function MessageList({
                 <div className="prose-bd max-w-full text-[15px] leading-7 text-bd-text-primary">
                   <MarkdownContent content={message.content} preserveLineBreaks />
                 </div>
-                {onSaveReply && !message.incomplete && message.content.trim() ? (
-                  <button type="button" disabled={disableSaveReply} onClick={() => onSaveReply(message.content)}
-                    className="mt-2 inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm text-bd-text-secondary hover:bg-bd-bg-hover hover:text-bd-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-bd-amber disabled:opacity-50">
-                    <FilePlus size={16} aria-hidden="true" /> Save to Your Files
-                  </button>
-                ) : null}
               </article>
             );
           }
