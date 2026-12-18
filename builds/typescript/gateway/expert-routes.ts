@@ -382,8 +382,8 @@ export async function registerExpertRoutes(
   app.post("/pages/:id/work-file", async (request, reply) => {
     const { id } = pageParams.parse(request.params);
     const { name, content } = z.object({ name: z.string().min(1).max(124), content: z.string().max(200_000) }).parse(request.body);
-    const file = await projects.createExpertWorkFile(id, name, content);
-    return reply.code(201).send({ ok: true, file });
+    await projects.createExpertWorkFile(id, name, content);
+    return reply.code(201).send({ ok: true });
   });
 
   app.delete("/pages/:id/work-file", async (request, reply) => {
@@ -399,13 +399,6 @@ export async function registerExpertRoutes(
     const { id } = pageParams.parse(request.params);
     const query = workFilePath.extend({ version: z.string().regex(/^[a-f0-9]{40}$/u).optional() }).parse(request.query);
     return projects.expertPageFileHistory(id, query.path, query.version);
-  });
-
-  app.post("/pages/:id/copy-reference", async (request, reply) => {
-    const { id } = pageParams.parse(request.params);
-    const file = workFilePath.extend({ content: z.string().max(256 * 1024) }).parse(request.body);
-    await experts.copyWorkFileAsReference(id, file.path, file.content);
-    return reply.code(204).send();
   });
 
   app.post("/pages/:id/export-review", async (request) => {

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import Fastify from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AuthContext, PaaAuthContext } from "../contracts.js";
@@ -17,7 +18,7 @@ import { exportMigrationArchive, importMigrationArchive } from "../memory/migrat
 import { PAGE_JOURNAL_ANCHOR } from "../memory/page-journal.js";
 import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { createExpertBuilderContextTool } from "../memory-tools/expert-builder-context.js";
-import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool } from "./expert-routes.js";
+import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
 import { GatewayProjectService, projectFileRevision } from "./projects.js";
 
@@ -636,27 +637,35 @@ describe("Phase 1 Expert package workflow", () => {
     expect((await experts.chatContext(page.id)).file.content).toBe(reviewed);
   });
 
-  it("copies reviewed work without replacing the original or exposing protected page files", async () => {
+  it("keeps work files private and preserves protection for Goals", async () => {
     const page = await projects.createBlankExpertPage();
     await experts.create(page.id, "Research", "Keep a list of findings", "Summarize relevant evidence.");
     const work = `documents/${page.id}/added/findings.md`;
     await projects.createExpertWorkFile(page.id, "findings.md", "First finding");
     await expect(projects.createExpertWorkFile(page.id, "findings.md", "Replacement")).rejects.toThrow(/already exists/);
-    await expect(experts.copyWorkFileAsReference(page.id, work, "Stale text")).rejects.toThrow(/changed/);
-    expect((await experts.reviewExport(page.id)).expert.files.some((file) => file.content === "First finding")).toBe(false);
 
-    await experts.copyWorkFileAsReference(page.id, work, "First finding");
-    await expect(experts.copyWorkFileAsReference(page.id, work, "First finding")).rejects.toThrow(/already has/);
+    const app = Fastify();
+    app.addHook("onRequest", async (request) => {
+      request.authContext = { permissions: { administration: true, memory_access: true } } as AuthContext;
+    });
+    try {
+      await app.register(registerExpertRoutes, { prefix: "/experts", experts, projects });
+      const response = await app.inject({
+        method: "POST", url: `/experts/pages/${page.id}/copy-reference`,
+        payload: { path: work, content: "First finding" },
+      });
+      expect(response.statusCode).toBe(404);
+    } finally {
+      await app.close();
+    }
+
     expect(await projects.readProjectFile(page.id, work)).toBe("First finding");
+    expect((await experts.reviewExport(page.id)).expert.files.some((file) => file.content === "First finding")).toBe(false);
     const revision = projectFileRevision("First finding");
     await expect(projects.deleteExpertWorkFile(page.id, `documents/${page.id}/spec.md`, revision)).rejects.toThrow(/protected/);
     await expect(projects.deleteExpertWorkFile(page.id, `documents/${page.id}/goals.md`, revision)).rejects.toThrow(/protected/);
     await projects.deleteExpertWorkFile(page.id, work, revision);
     expect((await projects.listProjectFiles(page.id))?.files.some((file) => file.path === work)).toBe(false);
-    expect((await experts.reviewExport(page.id)).expert.files).toContainEqual({
-      path: "skills/research/references/findings.md",
-      content: "First finding",
-    });
   });
 
   it("keeps named skills, references and templates available from an installed package", async () => {

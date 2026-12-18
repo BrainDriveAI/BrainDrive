@@ -706,26 +706,6 @@ export class GatewayExpertService {
     }
   }
 
-  async copyWorkFileAsReference(pageId: string, source: string, reviewedContent: string): Promise<void> {
-    return this.change(async () => {
-      const expert = await this.readSettings(pageId);
-      const content = await this.projects.readExpertWorkFile(pageId, source);
-      if (content !== reviewedContent) {
-        throw new ExpertPackageError("This file changed. Reopen it in Your Files and review the current text.");
-      }
-      const filename = path.posix.basename(source.trim().replace(/\\/gu, "/"));
-      const reference = path.posix.join(path.posix.dirname(expert.instructions_path), "references", filename);
-      if (expert.files.some((file) => file.path === reference)) {
-        throw new ExpertPackageError("This Expert already has a reference file with that name.");
-      }
-      validateExpertFiles([...expert.files, { path: reference, content }]);
-      requirePortableExpertFiles([{ path: reference, content }]);
-      const root = await this.packageRoot(expert.record.instance_id);
-      await writeMemoryFileAtomically(path.join(root, reference), content, { exclusive: true });
-      await commitMemoryChange(this.memoryRoot, `Copy ${filename} into Expert reference files`).catch(() => {});
-    });
-  }
-
   async reviewExport(pageId: string, options: ExpertExportOptions = {}) {
     const current = await this.settings(pageId);
     const ownerCreated = current.record.acquisition_source === "owner_created";

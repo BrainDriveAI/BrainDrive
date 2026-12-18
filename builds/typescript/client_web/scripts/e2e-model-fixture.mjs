@@ -16,14 +16,6 @@ function toolCall(id, name, input) {
 function replyTo(messages, tools) {
   const lastUser = messages.findLastIndex((message) => message.role === "user");
   const prompt = messages[lastUser]?.content ?? "";
-  if (prompt === "Make my first week care checklist and save it as a file called Week One in Your Files.") {
-    const scopedContext = tools?.find((tool) => tool.function.name === "memory_read_expert_context");
-    if (!scopedContext?.function.description.includes("BrainDrive will open the New file editor")
-      || tools?.some((tool) => /^memory_(?:write|edit|delete|save|append|update)_?/u.test(tool.function.name))) {
-      return { role: "assistant", content: "I can make the checklist. Copy it into a new file to keep it." };
-    }
-    return { role: "assistant", content: "# Week One\n\n- Check the soil before watering.\n- Move the chives into morning light." };
-  }
   const scrollFixture = /^Show the (Finance|Career) reading example\.$/u.exec(prompt)?.[1];
   if (scrollFixture) {
     const content = Array.from({ length: 26 }, (_, index) =>

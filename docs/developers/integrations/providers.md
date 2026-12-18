@@ -26,7 +26,7 @@ Release evidence for BrainDrive Models credit changes must show the provider bou
 
 The gateway resolves the effective profile and credential immediately before the chat model adapter is created. Provider network errors are classified for the stream. Endpoint reachability, model availability, account entitlement, and provider-specific behavior are not established by config parsing.
 
-The Ollama adapter reads the selected model's allocated `context_length` from `/api/ps`. On a chat request, it can load a cold model with an empty `/api/chat` request and read the allocation again before sending conversation content. If native metadata is unavailable, it checks the OpenAI-compatible catalog. The owner can supply a limit for the selected Ollama model in **Settings → AI Models**. The gateway applies the lowest available limit. [Ollama running models API](https://docs.ollama.com/api/ps)
+The Ollama adapter automatically reads the selected model's allocated `context_length` from `/api/ps`. On a chat request, it can load a cold model with an empty `/api/chat` request and read the allocation again before sending conversation content. If native metadata is unavailable, it checks the OpenAI-compatible catalog. The gateway applies the lowest available limit, including any explicit limit previously saved through Settings or supplied through the [settings API](gateway.md#current-contract-shape). [Ollama running models API](https://docs.ollama.com/api/ps)
 
 ## Streaming behavior
 
@@ -39,8 +39,6 @@ For a bounded Host Chat latency investigation, the gateway and OpenAI-compatible
 Provider adapter requests are created only after the Gateway has authenticated the caller and established the PAA permission-free `auth_context`. The adapter request carries that verified context together with the matching correlation ID so the Agent Loop can reject forged, missing, expired, or mismatched handoffs before any provider call is attempted. Provider selection and credential resolution remain separate from authorization; the provider adapter does not receive a caller-supplied permission list.
 
 The web message request may also include a strict, optional `metadata.interface_context` describing whether the owner is in Your Agent or a page, which screen is open, and (when applicable) the page or document name, path, and edit state. The Gateway validates and forwards this as client context to help orient the Agent Loop. It is informational UI state, not authenticated identity, authorization, or proof of project isolation; only the Gateway-derived `auth_context` controls authorization.
-
-For a new standalone Expert document, the web client can also send the [work file draft flag](gateway.md#current-contract-shape). It narrows the available tools to reads for that turn. The owner’s selected provider generates the draft and the editor calls the page API when the owner saves.
 
 ## Verification boundary
 

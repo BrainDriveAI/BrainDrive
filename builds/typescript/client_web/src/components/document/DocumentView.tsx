@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, ArrowLeft, LoaderCircle, PencilLine, Plus, Save, Trash2, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, LoaderCircle, PencilLine, Save, Trash2, X } from "lucide-react";
 
 import { readFileContent, writeFileContent, type FileContentResponse } from "@/api/gateway-adapter";
-import { copyExpertWorkFile, deleteExpertWorkFile } from "@/api/expert-adapter";
+import { deleteExpertWorkFile } from "@/api/expert-adapter";
 import type { InterfaceDocumentState } from "@/api/interface-context";
 import { GatewayError } from "@/api/types";
 import { Button } from "@/components/ui/button";
@@ -56,8 +56,7 @@ export default function DocumentView({
   const [latestSaved, setLatestSaved] = useState<FileContentResponse | null>(null);
   const [showDiscardConfirmation, setShowDiscardConfirmation] = useState(false);
   const [hasSavedChanges, setHasSavedChanges] = useState(false);
-  const [confirmAction, setConfirmAction] = useState<"copy" | { revision: string } | null>(null);
-  const [fileNotice, setFileNotice] = useState("");
+  const [deleteRevision, setDeleteRevision] = useState<string | null>(null);
   const [fileActionBusy, setFileActionBusy] = useState(false);
 
   const isDirty = isEditing && draft !== content;
@@ -91,7 +90,7 @@ export default function DocumentView({
     setDraft("");
     setConflictAction(null);
     setLatestSaved(null);
-    setConfirmAction(null);
+    setDeleteRevision(null);
     setError(null);
     void loadContent();
   }, [loadContent]);
@@ -146,7 +145,7 @@ export default function DocumentView({
     setDraft(content);
     setError(null);
     setHasSavedChanges(false);
-    setConfirmAction(null);
+    setDeleteRevision(null);
     setIsEditing(true);
     onStateChange?.("editing");
     onDirtyChange?.(false);
@@ -154,7 +153,6 @@ export default function DocumentView({
 
   async function runFileAction(action: () => Promise<void>) {
     setError(null);
-    setFileNotice("");
     setFileActionBusy(true);
     try {
       await action();
@@ -165,25 +163,20 @@ export default function DocumentView({
     }
   }
 
-  function confirmFileAction() {
+  function confirmDelete() {
+    if (!deleteRevision) return;
     void runFileAction(async () => {
-      if (confirmAction === "copy") {
-        await copyExpertWorkFile(projectId, { path: file.path, content });
-        setConfirmAction(null);
-        setFileNotice("A copy is now inside this Expert, listed in Page Settings. It will travel when you share the Expert.");
-      } else if (confirmAction) {
-        try {
-          await deleteExpertWorkFile(projectId, file.path, confirmAction.revision);
-        } catch (failure) {
-          if (failure instanceof GatewayError && failure.code === "file_conflict") {
-            setConfirmAction(null);
-            setConflictAction("delete");
-          }
-          throw failure;
+      try {
+        await deleteExpertWorkFile(projectId, file.path, deleteRevision);
+      } catch (failure) {
+        if (failure instanceof GatewayError && failure.code === "file_conflict") {
+          setDeleteRevision(null);
+          setConflictAction("delete");
         }
-        onFileChanged?.();
-        onBack();
+        throw failure;
       }
+      onFileChanged?.();
+      onBack();
     });
   }
 
@@ -270,16 +263,10 @@ export default function DocumentView({
               </Button>
             )}
             {isWorkFile && !isEditing ? (
-              <>
-                <Button type="button" variant="ghost" size="sm" disabled={isLoading || fileActionBusy || Boolean(error && !content)}
-                  onClick={() => setConfirmAction("copy")} className="text-bd-text-secondary hover:bg-bd-bg-secondary hover:text-bd-text-heading">
-                  <Plus size={16} /> Put inside the Expert
-                </Button>
-                <Button type="button" variant="ghost" size="sm" disabled={isLoading || fileActionBusy || !revision || conflictAction === "delete"}
-                  onClick={() => revision && setConfirmAction({ revision })} className="text-bd-danger hover:bg-bd-danger-bg">
-                  <Trash2 size={16} /> Delete file
-                </Button>
-              </>
+              <Button type="button" variant="ghost" size="sm" disabled={isLoading || fileActionBusy || !revision || conflictAction === "delete"}
+                onClick={() => setDeleteRevision(revision ?? null)} className="text-bd-danger hover:bg-bd-danger-bg">
+                <Trash2 size={16} /> Delete file
+              </Button>
             ) : null}
           </div>
         </div>
@@ -362,18 +349,16 @@ export default function DocumentView({
               }}>Keep editing against this version</Button>
             </section>
           ) : null}
-          {fileNotice ? <p role="status" className="mb-4 rounded-xl border border-bd-border p-4 text-sm text-bd-text-secondary">{fileNotice}</p> : null}
-          {confirmAction ? (
-            <section role="alertdialog" aria-label={confirmAction === "copy" ? "Put this file inside the Expert?" : "Delete this file?"}
+          {deleteRevision ? (
+            <section role="alertdialog" aria-label="Delete this file?"
               className="mb-4 space-y-3 rounded-xl border border-bd-amber/60 bg-bd-bg-secondary p-4 text-sm">
-              <h2 className="font-heading text-bd-text-heading">{confirmAction === "copy" ? "Put this file inside the Expert?" : "Delete this file?"}</h2>
-              <p>{confirmAction === "copy" ? "A copy will travel when you share the Expert. The original stays in Your Files." : `Remove ${file.name} from Your Files?`}</p>
-              {confirmAction === "copy" ? <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-bd-bg-primary p-3">{content}</pre> : null}
+              <h2 className="font-heading text-bd-text-heading">Delete this file?</h2>
+              <p>Remove {file.name} from Your Files?</p>
               <div className="flex flex-wrap gap-2">
-                <Button type="button" disabled={fileActionBusy} onClick={confirmFileAction}>
-                  {confirmAction === "copy" ? "Put inside" : "Confirm delete file"}
+                <Button type="button" disabled={fileActionBusy} onClick={confirmDelete}>
+                  Confirm delete file
                 </Button>
-                <Button type="button" variant="ghost" disabled={fileActionBusy} onClick={() => setConfirmAction(null)}>Cancel</Button>
+                <Button type="button" variant="ghost" disabled={fileActionBusy} onClick={() => setDeleteRevision(null)}>Cancel</Button>
               </div>
             </section>
           ) : null}
