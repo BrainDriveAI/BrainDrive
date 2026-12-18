@@ -34,6 +34,27 @@ it("groups consecutive saves by turn and formats the expanded details", async ()
 });
 
 describe("MessageList scroll behavior", () => {
+  it("reveals a newly confirmed Expert once while the rest of the reply is still streaming", () => {
+    const proposal: Message = { id: "old", role: "assistant", content: "The earlier proposal used mint." };
+    const saved: Message = { id: "saved", role: "notice", presentation: "expert-saved", content: "Your Expert is saved." };
+    const revealExpertSave = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    const conversationScroll = { id: "builder-chat", positions: new Map(), ready: true, streaming: true };
+    const { container, rerender } = render(<MessageList messages={[]} />);
+
+    rerender(<MessageList messages={[proposal, saved]} conversationScroll={conversationScroll}
+      onOpenExpertSettings={vi.fn()} revealExpertSave={revealExpertSave} />);
+    expect(scrollIntoViewMock).toHaveBeenCalledExactlyOnceWith({ block: "start" });
+    expect(scrollIntoViewMock.mock.contexts[0]).toContainElement(screen.getByRole("heading", { name: "Your Expert is saved." }));
+    expect(screen.getByText(proposal.content)).toBeInTheDocument();
+
+    const viewport = container.firstElementChild!;
+    viewport.scrollTop = 100;
+    rerender(<MessageList messages={[proposal, saved]} conversationScroll={{ ...conversationScroll, streaming: false }}
+      onOpenExpertSettings={vi.fn()} revealExpertSave={revealExpertSave} />);
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+    expect(viewport.scrollTop).toBe(100);
+  });
+
   it("restores the saved viewport when an assistant reply is still streaming", () => {
     const userMessage: Message = { id: "u-1", role: "user", content: "Continue with the plan" };
     const assistantMessage: Message = { id: "a-1", role: "assistant", content: "Let's review the steps." };

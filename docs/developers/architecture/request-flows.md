@@ -22,6 +22,8 @@ The selected adapter can report a model's context limit before the gateway const
 
 Create an Expert displays a turn failure in the interview where the next response would appear and shows the submitted request below it. The client can restore a recorded failure when the draft reopens. **Try Again** uses that request and its failure ID so the Gateway can retry the same turn without duplicating the owner's message.
 
+When a guided Expert save is confirmed, the client brings the save card into view as the page opens its chat. The confirmation stays in chronological order with the interview and later messages. On ordinary returns, the client restores the conversation's reading position.
+
 ### Non-participants
 
 - The web client does not call a model provider directly and does not read the secret vault.

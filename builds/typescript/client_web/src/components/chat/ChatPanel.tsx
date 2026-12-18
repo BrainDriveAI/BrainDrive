@@ -209,6 +209,7 @@ export default function ChatPanel({
   const completedConversationIdRef = useRef<string | null>(null);
   const hasUsedToolRef = useRef(false);
   const scrollPositions = useRef(new Map<string, ConversationScrollPosition>());
+  const pendingExpertSaveReveals = useRef(new Set<string>());
 
   const {
     messages,
@@ -226,7 +227,10 @@ export default function ChatPanel({
     conversationId: activeConversationId,
     projectId: activeProjectId ?? null,
     draftKey,
-    onExpertDraftSaved,
+    onExpertDraftSaved: (pageId) => {
+      pendingExpertSaveReveals.current.add(pageId);
+      onExpertDraftSaved?.(pageId);
+    },
     initialMessages: historyMessages
   });
 
@@ -502,6 +506,8 @@ export default function ChatPanel({
                 streaming: isLoading,
               } : undefined}
               onOpenExpertSettings={onOpenExpertSettings}
+              revealExpertSave={expertPageSaved && activeProjectId && pendingExpertSaveReveals.current.has(activeProjectId)
+                ? () => pendingExpertSaveReveals.current.delete(activeProjectId) : undefined}
             >
               {creation ? (
                 <ExpertCreationForm key={activeProjectId} {...creation}

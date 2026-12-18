@@ -575,7 +575,43 @@ test("renames an Expert from the sidebar and deletes pages from their own Settin
   await expect(page.getByRole("button", { name: renamed, exact: true })).toHaveCount(0);
 });
 
+test("reveals the initial Expert save at the bottom of a long creation chat", async ({ page, isMobile }) => {
+  if (!isMobile) await page.setViewportSize({ width: 1280, height: 800 });
+  const approvals: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && /\/approvals\/[^/]+\/decision$/u.test(new URL(request.url()).pathname)) {
+      approvals.push(request.postDataJSON().decision);
+    }
+  });
+  await loginAsLocalUser(page);
+  if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  await page.getByRole("button", { name: "New page", exact: true }).click();
+  await page.getByRole("button", { name: "Create an Expert", exact: true }).click();
+  const creator = page.getByRole("region", { name: "Create an Expert", exact: true });
+  await creator.getByRole("textbox", { name: "What should this Expert help you do?" })
+    .fill("Help me plan a balcony herb garden with two pots and a $35 budget.");
+  await creator.getByRole("button", { name: "Continue with BrainDrive" }).click();
+  const earlierQuestion = creator.getByText("How much afternoon sun reaches your balcony?", { exact: true });
+  await expect(earlierQuestion).toBeVisible();
+  await creator.getByRole("button", { name: "Draft Expert", exact: true }).click();
+  const review = creator.getByRole("region", { name: "Review Expert draft" });
+  await expect(review.getByRole("textbox", { name: "Expert name" })).toHaveValue("Balcony Herbs");
+  await review.getByRole("button", { name: "Save Expert", exact: true }).click();
+
+  await expect(page.getByLabel("Current place")).toHaveText("Balcony Herbs");
+  const saved = page.getByRole("heading", { name: "Your Expert is saved.", exact: true });
+  await expect(saved).toBeInViewport({ ratio: 1 });
+  await expect(saved).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Open Expert Settings", exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(visibleComposer(page)).toBeInViewport({ ratio: 1 });
+  const earlier = page.getByText("How much afternoon sun reaches your balcony?", { exact: true });
+  await expect(earlier).toBeAttached();
+  await expect(earlier).not.toBeInViewport();
+  expect(approvals).toEqual(["approved"]);
+});
+
 test("creates, revises, uses, and shares an Expert with task skills", async ({ page, isMobile }, testInfo) => {
+  if (!isMobile) await page.setViewportSize({ width: 1280, height: 800 });
   const browser = testInfo.project.name.split("-").map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");
   const expertName = `Planning Fixture ${browser} Run ${testInfo.retry + 1}`;
   const installedName = `${expertName} 2`;
@@ -662,7 +698,11 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await expect(page.getByLabel("Current place")).toContainText(expertName);
   expect(draftDecisions.map(({ decision }) => decision)).toEqual(["denied", "approved"]);
   expect(new Set(draftDecisions.map(({ id }) => id)).size).toBe(2);
-  await expect(page.getByRole("heading", { name: "Your Expert is saved." })).toBeVisible();
+  const savedNotice = page.getByRole("heading", { name: "Your Expert is saved.", exact: true });
+  await expect(savedNotice).toBeInViewport({ ratio: 1 });
+  await expect(visibleComposer(page)).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText("For example, Ana’s café workshop ran 9–10 — start with the next action.", { exact: true }))
+    .not.toBeInViewport();
   await expect(page.getByRole("heading", { name: "Save this Expert?" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Save Expert", exact: true })).toHaveCount(0);
   const staleDraftReply = "Your Expert draft is ready for review.";
@@ -689,11 +729,19 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await visibleComposer(page).press("Enter");
   await expect(page.getByText("Next step: Lee picks the next workshop date by Friday.", { exact: true })).toBeVisible();
 
-  const savedNotice = page.getByRole("heading", { name: "Your Expert is saved.", exact: true });
   const saveCard = page.getByRole("region", { name: "From BrainDrive", exact: true }).filter({ has: savedNotice });
   const followUpAfterSave = saveCard.locator("xpath=following-sibling::article").getByText(followUp, { exact: true });
   await expect(savedNotice).toHaveCount(1);
   await expect(followUpAfterSave).toBeVisible();
+  const chatViewport = page.locator(".overflow-y-auto.overscroll-contain").filter({ has: savedNotice });
+  await chatViewport.evaluate((element) => { element.scrollTop = 120; });
+  await expect.poll(() => chatViewport.evaluate((element) => element.scrollTop)).toBe(120);
+  await visit("Settings");
+  await expect(newExpertSettings).toBeVisible();
+  await openNavigation();
+  await page.getByRole("navigation", { name: "Page navigation" }).getByRole("button", { name: "Your Expert", exact: true }).click();
+  await expect.poll(() => chatViewport.evaluate((element) => element.scrollTop)).toBe(120);
+  await expect(savedNotice).not.toBeInViewport();
   await page.reload();
   await expect(page.getByLabel("Current place")).toHaveText("Your Agent");
   await openNavigation();
