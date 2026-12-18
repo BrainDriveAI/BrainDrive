@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowUpRight, ChevronDown, FilePlus, FileText, MessagesSquare, PackageOpen, ShieldCheck, Sparkles, Trash2, TriangleAlert } from "lucide-react";
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 
 import {
   addExpertSkill, createExpert, createExpertWorkFile, downloadExpertExport, getExpertSettings, installExpert,
@@ -746,8 +746,10 @@ function FactList({ rows, label }: { rows: [string, string][]; label?: string })
   </dl>;
 }
 
-export function ExpertReviewCard({ label, children, tone = "review" }: { label: string; children: ReactNode; tone?: "plain" | "review" }) {
-  return <section aria-label={label} className={`space-y-3 rounded-xl border bg-bd-bg-secondary p-4 text-sm leading-relaxed ${tone === "review" ? "border-bd-amber/60" : "border-bd-border"}`}>
+export function ExpertReviewCard({ label, children, tone = "review", ref }: {
+  label: string; children: ReactNode; tone?: "plain" | "review"; ref?: Ref<HTMLElement>;
+}) {
+  return <section ref={ref} aria-label={label} className={`space-y-3 rounded-xl border bg-bd-bg-secondary p-4 text-sm leading-relaxed ${tone === "review" ? "border-bd-amber/60" : "border-bd-border"}`}>
     <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-bd-amber">
       <ShieldCheck size={14} aria-hidden="true" />{label}
     </p>
@@ -755,8 +757,8 @@ export function ExpertReviewCard({ label, children, tone = "review" }: { label: 
   </section>;
 }
 
-export function ExpertSavedNotice({ onOpenSettings }: { onOpenSettings: () => void }) {
-  return <ExpertReviewCard label="From BrainDrive" tone="plain">
+export function ExpertSavedNotice({ onOpenSettings, ref }: { onOpenSettings: () => void; ref?: Ref<HTMLElement> }) {
+  return <ExpertReviewCard label="From BrainDrive" tone="plain" ref={ref}>
     <h2 className="font-heading text-base text-bd-text-heading">Your Expert is saved.</h2>
     <p>Send a message to try it out, or open Expert Settings to review its skills.</p>
     <button type="button" className={button} onClick={onOpenSettings}>Open Expert Settings</button>
