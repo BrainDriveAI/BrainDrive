@@ -2,6 +2,7 @@ import { authenticatedFetch } from "./auth-adapter";
 import { GATEWAY_BASE_URL } from "./gateway-adapter";
 import { clientTimeZoneHeaders } from "./runtime-api-base";
 import { GatewayError } from "./types";
+import type { ProjectFile } from "@/types/ui";
 
 export type ExpertFile = { path: string; content: string };
 export type InstallSource = "forum" | "elsewhere";
@@ -144,8 +145,10 @@ export async function removeExpertSkill(pageId: string, name: string, packageRev
   await callExpert(expertPagePath(pageId, "skills"), "DELETE", { name, package_revision: packageRevision });
 }
 
-export async function createExpertWorkFile(pageId: string, name: string, content: string): Promise<void> {
-  await callExpert(expertPagePath(pageId, "work-file"), "POST", { name, content });
+export async function createExpertWorkFile(pageId: string, name: string, content: string): Promise<ProjectFile> {
+  const response = await callExpert(expertPagePath(pageId, "work-file"), "POST", { name, content });
+  const result = await response.json() as { file: ProjectFile };
+  return result.file;
 }
 
 export async function deleteExpertWorkFile(pageId: string, path: string, revision: string): Promise<void> {

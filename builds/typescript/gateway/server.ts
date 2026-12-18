@@ -971,8 +971,9 @@ export async function buildServer(rootDir = process.cwd()) {
         return;
       }
     }
+    const draftingWorkFile = Boolean(scopedExpertId && body.metadata?.expert_work_file_draft);
     const contextTool = scopedExpertId && expertContext
-      ? createExpertContextTool(scopedExpertId, expertContext, () => experts.sharedGuidance())
+      ? createExpertContextTool(scopedExpertId, expertContext, () => experts.sharedGuidance(), draftingWorkFile)
       : undefined;
     const recallTool = createConversationRecallTool(conversationId, currentUserMessage.id,
       () => conversationRepository.getConversation(conversationId)?.messages ?? []);
@@ -995,8 +996,9 @@ export async function buildServer(rootDir = process.cwd()) {
     const alwaysSend = contextTool
       ? [contextTool.name, recallTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
       : undefined;
+    const turnTools = draftingWorkFile ? chatTools.filter((tool) => tool.readOnly === true) : chatTools;
     const turnExecutor = new ToolExecutor(
-      pageSave ? chatTools.map((tool) => pageSave.wrap(tool)) : chatTools,
+      pageSave ? turnTools.map((tool) => pageSave.wrap(tool)) : turnTools,
       { authService, requireDurableAudit: true, alwaysSend },
     );
     const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);

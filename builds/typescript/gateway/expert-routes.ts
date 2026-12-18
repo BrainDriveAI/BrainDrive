@@ -382,8 +382,8 @@ export async function registerExpertRoutes(
   app.post("/pages/:id/work-file", async (request, reply) => {
     const { id } = pageParams.parse(request.params);
     const { name, content } = z.object({ name: z.string().min(1).max(124), content: z.string().max(200_000) }).parse(request.body);
-    await projects.createExpertWorkFile(id, name, content);
-    return reply.code(201).send({ ok: true });
+    const file = await projects.createExpertWorkFile(id, name, content);
+    return reply.code(201).send({ ok: true, file });
   });
 
   app.delete("/pages/:id/work-file", async (request, reply) => {
