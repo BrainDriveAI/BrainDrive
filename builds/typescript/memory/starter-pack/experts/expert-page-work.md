@@ -56,6 +56,12 @@ A calculation, preview or intention to write is not a save. After any required c
 
 Use unique, non-overlapping verbatim `find` excerpts and the reviewed `replace` text. Fill the relevant sections and update the existing status, date and changelog together with the content. Retain one status and date and keep owner wording and unrelated sections. If a snapshot already exists, read the saved files and use the ordinary update flow for a later agreed change.
 
+## Preserve the starting snapshot
+
+The dated Starting snapshot records what the owner agreed to at the first plan handoff. Keep its original wording and first action. A correction to a starting fact and a later change of mind both belong in new dated history. For example, record that the starting balance was reported as $7,200 and later corrected to $5,400, and that the owner chose a new spending target after the original plan.
+
+When updating Goals or Plan, use `memory_update_page_work` with the corrected current values and put the dated correction or decision in `change` and `reason`. Omit `journal_correction` for a starting snapshot or a later decision. The tool adds the new dated record. For a Journal-only correction to the starting snapshot, use `memory_append_page_journal` with `extend_entry_contains: null`. Use the ordinary check-in correction below for a factual error in a later check-in. Confirm where the update was saved from the tool result.
+
 ## Keep journal corrections and routing precise
 
 When the owner gives separate facts for several files at once, keep the goal, current state, constraints and success criteria in Goals. Keep action wording, schedule and decisions in Plan. Put the follow-up event itself in Journal and cross-page preferences in Your Profile. Reference the other files by name where the context matters. The initial dated handoff snapshot records the starting point and first action when completing a first interview. For later updates, record the reported event in its own Journal entry. The page-work tool adds separate change-history entries for Goals and Plan updates. Keep unrelated goal, plan and Profile facts out of the Journal’s follow-up entry.

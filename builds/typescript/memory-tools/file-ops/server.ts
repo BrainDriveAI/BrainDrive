@@ -6,6 +6,7 @@ import { commitMemoryChange, withWorkFileLock, WorkFileConflictError } from "../
 import { auditLog } from "../../logger.js";
 import { removeProjectIndexEntry } from "../../memory/folder-index.js";
 import { writeMemoryFileAtomically } from "../../memory/expert-setup.js";
+import { preservesStartingSnapshots, STARTING_SNAPSHOT_EDIT_MESSAGE } from "../../memory/page-journal.js";
 import { deleteWorkPath, readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../../memory/work-file-history.js";
 import { isReservedMemoryPath, resolveMemoryPath, toMemoryRelativePath } from "../../memory/paths.js";
 import { activePageFile, refreshYourPages } from "../../memory/your-pages.js";
@@ -113,6 +114,9 @@ async function editTool(context: ToolContext, input: Record<string, unknown>): P
 }
 
 async function saveWorkFile(context: ToolContext, file: string, before: Buffer | null, content: string, action: string) {
+  if (before && path.basename(file) === "journal.md" && !preservesStartingSnapshots(before.toString("utf8"), content)) {
+    throw new ToolExecutionFailure("invalid_input", STARTING_SNAPSHOT_EDIT_MESSAGE);
+  }
   const details = before ? await stat(file) : undefined;
   const next = Buffer.from(content);
   await writeMemoryFileAtomically(file, next, { exclusive: before === null, mode: details && (details.mode & 0o777) });

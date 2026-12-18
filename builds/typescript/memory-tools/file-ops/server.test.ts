@@ -350,9 +350,132 @@ describe("Expert page work", () => {
       await expect(edit.execute(toolContext(root), {
         path: plan, find: "three walks", replace: "two walks", change: "Corrected the reported walks", reason: "The owner said two",
         journal_correction: { entry_contains: "Your Plan updated", find: "three free days", replace: "two free days" },
-      })).resolves.toMatchObject({ journal_path: journal });
+      })).resolves.toMatchObject({ journal_path: journal, journal_update: "corrected_entry" });
       expect(await readFile(path.join(root, journal), "utf8")).toBe(newJournal.replaceAll("three free days", "two free days"));
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { scenario: "a balance correction on an existing page", balanceCorrection: true, spendingChange: false, fresh: false },
+    { scenario: "a new spending decision on an existing page", balanceCorrection: false, spendingChange: true, fresh: false },
+    { scenario: "both changes on an existing page", balanceCorrection: true, spendingChange: true, fresh: false },
+    { scenario: "both changes after the first plan on a new page", balanceCorrection: true, spendingChange: true, fresh: true },
+  ])("keeps the Finance starting snapshot visible after $scenario", async ({ balanceCorrection, spendingChange, fresh }) => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-finance-history-"));
+    const pageId = "10000000-0000-4000-8000-000000000001";
+    const page = `documents/${pageId}`;
+    const goals = `${page}/spec.md`;
+    const plan = `${page}/plan.md`;
+    const journal = `${page}/journal.md`;
+    const header = `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n`;
+    const startingBalance = "Savings: $7,200";
+    const firstAction = "Cut monthly extras by $500. Keep $250 for takeout, $150 for shopping and $100 for subscriptions.";
+    const startingPlan = `${startingBalance}. ${firstAction} Monthly margin: $700.`;
+    const earlierEntry = "## 2025-03-01 - Check-in\n\n- Entry: Keep the existing spending records.\n";
+    const startingSnapshot = `## 2025-03-02 - Starting snapshot\n\n- Entry: ${startingPlan}\n- First action: ${firstAction}\n`;
+    const balance = balanceCorrection ? "Savings: $5,400" : startingBalance;
+    const spending = spendingChange ? "Cut monthly extras by $350. Keep $400 for takeout, $150 for shopping and $100 for subscriptions." : firstAction;
+    const currentPlan = `${balance}. ${spending} Monthly margin: ${spendingChange ? "$550" : "$700"}.`;
+    const goalsText = `${startingBalance}. Cut monthly extras by $500.`;
+    const currentGoals = `${balance}. Cut monthly extras by ${spendingChange ? "$350" : "$500"}.`;
+    const reason = [
+      ...(balanceCorrection ? ["Corrected starting savings from $7,200 to $5,400."] : []),
+      ...(spendingChange ? ["Chose a $350 cut after the original $500 decision."] : []),
+    ].join(" ");
+    const tools = fileOpsTools();
+    const update = tools.find(({ name }) => name === "memory_update_page_work")!;
+    const read = tools.find(({ name }) => name === "memory_read_page_journal")!;
+    try {
+      await mkdir(path.join(root, page), { recursive: true });
+      await writeFile(path.join(root, "documents/projects.json"), JSON.stringify([{ id: pageId, name: "Finance", expert_instance_id: pageId }]));
+      await writeFile(path.join(root, goals), fresh ? "# Your Goals\n" : goalsText);
+      await writeFile(path.join(root, plan), fresh ? "# Your Plan\n" : startingPlan);
+      await writeFile(path.join(root, journal), fresh ? header : `${header}\n${startingSnapshot}\n${earlierEntry}`);
+      await ensureGitReady(root);
+      await commitMemoryChange(root, "Record Finance before the update");
+
+      if (fresh) {
+        configureAuditFileSink(root);
+        const authService = createLocalPaaAuthService(() => ({ actor_id: "owner", actor_type: "owner", created_at: new Date().toISOString() }), root);
+        const paaAuthContext = await authService.authenticate({ authentication_id: "test-auth", correlation_id: "test-correlation" });
+        const save = tools.find(({ name }) => name === "memory_save_first_plan")!;
+        await expect(save.execute({ ...toolContext(root), authService, paaAuthContext }, {
+          page_id: pageId, goals_edits: [{ find: "# Your Goals\n", replace: goalsText }],
+          plan_edits: [{ find: "# Your Plan\n", replace: startingPlan }], starting_point: startingPlan, first_action: firstAction,
+        })).resolves.toMatchObject({ status: "saved", snapshot_saved: true });
+      }
+      const before = await readFile(path.join(root, journal), "utf8");
+      const originalEntries = before.slice(before.indexOf("## "));
+      const journalCorrection = {
+        entry_contains: " - Starting snapshot", find: startingPlan, replace: currentPlan,
+      };
+      const goalsUpdate = { path: goals, find: goalsText, replace: currentGoals, change: currentGoals, reason };
+      const planUpdate = { path: plan, find: startingPlan, replace: currentPlan, change: currentPlan, reason };
+      await update.execute(toolContext(root), goalsUpdate);
+      // Older guidance can still send an in-place correction that targets the starting snapshot.
+      const result = await update.execute(toolContext(root), {
+        ...planUpdate, journal_correction: journalCorrection,
+      });
+      expect(await readFile(path.join(root, goals), "utf8")).toBe(currentGoals);
+      expect(await readFile(path.join(root, plan), "utf8")).toBe(currentPlan);
+
+      const saved = await readFile(path.join(root, journal), "utf8");
+      expect(saved.endsWith(originalEntries)).toBe(true);
+      const added = saved.slice(header.length, -originalEntries.length);
+      expect(added).toContain(` - Your Plan updated\n\n- Context: plan.md\n- Entry: ${reason}`);
+      expect(added).toContain(`- Change: ${currentPlan}`);
+      expect(added).toContain(" - Your Goals updated");
+      expect(result).toMatchObject({ journal_path: journal, journal_update: "dated_change" });
+      await expect(read.execute(toolContext(root), { path: journal })).resolves.toMatchObject({ content: saved });
+      await expect(update.execute(toolContext(root), planUpdate)).rejects.toThrow(/exactly one passage/u);
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(saved);
+    } finally {
+      disableAuditFileSink();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves the starting snapshot when editing, replacing or extending through Journal tools", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-journal-snapshot-"));
+    const pageId = "10000000-0000-4000-8000-000000000001";
+    const page = `documents/${pageId}`;
+    const journal = `${page}/journal.md`;
+    const before = [
+      "# Your Journal", "", PAGE_JOURNAL_ANCHOR, "",
+      "## 2025-03-02 - Check-in", "", "- Entry: Made one deposit.", "",
+      "## 2025-03-01 - Starting snapshot", "", "- Entry: Savings are $7,200.", "- First action: Track spending.", "",
+    ].join("\r\n");
+    const tools = fileOpsTools();
+    const edit = tools.find(({ name }) => name === "memory_edit")!;
+    const write = tools.find(({ name }) => name === "memory_write")!;
+    const append = tools.find(({ name }) => name === "memory_append_page_journal")!;
+    try {
+      await mkdir(path.join(root, page), { recursive: true });
+      await writeFile(path.join(root, "documents/projects.json"), JSON.stringify([{ id: pageId, name: "Finance", expert_instance_id: pageId }]));
+      await writeFile(path.join(root, journal), before);
+      await ensureGitReady(root);
+      await commitMemoryChange(root, "Record the original starting snapshot");
+      configureAuditFileSink(root);
+      const authService = createLocalPaaAuthService(() => ({ actor_id: "owner", actor_type: "owner", created_at: new Date().toISOString() }), root);
+      const paaAuthContext = await authService.authenticate({ authentication_id: "test-auth", correlation_id: "test-correlation" });
+      const context = { ...toolContext(root), authService, paaAuthContext };
+      const followUp = { page_name: "Finance", entry: "Corrected starting savings to $5,400.", show_change_notice: false };
+      const rejected = { code: "invalid_input", message: expect.stringContaining("Add a separate dated Journal entry") };
+      await expect(edit.execute(context, { path: journal, find: "Savings are $7,200", replace: "Savings are $5,400" })).rejects.toMatchObject(rejected);
+      await expect(write.execute(context, { path: journal, content: before.replace("$7,200", "$5,400") })).rejects.toMatchObject(rejected);
+      await expect(append.execute(context, { ...followUp, extend_entry_contains: "Starting snapshot" })).rejects.toMatchObject(rejected);
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(before);
+      expect(await historyForPath(root, path.join(root, journal))).toHaveLength(1);
+
+      await expect(edit.execute(context, { path: journal, find: "Made one deposit", replace: "Made two deposits" })).resolves.toMatchObject({ updated: true });
+      await expect(append.execute(context, { ...followUp, extend_entry_contains: null })).resolves.toMatchObject({ status: "saved" });
+      const saved = await readFile(path.join(root, journal), "utf8");
+      expect(saved).toContain(` - Check-in\r\n\r\n- Entry: ${followUp.entry}`);
+      expect(saved.endsWith(before.slice(before.indexOf("## ")).replace("Made one deposit", "Made two deposits"))).toBe(true);
+    } finally {
+      disableAuditFileSink();
       await rm(root, { recursive: true, force: true });
     }
   });
