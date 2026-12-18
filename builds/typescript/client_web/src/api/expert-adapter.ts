@@ -162,10 +162,6 @@ export async function readExpertFileVersion(pageId: string, path: string, versio
   return (await callExpert(expertPagePath(pageId, `work-file-history?${query}`), "GET")).json();
 }
 
-export async function copyExpertWorkFile(pageId: string, file: ExpertFile): Promise<void> {
-  await callExpert(expertPagePath(pageId, "copy-reference"), "POST", file);
-}
-
 export async function reviewExpertExport(pageId: string, options?: ExpertExportOptions, signal?: AbortSignal): Promise<ExpertExportReview> {
   return (await callExpert(expertPagePath(pageId, "export-review"), "POST", options, signal)).json();
 }

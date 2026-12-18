@@ -333,11 +333,6 @@ export class GatewayProjectService {
     }
   }
 
-  async readExpertWorkFile(projectId: string, requestedPath: string): Promise<string> {
-    await this.pendingChange;
-    return readFile(await this.expertPageFile(projectId, requestedPath, true), "utf8");
-  }
-
   async expertPageFileHistory(projectId: string, requestedPath: string, version?: string) {
     await this.pendingChange;
     const file = await this.expertPageFile(projectId, requestedPath, false, true);
