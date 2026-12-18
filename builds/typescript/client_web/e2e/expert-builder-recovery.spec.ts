@@ -67,11 +67,12 @@ test("recovers a first Expert builder request in place after reopening the draft
     expect(turns).toHaveLength(1);
 
     await settings.click();
-    const input = page.getByRole("textbox", { name: "Context window (tokens)", exact: true });
-    await input.fill("32768");
+    await page.getByRole("button", { name: "Show installed models", exact: true }).click();
     const saved = page.waitForResponse((response) =>
       new URL(response.url()).pathname === "/api/settings" && response.request().method() === "PUT");
-    await page.getByRole("button", { name: "Save context window", exact: true }).click();
+    await page.getByRole("button").filter({
+      has: page.getByText(initialSettings.default_model, { exact: true }),
+    }).click();
     expect((await saved).ok()).toBe(true);
     await page.getByRole("button", { name: "Close settings", exact: true }).click();
 
@@ -88,12 +89,6 @@ test("recovers a first Expert builder request in place after reopening the draft
     const { messages } = (await history.json()) as { messages: { role: string; content: string }[] };
     expect(messages.filter(({ role }) => role === "user").map(({ content }) => content)).toEqual([original]);
   } finally {
-    await page.request.put("/api/settings", {
-      headers,
-      data: { ollama_context_window: {
-        provider_profile: activeOllama.id, base_url: activeOllama.base_url, model: unknownModel, tokens: null,
-      } },
-    });
     await page.request.put("/api/settings", { headers, data: { default_model: initialSettings.default_model } });
   }
 });

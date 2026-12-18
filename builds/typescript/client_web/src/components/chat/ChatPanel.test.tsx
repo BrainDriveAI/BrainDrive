@@ -195,17 +195,17 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(screen.queryByRole("button", { name: "Try Again" })).not.toBeInTheDocument();
   });
 
-  it("shows the unknown context limit and opens AI Models instead of showing a connection error", () => {
+  it("offers model selection to recover from an unknown context limit", () => {
     const onOpenSettings = vi.fn();
-    const message = "BrainDrive could not determine a safe context size for the selected model.";
     useGatewayChatMock.mockReturnValue(makeHookState({
-      error: new Error(message),
+      error: new Error("BrainDrive could not determine a safe context size for the selected model. Choose a model with a known limit or configure its limit, then try again."),
       errorCode: "context_limit_unknown",
     }));
 
     render(<ChatPanel activeConversationId={null} isEmpty={false} onOpenSettings={onOpenSettings} />);
 
-    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.getByText(/Choose another model in AI Models and try again/u)).toBeInTheDocument();
+    expect(screen.queryByText(/configure its limit/u)).not.toBeInTheDocument();
     expect(screen.queryByText(/connection was interrupted/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Open AI Models" }));
     expect(onOpenSettings).toHaveBeenCalledOnce();
@@ -228,7 +228,7 @@ describe("ChatPanel typing indicator behavior", () => {
       expertCreation={{ onBack: vi.fn() }} onOpenSettings={onOpenSettings} />);
 
     const builder = within(screen.getByRole("region", { name: "Create an Expert" }));
-    expect(builder.getByText(message)).toHaveFocus();
+    expect(builder.getByText(/Choose another model in AI Models and try again/u)).toHaveFocus();
     expect(builder.queryByRole("textbox", { name: "Your answer" })).not.toBeInTheDocument();
     expect(builder.getByText(original)).toBeVisible();
     await user.click(builder.getByRole("button", { name: "Open AI Models" }));
