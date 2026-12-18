@@ -50,6 +50,7 @@ test("keeps each Pot Check response on three lines in live chat and after reopen
   await draft.getByRole("textbox", { name: "What it helps with" }).fill("Help care for two potted herbs.");
   await draft.getByRole("textbox", { name: "Instructions", exact: true }).fill("Use the owner's soil readings to suggest the next action for each pot.");
   await draft.getByRole("button", { name: "Review draft", exact: true }).click();
+  await expect(draft.getByText("This Expert can work from its instructions alone. After saving, you can add a skill in Page Settings.", { exact: true })).toBeVisible();
   await draft.getByRole("button", { name: "Save Expert", exact: true }).click();
   await page.getByRole("button", { name: "Open Expert Settings", exact: true }).click();
   await page.getByRole("button", { name: "Add skill", exact: true }).click();

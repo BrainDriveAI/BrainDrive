@@ -97,6 +97,16 @@ function replyTo(messages, tools) {
       skills: [],
     });
   }
+  if (prompt === "What should I check before choosing herbs for my two pots?") {
+    const context = messages.slice(lastUser + 1).find((message) => message.tool_call_id === "fixture-balcony-context");
+    if (!context) return toolCall("fixture-balcony-context", "memory_read_expert_context", { include: ["instructions"] });
+    const result = JSON.parse(context.content);
+    const instructions = result.output?.files?.find(({ kind }) => kind === "instructions");
+    return { role: "assistant", content: result.status === "ok" && result.output.skills?.length === 0
+      && instructions?.content?.includes("Use the reported hours of direct sun.")
+      ? "Check how many hours of direct sun your balcony gets before you choose your herbs."
+      : "The instructions-only Expert context was unavailable." };
+  }
   if (prompt.startsWith("Give me one next step and its owner, and help me write a follow-up email.")) {
     if (!prompt.includes("Source I chose for this draft: workshop.txt\n\nSynthetic workshop reference")) {
       return { role: "assistant", content: "The source the owner selected was unavailable." };

@@ -588,6 +588,8 @@ test("reveals the initial Expert save at the bottom of a long creation chat", as
   await page.getByRole("button", { name: "New page", exact: true }).click();
   await page.getByRole("button", { name: "Create an Expert", exact: true }).click();
   const creator = page.getByRole("region", { name: "Create an Expert", exact: true });
+  await expect(creator.getByText("Describe what you want help with. You can review and edit your Expert before saving.", { exact: true })).toBeVisible();
+  await expect(creator.getByText("Instructions guide how your Expert helps. Skills are optional.", { exact: true })).toBeVisible();
   await creator.getByRole("textbox", { name: "What should this Expert help you do?" })
     .fill("Help me plan a balcony herb garden with two pots and a $35 budget.");
   await creator.getByRole("button", { name: "Continue with BrainDrive" }).click();
@@ -596,6 +598,9 @@ test("reveals the initial Expert save at the bottom of a long creation chat", as
   await creator.getByRole("button", { name: "Draft Expert", exact: true }).click();
   const review = creator.getByRole("region", { name: "Review Expert draft" });
   await expect(review.getByRole("textbox", { name: "Expert name" })).toHaveValue("Balcony Herbs");
+  await expect(review.getByRole("textbox", { name: "Instructions", exact: true })).toHaveValue(/Use the reported hours of direct sun/u);
+  await expect(review.getByText("This Expert can work from its instructions alone. After saving, you can add a skill in Page Settings.", { exact: true })).toBeVisible();
+  await expect(review.getByRole("textbox", { name: "Skill name", includeHidden: true })).toHaveCount(0);
   await review.getByRole("button", { name: "Save Expert", exact: true }).click();
 
   await expect(page.getByLabel("Current place")).toHaveText("Balcony Herbs");
@@ -608,6 +613,19 @@ test("reveals the initial Expert save at the bottom of a long creation chat", as
   await expect(earlier).toBeAttached();
   await expect(earlier).not.toBeInViewport();
   expect(approvals).toEqual(["approved"]);
+
+  const composer = visibleComposer(page);
+  await composer.fill("What should I check before choosing herbs for my two pots?");
+  await composer.press("Enter");
+  await expect(page.getByText("Check how many hours of direct sun your balcony gets before you choose your herbs.", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Open Expert Settings", exact: true }).click();
+  const about = page.getByRole("region", { name: "About this Expert" });
+  await expect(about.getByText("None. It works from its instructions.", { exact: true })).toBeVisible();
+  const contents = page.getByRole("region", { name: "What Balcony Herbs comes with" });
+  await expect(contents.getByRole("button", { name: "Add skill", exact: true })).toBeVisible();
+  await contents.getByRole("button", { name: "Instructions", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Edit Instructions" })).toHaveValue(/Use the reported hours of direct sun/u);
 });
 
 test("creates, revises, uses, and shares an Expert with task skills", async ({ page, isMobile }, testInfo) => {
@@ -669,6 +687,7 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   const draftReview = creator.getByRole("region", { name: "Review Expert draft" });
   const proposedDraft = draftReview.getByRole("form", { name: "Expert draft" });
   await expect(proposedDraft.getByRole("textbox", { name: "Expert name" })).toHaveValue("Workshop Planner");
+  await expect(proposedDraft.getByText("2 skills included.", { exact: true })).toBeVisible();
   const firstTask = proposedDraft.getByRole("region", { name: "Try this after saving" });
   await expect(firstTask).toContainText("Lee will pick the next workshop date by Friday.");
   await expect(firstTask).toContainText("One next action with an owner and a due date.");
@@ -689,6 +708,8 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await creator.getByRole("button", { name: "Update draft" }).click();
   const revisedDraft = draftReview.getByRole("form", { name: "Expert draft" });
   await expect(revisedDraft.getByRole("textbox", { name: "Expert name" })).toHaveValue(expertName);
+  await expect(revisedDraft.getByText("2 skills included.", { exact: true })).toBeVisible();
+  await expect(revisedDraft.getByText("Workshop follow-up email", { exact: true })).toBeVisible();
   const revisedSkill = revisedDraft.locator("details").filter({ hasText: "Workshop action plan" });
   await revisedSkill.locator("summary").click();
   await expect(revisedSkill.getByRole("textbox", { name: "Skill instructions" })).toHaveValue(/Include a due date for every action\./u);
@@ -713,7 +734,7 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await expect(page.getByRole("heading", { name: "Your Expert is saved." })).toHaveCount(1);
   await expect(page.getByText("BrainDrive couldn’t save this Expert.")).toHaveCount(0);
   await expect(page.getByText(staleDraftReply, { exact: true })).toHaveCount(0);
-  await expect(page.getByText("Send a message to try it out, or open Expert Settings to review its skills.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Send a message to try it out, or open Expert Settings to make changes.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Open Expert Settings", exact: true }).click();
   const newExpertSettings = page.getByRole("region", { name: `What ${expertName} comes with`, exact: true });
   await expect(newExpertSettings.getByRole("button", { name: "Workshop action plan", exact: true })).toBeVisible();
