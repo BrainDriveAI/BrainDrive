@@ -231,6 +231,7 @@ describe("useGatewayChat", () => {
       {
         id: "message-2",
         role: "assistant",
+        incomplete: true,
         content: "The request did not complete, and I could not confirm that the requested work was saved. Recovery action: retry the save request and wait for confirmation before continuing.",
       },
     ]);
@@ -270,6 +271,7 @@ describe("useGatewayChat", () => {
       {
         id: "message-2",
         role: "assistant",
+        incomplete: true,
         content: "The requested preparation was saved successfully. The follow-up request did not complete, so I cannot confirm any changes from that failed request. Recovery action: retry the failed request or continue from the saved work.",
       },
     ]);
@@ -316,6 +318,7 @@ describe("useGatewayChat", () => {
     expect(result.current.messages.at(-1)).toEqual({
       id: "message-4",
       role: "assistant",
+      incomplete: true,
       content: "The requested preparation was saved successfully. The follow-up request did not complete, so I cannot confirm any changes from that failed request. Recovery action: retry the failed request or continue from the saved work.",
     });
   });

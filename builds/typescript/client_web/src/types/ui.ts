@@ -6,7 +6,7 @@ export type PageWorkSave = {
 export type Message = {
   id: string;
   content: string;
-} & ({ role: "user" | "assistant" } | {
+} & ({ role: "user" } | { role: "assistant"; incomplete?: boolean } | {
   role: "notice";
   label?: string;
   presentation?: "expert-saved" | "review";

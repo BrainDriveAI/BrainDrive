@@ -8,10 +8,12 @@ import { storedExpertSkillNotice, storedPageWorkNotice } from "@/api/page-work-n
 import { ChatTurnError, type ChatTurnFailure, type ConversationReview } from "@/api/types";
 import { useGatewayChat } from "@/api/useGatewayChat";
 import ExpertCreationForm, { type ExpertCreationOptions } from "@/components/experts/ExpertCreateIntro";
+import NewWorkFile from "@/components/experts/NewWorkFile";
 import { isRootAgentProjectId } from "@/lib/rootAgent";
 import { expertSkillAction } from "@/lib/expert-skill-command";
+import { expertWorkFileCommand, suggestedWorkFileName } from "@/lib/expert-work-file-command";
 import { projectDisplayLabel } from "@/components/layout/sidebar-labels";
-import type { ExpertWelcome, Message } from "@/types/ui";
+import type { ExpertWelcome, Message, ProjectFile } from "@/types/ui";
 
 import Composer from "./Composer";
 import ConnectionBanner from "./ConnectionBanner";
@@ -62,6 +64,8 @@ type ChatPanelProps = {
   onSendMessage?: () => boolean | void;
   onOpenSettings?: () => void;
   canSaveExpertSkill?: boolean;
+  onOpenSavedWorkFile?: (file: ProjectFile) => void;
+  onWorkFileSaved?: () => void;
 };
 
 function mapConversationMessages(conversation: ConversationDetail): Message[] {
@@ -189,6 +193,8 @@ export default function ChatPanel({
   onOpenExpertSettings,
   onComposerCommand,
   canSaveExpertSkill,
+  onOpenSavedWorkFile,
+  onWorkFileSaved,
   onSendMessage,
   onOpenSettings
 }: ChatPanelProps) {
@@ -205,6 +211,8 @@ export default function ChatPanel({
   const [restoredFailure, setRestoredFailure] = useState<ChatTurnFailure | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [workFileDraft, setWorkFileDraft] = useState<{ pageId: string; name: string; content: string } | null>(null);
+  const [workFileError, setWorkFileError] = useState<string | null>(null);
   const wasLoadingRef = useRef(false);
   const completedConversationIdRef = useRef<string | null>(null);
   const hasUsedToolRef = useRef(false);
@@ -377,11 +385,39 @@ export default function ChatPanel({
     if (!canRetry || !turnFailure || !lastUserMessage) return;
     resetErrorPresentation();
     setRestoredFailure(null);
+    const workFile = onOpenSavedWorkFile && activeProjectId
+      ? expertWorkFileCommand(lastUserMessage.content, false)
+      : undefined;
     append(lastUserMessage.content, {
-      metadata: messageMetadata,
+      ...(workFile?.generate && activeProjectId ? workFileDraftOptions(activeProjectId, workFile.name) : { metadata: messageMetadata }),
       retryFailureId: turnFailure.id,
       echoUserMessage: false,
     });
+  }
+
+  function openWorkFileDraft(content: string, name = suggestedWorkFileName(content)) {
+    if (activeProjectId && onOpenSavedWorkFile) setWorkFileDraft({ pageId: activeProjectId, name, content });
+  }
+
+  function workFileDraftOptions(pageId: string, name: string) {
+    return {
+      metadata: { ...messageMetadata, expert_work_file_draft: true },
+      onReplyComplete: (content: string) => setWorkFileDraft({ pageId, name, content }),
+    };
+  }
+
+  function handleComposerCommand(message: string, includesTransferredText: boolean) {
+    const command = onOpenSavedWorkFile && expertWorkFileCommand(message, includesTransferredText);
+    if (!command || command.generate) return !isLoading && onComposerCommand?.(message, includesTransferredText) === true;
+    const reply = [...messages].reverse().find((entry) =>
+      entry.role === "assistant" && !entry.incomplete && entry.content.trim());
+    if (reply) {
+      setWorkFileError(null);
+      openWorkFileDraft(reply.content, command.name);
+    } else {
+      setWorkFileError(activeProjectId ?? null);
+    }
+    return true;
   }
 
   function ignoreDroppedFiles(event: DragEvent) {
@@ -392,7 +428,13 @@ export default function ChatPanel({
   }
 
   function sendMessage(message: string, includesTransferredText = false, creationContext?: ExpertCreationContext): boolean {
+    setWorkFileError(null);
     if (onSendMessage?.() === false) return false;
+    const workFile = !creationContext && onOpenSavedWorkFile && expertWorkFileCommand(message, includesTransferredText);
+    if (workFile && workFile.generate && activeProjectId) {
+      append(message, workFileDraftOptions(activeProjectId, workFile.name));
+      return true;
+    }
     const action = canSaveExpertSkill && activeProjectId
       ? expertSkillAction(message, activeProjectId, includesTransferredText)
       : undefined;
@@ -403,7 +445,7 @@ export default function ChatPanel({
   }
 
   const composerProps = {
-    onCommand: isLoading ? undefined : onComposerCommand,
+    onCommand: handleComposerCommand,
     onSend: sendMessage,
     isStreaming: isWaitingForReply,
     onStop: () => stop()
@@ -470,6 +512,14 @@ export default function ChatPanel({
           onRetry={() => setConnectionStatus("connected")}
         />
       )}
+      {workFileError && workFileError === activeProjectId && onOpenSavedWorkFile ? (
+        <p role="alert" className="px-4 py-2 text-sm text-red-400">Ask your Expert for a reply before saving it to Your Files.</p>
+      ) : null}
+      {workFileDraft && workFileDraft.pageId === activeProjectId && onOpenSavedWorkFile ? (
+        <NewWorkFile key={workFileDraft.pageId} pageId={workFileDraft.pageId}
+          onClose={() => setWorkFileDraft(null)} onSaved={() => onWorkFileSaved?.()}
+          replyDraft={{ name: workFileDraft.name, content: workFileDraft.content, pageName: activeProjectName ?? "This Expert", onOpen: onOpenSavedWorkFile }} />
+      ) : null}
 
       {showCurrentPlace && contentOverride === undefined ? (
         <div
@@ -506,6 +556,8 @@ export default function ChatPanel({
                 streaming: isLoading,
               } : undefined}
               onOpenExpertSettings={onOpenExpertSettings}
+              onSaveReply={onOpenSavedWorkFile ? openWorkFileDraft : undefined}
+              disableSaveReply={isLoading}
               revealExpertSave={expertPageSaved && activeProjectId && pendingExpertSaveReveals.current.has(activeProjectId)
                 ? () => pendingExpertSaveReveals.current.delete(activeProjectId) : undefined}
             >

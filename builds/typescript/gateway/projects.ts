@@ -272,11 +272,11 @@ export class GatewayProjectService {
     });
   }
 
-  async createExpertWorkFile(projectId: string, name: string, content: string): Promise<void> {
+  async createExpertWorkFile(projectId: string, name: string, content: string): Promise<GatewayProjectFile> {
     if (!/^[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*\.md$/u.test(name) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\.md$/iu.test(name)) {
       throw new ExpertPageFileError(400, "Choose a different file name.");
     }
-    await this.changeProjects(async () => {
+    return this.changeProjects(async () => {
       const root = await this.expertPageRoot(projectId);
       const directory = path.join(root, "added");
       await mkdir(directory, { recursive: true });
@@ -295,6 +295,7 @@ export class GatewayProjectService {
           throw error;
         }
         await recordWorkFileChange(this.memoryRoot, logicalFile, null, Buffer.from(content, "utf8"), `Add page file ${name}`);
+        return { name: `added/${name}`, path: `documents/${projectId}/added/${name}` };
       });
     });
   }
