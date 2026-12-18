@@ -2,6 +2,7 @@ import type { ExpertWelcome, Project, ProjectFile } from "@/types/ui";
 
 import { authenticatedFetch } from "./auth-adapter";
 import { parseSSE } from "./sse-parser";
+import { clientTimeZoneHeaders } from "./runtime-api-base";
 import {
   GatewayError,
   GatewayNotFoundError,
@@ -284,7 +285,8 @@ export async function* sendMessage(
   options: SendMessageOptions = {}
 ): AsyncIterable<ChatEvent> {
   const headers: Record<string, string> = withLocalOwnerHeaders({
-    "Content-Type": "application/json"
+    "Content-Type": "application/json",
+    ...clientTimeZoneHeaders(),
   });
   const chatTimingId = resolveChatTimingId();
   if (chatTimingId) headers["x-braindrive-chat-timing-id"] = chatTimingId;

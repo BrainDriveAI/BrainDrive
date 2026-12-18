@@ -44,6 +44,8 @@ After a confirmed first-plan snapshot save, the client draws a BrainDrive notice
 
 The starting snapshot preserves the first handoff in Your Journal. Later corrections to starting facts and new Goals or Plan decisions add a dated record alongside the original snapshot. The Memory tools continue to support exact corrections to ordinary check-ins, and the owner can edit the Journal directly in Your Files.
 
+New Expert Journal headings use the [request's local calendar date](../integrations/gateway.md), including first-plan snapshots, check-ins, and dated Goals or Plan changes. The date labels the report or decision, and the entry can describe an event from a different day. File saved-at times and history retain their absolute timestamps. Existing Journal headings remain as saved.
+
 When a Journal repair saves a pending check-in to a recovery file, the client shows the exact recovery path and confirms that the original was preserved. The save notice also appears in the saved conversation.
 
 Expert archive review uses the local package catalog bundled with the runtime. A package claiming BrainDrive as creator can be installed when its validated file paths and contents match a bundled Expert. Other packages making that claim remain inspectable in the review card and cannot be confirmed. The fingerprint shown in the card identifies the exact uploaded ZIP.

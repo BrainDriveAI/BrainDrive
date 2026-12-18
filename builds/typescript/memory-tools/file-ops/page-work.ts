@@ -3,6 +3,7 @@ import { lstat, realpath, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 
+import { formatCalendarDate } from "../../calendar-date.js";
 import type { ToolContext, ToolDefinition } from "../../contracts.js";
 import { commitMemoryPathWithNewFiles, withWorkFileLock, WorkFileConflictError } from "../../git.js";
 import { auditLogRequired } from "../../logger.js";
@@ -258,7 +259,7 @@ async function saveFirstPlan(context: ToolContext, input: Record<string, unknown
     if (isBlankPageWork(nextGoals) || isBlankPageWork(nextPlan)) {
       throw new ToolExecutionFailure("invalid_input", "Finish the reviewed Goals and Plan and update their starter status before saving.");
     }
-    const date = new Date().toISOString().slice(0, 10);
+    const date = context.localDate ?? formatCalendarDate();
     const entry = `## ${date} - Starting snapshot\n\n- Entry: ${starting_point}\n- First action: ${first_action}\n`;
     const changes: Change[] = [
       ...(goals_edits.length ? [{ ...goals, next: Buffer.from(nextGoals) }] : []),
@@ -310,7 +311,7 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     if (journal_correction && correction === null) {
       throw new ToolExecutionFailure("invalid_input", "Goals, Plan and Journal stayed unchanged. Read the journal and retry with journal_correction: identify one dated entry with entry_contains and copy the exact wording to correct from that entry.");
     }
-    const date = new Date().toISOString().slice(0, 10);
+    const date = context.localDate ?? formatCalendarDate();
     const entry = `## ${date} - ${title} updated\n\n- Context: ${name}\n- Entry: ${reason}\n- Signals:\n  - Change: ${change}\n    Reason: ${reason}\n`;
     const correctExistingEntry = correction != null && preservesStartingSnapshots(currentJournal, correction);
     const journalNext = Buffer.from(correctExistingEntry ? correction : prependJournalEntry(currentJournal, entry));
@@ -367,13 +368,13 @@ export async function repairPageJournal(context: ToolContext, file: string, pend
     if (journal.status === "ok") return { path: relative, status: "ok" };
     const template = `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n`;
     if (journal.status === "unreadable") {
-      const now = new Date().toISOString();
-      const date = now.slice(0, 10);
+      const now = new Date();
+      const date = context.localDate ?? formatCalendarDate(now);
       const content = pendingEntry ? prependJournalEntry(template, checkInEntry(date, journalBody(pendingEntry))) : template;
       // A retry with the same dated check-in addresses the same recovery file.
       const stamp = pendingEntry
         ? `${date}-${createHash("sha256").update(content).digest("hex").slice(0, 16)}`
-        : now.replace(/[:.]/gu, "-");
+        : now.toISOString().replace(/[:.]/gu, "-");
       const backup = target.replace(/\.md$/u, `-recovery-${stamp}.md`);
       const backupRelative = path.relative(root, backup).split(path.sep).join("/");
       const bytes = Buffer.from(content);
@@ -434,7 +435,7 @@ async function appendPageJournal(context: ToolContext, input: Record<string, unk
     if (journal.status !== "ok") {
       throw new ToolExecutionFailure("invalid_input", "The destination Journal is missing or needs repair. Open it before saving.");
     }
-    const date = new Date().toISOString().slice(0, 10);
+    const date = context.localDate ?? formatCalendarDate();
     const body = journalBody(entry);
     const next = extend_entry_contains
       ? extendJournalEntry(journal.content, extend_entry_contains, body)

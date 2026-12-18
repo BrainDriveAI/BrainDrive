@@ -8,6 +8,7 @@ import Fastify from "fastify";
 import type { FastifyReply, FastifyRequest, RouteHandlerMethod } from "fastify";
 import { z } from "zod";
 
+import { CLIENT_TIME_ZONE_HEADER, formatCalendarDate } from "../calendar-date.js";
 import { createGatewayAdapter } from "../adapters/gateway.js";
 import { canonicalizeRootAgentProjectId, ROOT_AGENT_CANONICAL_ID } from "../memory/root-agent.js";
 import {
@@ -1002,7 +1003,8 @@ export async function buildServer(rootDir = process.cwd()) {
     const starterInstructions = isStarterTurn ? await experts.starterGuidance() : "";
     const conversationSkillIds = conversations.getConversationSkills(conversationId) ?? [];
     const projectSkillIds = projectId ? (await projects.getProjectSkills(projectId)) ?? [] : [];
-    const bootstrapPrompt = buildBootstrapPrompt();
+    const localDate = formatCalendarDate(new Date(currentUserMessage.timestamp), request.headers[CLIENT_TIME_ZONE_HEADER]);
+    const bootstrapPrompt = buildBootstrapPrompt(localDate);
     const skillIds = isExpertTurn ? [] : [...projectSkillIds, ...conversationSkillIds];
     const promptWithSkills = await skills.composePromptWithSkills("", skillIds);
 
@@ -1211,6 +1213,7 @@ export async function buildServer(rootDir = process.cwd()) {
         {
           memoryRoot: runtimeConfig.memory_root,
           bootstrapPrompt,
+          localDate,
           contextBudget,
           refreshWorkingContext(tools, liveMessageTokens) {
             const prepared = prepareContextWindow({
@@ -4318,7 +4321,7 @@ function buildDesktopCorsHeaders(
     vary: "origin",
     "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
     "access-control-allow-headers":
-      "authorization,content-type,x-actor-id,x-actor-type,x-auth-mode,x-actor-permissions,x-braindrive-desktop-token,x-conversation-id",
+      `authorization,content-type,x-actor-id,x-actor-type,x-auth-mode,x-actor-permissions,x-braindrive-desktop-token,x-conversation-id,${CLIENT_TIME_ZONE_HEADER}`,
     "access-control-expose-headers":
       "x-conversation-id,x-context-window-warning,x-context-window-estimated-tokens,x-context-window-budget-tokens,x-context-window-ratio,x-context-window-threshold,x-context-window-managed,x-context-window-message",
     "access-control-allow-credentials": "true",

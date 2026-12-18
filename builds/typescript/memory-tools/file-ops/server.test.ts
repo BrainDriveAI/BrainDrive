@@ -576,6 +576,7 @@ describe("Expert page work", () => {
       const local = createLocalPaaAuthService(() => ({ actor_id: "owner", actor_type: "owner", created_at: new Date().toISOString() }), root);
       const authorize = vi.fn(local.authorize);
       const context: ToolContext = { ...toolContext(root), authService: { ...local, authorize },
+        localDate: "2026-12-16",
         paaAuthContext: await local.authenticate({ authentication_id: "test-auth", correlation_id: "test-correlation" }) };
 
       await expect(repair.execute(toolContext(root), args)).rejects.toMatchObject({ code: "permission_denied" });
@@ -585,7 +586,7 @@ describe("Expert page work", () => {
       expect(result).toMatchObject({ status: "unreadable", pending_entry_saved: true });
       expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ resource_id: result.recovery_path, action: "write" }));
       const recovered = path.join(root, result.recovery_path);
-      expect(await readFile(recovered, "utf8")).toMatch(/## \d{4}-\d{2}-\d{2} - Check-in\n\n- Entry: Set aside \$80 for registration\./u);
+      expect(await readFile(recovered, "utf8")).toContain("## 2026-12-16 - Check-in\n\n- Entry: Set aside $80 for registration.");
       await expect(repair.execute(context, args)).resolves.toEqual(result);
       expect(await historyForPath(root, recovered)).toHaveLength(1);
       expect(await readFile(path.join(root, journal))).toEqual(unreadable);
