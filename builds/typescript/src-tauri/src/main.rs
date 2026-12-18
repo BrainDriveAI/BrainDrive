@@ -920,6 +920,7 @@ fn start_runtime(app: &tauri::AppHandle) -> Result<RuntimeStartup, String> {
         paths: &paths,
         port: gateway_port,
         gateway_base_url: &gateway_base_url,
+        app_version: app.package_info().version.to_string(),
         desktop_api_token: &desktop_api_token,
         internal_transport_token: &browser_access_settings.transport_secret,
         mcp_servers_file: &mcp_servers_file,
@@ -1515,6 +1516,7 @@ struct GatewayLaunch<'a> {
     paths: &'a RuntimePaths,
     port: u16,
     gateway_base_url: &'a str,
+    app_version: String,
     desktop_api_token: &'a str,
     internal_transport_token: &'a str,
     mcp_servers_file: &'a Path,
@@ -1536,6 +1538,7 @@ fn spawn_gateway(launch: GatewayLaunch<'_>) -> Result<Child, String> {
         .current_dir(launch.typescript_root)
         .env("NODE_ENV", "production")
         .env("BRAINDRIVE_INSTALL_MODE", "local")
+        .env("BRAINDRIVE_APP_VERSION", launch.app_version)
         .env("BRAINDRIVE_BIND_ADDRESS", "127.0.0.1")
         .env("BRAINDRIVE_PORT", launch.port.to_string())
         .env("BRAINDRIVE_TRUST_PROXY", "false")
