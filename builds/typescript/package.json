@@ -1,6 +1,6 @@
 {
   "name": "braindrive",
-  "version": "26.12.17",
+  "version": "26.12.18",
   "description": "BrainDrive core runtime: gateway, engine, auth, memory, and web client",
   "private": true,
   "type": "module",

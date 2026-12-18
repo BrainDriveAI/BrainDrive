@@ -1,3 +1,23 @@
+## [26.12.18] - 2026-12-18
+
+BrainDrive Developer Beta.
+
+### Added
+
+- Save an Expert reply as a named, editable document in Your Files.
+
+### Changed
+
+- New Expert pages use `goals.md` for Your Goals. Existing pages keep their saved Goals file and its history. Older Expert packages can still seed Goals on installation.
+- Create an Expert makes optional skills clear and shows errors and save confirmation where the owner is working.
+- Importing a Memory backup requires confirmation and offers a recovery download for current Memory.
+
+### Fixed
+
+- Expert Journal entries use the owner's time zone, and Finance keeps the original Journal snapshot when goals change.
+- Expert chats preserve line breaks, and cross-page planning checks overlapping commitments against the owner's available time.
+- Desktop Settings reports the installed build version. macOS packaging verifies that the bundled Git executable is available to BrainDrive.
+
 ## [26.12.17] - 2026-12-17
 
 BrainDrive Developer Beta.
