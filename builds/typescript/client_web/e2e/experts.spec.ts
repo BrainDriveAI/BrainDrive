@@ -785,10 +785,7 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await page.getByRole("button", { name: "Save file", exact: true }).click();
   await page.getByRole("button", { name: "Workshop Notes", exact: true }).click();
   await expect(page.getByRole("article", { name: "Document content" })).toHaveText("A reliable checkpoint.");
-  await page.getByRole("button", { name: "Put inside the Expert", exact: true }).click();
-  await expect(page.getByRole("alertdialog", { name: "Put this file inside the Expert?" })).toContainText("A reliable checkpoint.");
-  await page.getByRole("button", { name: "Put inside", exact: true }).click();
-  await expect(page.getByRole("status").filter({ hasText: "A copy is now inside this Expert" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Put inside the Expert", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Delete file", exact: true }).click();
   await page.getByRole("alertdialog", { name: "Delete this file?" }).getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByRole("article", { name: "Document content" })).toHaveText("A reliable checkpoint.");
@@ -798,10 +795,11 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await expect(page.getByRole("button", { name: "Instructions", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Workshop action plan", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Workshop follow up email", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Workshop notes", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Workshop notes", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Share this Expert" }).click();
   const share = page.getByRole("region", { name: "From BrainDrive: share this Expert" });
   await expect(share.getByText("BrainDrive pages, Your Memory and BrainDrive's tools don't travel with this Expert.", { exact: true })).toBeVisible();
+  await expect(share.getByText("A reliable checkpoint.", { exact: true })).toHaveCount(0);
   await expect(page.locator("main summary").filter({ hasText: /^plugin.json$/ })).toBeVisible();
   await expect(page.locator("main summary").filter({ hasText: /^skills\/workshop-action-plan\/SKILL\.md$/ })).toBeVisible();
   await expect(page.locator("main summary").filter({ hasText: /^skills\/workshop-follow-up-email\/SKILL\.md$/ })).toBeVisible();
@@ -809,6 +807,14 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await page.getByRole("button", { name: "Save as a plugin" }).click();
   const download = await downloadEvent;
   const artifact = await download.path();
+
+  await visit("Your Files");
+  const workshopNotes = page.getByRole("button", { name: "Workshop Notes", exact: true });
+  await workshopNotes.click();
+  await page.getByRole("button", { name: "Delete file", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm delete file", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Your work" })).toBeVisible();
+  await expect(workshopNotes).toHaveCount(0);
 
   await openPage(true);
   await visit("Settings");

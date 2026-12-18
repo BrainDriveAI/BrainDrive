@@ -401,13 +401,6 @@ export async function registerExpertRoutes(
     return projects.expertPageFileHistory(id, query.path, query.version);
   });
 
-  app.post("/pages/:id/copy-reference", async (request, reply) => {
-    const { id } = pageParams.parse(request.params);
-    const file = workFilePath.extend({ content: z.string().max(256 * 1024) }).parse(request.body);
-    await experts.copyWorkFileAsReference(id, file.path, file.content);
-    return reply.code(204).send();
-  });
-
   app.post("/pages/:id/export-review", async (request) => {
     const { id } = pageParams.parse(request.params);
     const review = await experts.reviewExport(id, exportOptions.parse(request.body ?? {}));
