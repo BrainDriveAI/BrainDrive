@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { TailscaleAccessStatus } from "@/api/desktop-tailscale-access";
@@ -44,6 +44,8 @@ const downloadLibraryExportMock = vi.fn<
   () => Promise<{ fileName: string; blob: Blob }>
 >();
 const importLibraryArchiveMock = vi.fn();
+const getMigrationRecoveryMock = vi.fn<() => Promise<boolean>>();
+const downloadMigrationRecoveryMock = vi.fn();
 const updateProviderCredentialMock = vi.fn<
   (payload?: unknown) => Promise<{ settings: GatewaySettings }>
 >();
@@ -94,6 +96,8 @@ vi.mock("@/api/gateway-adapter", () => ({
   restoreMemoryBackup: (payload?: GatewayMemoryBackupRestoreRequest) => restoreMemoryBackupMock(payload),
   getProviderModels: (providerProfile?: string) => getProviderModelsMock(providerProfile),
   downloadLibraryExport: () => downloadLibraryExportMock(),
+  getMigrationRecovery: () => getMigrationRecoveryMock(),
+  downloadMigrationRecovery: () => downloadMigrationRecoveryMock(),
   importLibraryArchive: (file: Blob) => importLibraryArchiveMock(file),
   getRootAgent: () => getRootAgentMock(),
 }));
@@ -311,6 +315,8 @@ describe("SettingsModal", () => {
     refreshEmailCreditStatusMock.mockReset();
     downloadLibraryExportMock.mockReset();
     importLibraryArchiveMock.mockReset();
+    getMigrationRecoveryMock.mockReset().mockResolvedValue(false);
+    downloadMigrationRecoveryMock.mockReset();
     updateProviderCredentialMock.mockReset();
     removeProviderCredentialMock.mockReset();
     updateMemoryBackupSettingsMock.mockReset();
@@ -603,7 +609,7 @@ describe("SettingsModal", () => {
     });
   });
 
-  it("imports a migration archive from the export tab", async () => {
+  it("shows what will be replaced and imports only after explicit confirmation", async () => {
     const user = userEvent.setup();
     render(<SettingsModal mode="local" onClose={() => {}} />);
 
@@ -613,14 +619,24 @@ describe("SettingsModal", () => {
 
     await user.click(screen.getAllByRole("button", { name: "Migrate" })[0]!);
 
-    const importInput = screen.getByLabelText("Choose file") as HTMLInputElement;
+    const importInput = screen.getAllByLabelText("Choose file")[0] as HTMLInputElement;
     const file = new File(["archive"], "memory-migration.tar.gz", { type: "application/gzip" });
     await user.upload(importInput, file);
-    await user.click(screen.getAllByRole("button", { name: "Import" })[0]!);
+    const importButton = screen.getAllByRole("button", { name: "Import" })[0]!;
+    await user.click(importButton);
+    const review = screen.getByRole("alertdialog", { name: "Replace your current Memory?" });
+    expect(review).toHaveTextContent("work added since the export");
+    expect(importLibraryArchiveMock).not.toHaveBeenCalled();
+    await user.click(within(review).getByRole("button", { name: "Cancel" }));
+    expect(importButton).toHaveFocus();
+    expect(importLibraryArchiveMock).not.toHaveBeenCalled();
+    await user.click(importButton);
+    await user.click(screen.getByRole("button", { name: /^Replace Memory$/u }));
 
     await waitFor(() => {
       expect(importLibraryArchiveMock).toHaveBeenCalledTimes(1);
     });
+    expect(importLibraryArchiveMock).toHaveBeenCalledWith(file);
     expect(resetGatewayChatRuntimeMock).toHaveBeenCalledTimes(1);
   });
 
@@ -639,11 +655,25 @@ describe("SettingsModal", () => {
     await user.click(importButton);
     expect(importLibraryArchiveMock).not.toHaveBeenCalled();
 
-    const importInput = screen.getByLabelText("Choose file") as HTMLInputElement;
+    const importInput = screen.getAllByLabelText("Choose file")[0] as HTMLInputElement;
     const file = new File(["archive"], "memory-migration.tar.gz", { type: "application/gzip" });
     await user.upload(importInput, file);
 
     expect(importButton).toBeEnabled();
+  });
+
+  it("offers the recovery download when the prior import left a copy", async () => {
+    getMigrationRecoveryMock.mockResolvedValue(true);
+    downloadMigrationRecoveryMock.mockResolvedValue({
+      fileName: "memory-before-import.tar.gz",
+      blob: new Blob(["synthetic recovery"]),
+    });
+    const user = userEvent.setup();
+    render(<SettingsModal mode="local" onClose={() => {}} />);
+    await user.click(screen.getAllByRole("button", { name: "Migrate" })[0]!);
+    await user.click((await screen.findAllByRole("button", { name: "Download recovery copy" }))[0]!);
+    expect(downloadMigrationRecoveryMock).toHaveBeenCalledOnce();
+    expect(importLibraryArchiveMock).not.toHaveBeenCalled();
   });
 
   it("shows omitted Expert names before the import signs the owner out", async () => {
@@ -664,11 +694,13 @@ describe("SettingsModal", () => {
     try {
       render(<SettingsModal mode="local" onClose={() => {}} />);
       await user.click((await screen.findAllByRole("button", { name: "Migrate" }))[0]!);
-      await user.upload(screen.getByLabelText("Choose file"),
+      await user.upload(screen.getAllByLabelText("Choose file")[0]!,
         new File(["archive"], "memory-migration.tar.gz", { type: "application/gzip" }));
       await user.click(screen.getAllByRole("button", { name: "Import" })[0]!);
+      await user.click(screen.getByRole("button", { name: /^Replace Memory$/u }));
       await waitFor(() => expect(logoutMock).toHaveBeenCalledOnce());
-      expect(notify).toHaveBeenCalledWith(`Import complete.\n\n${warning}`);
+      expect(notify).toHaveBeenCalledWith(expect.stringContaining("Settings → Migrate to download the recovery copy"));
+      expect(notify).toHaveBeenCalledWith(expect.stringContaining(warning));
     } finally {
       notify.mockRestore();
     }

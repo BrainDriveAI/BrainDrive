@@ -886,7 +886,24 @@ export async function deleteProviderModel(
 }
 
 export async function downloadLibraryExport(): Promise<ExportDownload> {
-  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/export`, {
+  return downloadMigrationArchive("/export");
+}
+
+export async function getMigrationRecovery(): Promise<boolean> {
+  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/migration/recovery`, {
+    headers: withLocalOwnerHeaders(),
+  });
+  if (!response.ok) throw await toGatewayError(response);
+  const result = await response.json() as { available: boolean };
+  return result.available;
+}
+
+export async function downloadMigrationRecovery(): Promise<ExportDownload> {
+  return downloadMigrationArchive("/migration/recovery/download");
+}
+
+async function downloadMigrationArchive(route: string): Promise<ExportDownload> {
+  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}${route}`, {
     headers: withLocalOwnerHeaders(),
   });
 
@@ -903,7 +920,7 @@ export async function downloadLibraryExport(): Promise<ExportDownload> {
 }
 
 export async function importLibraryArchive(file: Blob): Promise<GatewayMigrationImportResult> {
-  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/migration/import`, {
+  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/migration/import?confirm=replace-memory`, {
     method: "POST",
     headers: withLocalOwnerHeaders({
       "Content-Type": "application/gzip",

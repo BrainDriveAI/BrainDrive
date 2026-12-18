@@ -498,7 +498,7 @@ describe("gateway-adapter onboarding settings", () => {
     await importLibraryArchive(new Blob(["archive"], { type: "application/gzip" }));
 
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/migration/import",
+      "/api/migration/import?confirm=replace-memory",
       expect.objectContaining({
         method: "POST",
         headers: expect.objectContaining({ "Content-Type": "application/gzip" }),

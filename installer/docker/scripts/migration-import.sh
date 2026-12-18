@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 1 || $# -gt 2 ]]; then
-  echo "Usage: ./scripts/migration-import.sh <archive-file> [base-url]"
+if [[ "${1:-}" != "--replace-memory" || $# -lt 2 || $# -gt 3 ]]; then
+  echo "Import replaces current Memory, including work added since the export." >&2
+  echo "Usage: ./scripts/migration-import.sh --replace-memory <archive-file> [base-url]" >&2
   exit 1
 fi
+shift
 
 ARCHIVE_FILE="$1"
 if [[ ! -f "${ARCHIVE_FILE}" ]]; then
@@ -53,7 +55,7 @@ response="$(
     -X POST \
     "${headers[@]}" \
     --data-binary "@${ARCHIVE_FILE}" \
-    "${BASE_URL}/api/migration/import"
+    "${BASE_URL}/api/migration/import?confirm=replace-memory"
 )"
 
 echo "${response}" | node -e "let raw='';process.stdin.on('data',d=>raw+=d).on('end',()=>{try{const payload=JSON.parse(raw);process.stdout.write(JSON.stringify(payload,null,2)+'\n');}catch{process.stdout.write(raw+'\n');}});"

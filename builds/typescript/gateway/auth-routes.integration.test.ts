@@ -4591,17 +4591,23 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     expect(exportResponse.statusCode).toBe(200);
     expect(exportResponse.headers["content-type"]).toContain("application/gzip");
 
-    await writeFile(path.join(memoryRoot, "documents", "migration-note.md"), "mutated\n", "utf8");
-
-    const importResponse = await context.app.inject({
-      method: "POST",
-      url: "/migration/import",
-      headers: {
-        authorization: `Bearer ${tokenPayload.access_token}`,
-        "content-type": "application/gzip",
-      },
-      payload: exportResponse.rawPayload,
+    const existingNote = path.join(memoryRoot, "documents", "migration-note.md");
+    const newNote = path.join(memoryRoot, "documents", "saturday-prep.md");
+    await writeFile(existingNote, "newer revision\n");
+    await writeFile(newNote, "Pack the blue folder on Saturday.\n");
+    const ownerHeaders = { authorization: `Bearer ${tokenPayload.access_token}` };
+    const importArchive = (url: string, payload: Buffer, headers = ownerHeaders) => context!.app.inject({
+      method: "POST", url, headers: { ...headers, "content-type": "application/gzip" }, payload,
     });
+    const importPath = "/migration/import?confirm=replace-memory";
+    const recoveryPath = "/migration/recovery";
+    expect((await importArchive("/migration/import", exportResponse.rawPayload)).statusCode).toBe(400);
+    expect((await importArchive(importPath, Buffer.from("not a gzip archive"))).statusCode).toBe(400);
+    expect((await context.app.inject({ method: "GET", url: recoveryPath, headers: ownerHeaders })).json()).toEqual({ available: false });
+    expect(await readFile(existingNote, "utf8")).toBe("newer revision\n");
+    expect(await readFile(newNote, "utf8")).toBe("Pack the blue folder on Saturday.\n");
+
+    const importResponse = await importArchive(importPath, exportResponse.rawPayload);
     expect(importResponse.statusCode).toBe(201);
     const imported = parseJson<{
       restored: { memory: boolean; secrets: boolean };
@@ -4618,8 +4624,27 @@ describe("gateway auth route integration", { concurrent: false }, () => {
 
     const restoredFile = await readFile(path.join(memoryRoot, "documents", "migration-note.md"), "utf8");
     expect(restoredFile).toBe("original\n");
+    await expect(readFile(newNote, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 
     const restoredVault = await readFile(path.join(secretsRoot, "vault.json"), "utf8");
     expect(restoredVault).toContain("auth/jwt/signing_key");
+
+    expect((await context.app.inject({ method: "GET", url: recoveryPath + "/download" })).statusCode).toBe(401);
+    const login = await context.app.inject({
+      method: "POST", url: "/auth/login",
+      payload: { identifier: "owner", password: "password123" },
+    });
+    expect(login.statusCode).toBe(200);
+    const freshHeaders = { authorization: `Bearer ${login.json().access_token}` };
+    const status = await context.app.inject({ method: "GET", url: recoveryPath, headers: freshHeaders });
+    expect(status.json()).toEqual({ available: true });
+    const recovery = await context.app.inject({ method: "GET", url: recoveryPath + "/download", headers: freshHeaders });
+    expect(recovery.statusCode).toBe(200);
+    expect(recovery.headers["content-disposition"]).toMatch(/attachment; filename="memory-before-import-/u);
+    const reapplied = await importArchive(importPath, recovery.rawPayload, freshHeaders);
+    expect(reapplied.statusCode).toBe(201);
+    expect(reapplied.json().restored).toEqual({ memory: true, secrets: false });
+    expect(await readFile(existingNote, "utf8")).toBe("newer revision\n");
+    expect(await readFile(newNote, "utf8")).toBe("Pack the blue folder on Saturday.\n");
   });
 });
