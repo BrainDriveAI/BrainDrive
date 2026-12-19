@@ -332,12 +332,13 @@ Authentication:
 ### migration-import (`migration-import.sh`, `migration-import.ps1`)
 
 What it does:
-- Calls the same Gateway API import endpoint used by the app (`POST /api/migration/import`).
-- Restores memory + included secrets from a migration archive without container restart.
+- Calls the same Gateway API import endpoint used by the app (`POST /api/migration/import?confirm=replace-memory`).
+- Replaces current Memory and restores any included secrets without restarting the container. The flag confirms that work added since the export will be replaced.
+- Settings → Migrate offers a Memory-only recovery copy from before the import.
 
 Usage:
-- Shell: `./installer/docker/scripts/migration-import.sh <archive-file> [base-url]`
-- PowerShell: `.\installer\docker\scripts\migration-import.ps1 -ArchiveFile <path> [-BaseUrl <url>] [-Mode dev|local|prod]`
+- Shell: `./installer/docker/scripts/migration-import.sh --replace-memory <archive-file> [base-url]`
+- PowerShell: `.\installer\docker\scripts\migration-import.ps1 -ArchiveFile <path> -ReplaceMemory [-BaseUrl <url>] [-Mode dev|local|prod]`
 
 Authentication:
 - Same credential resolution as `migration-export`.

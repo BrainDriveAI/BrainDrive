@@ -40,7 +40,8 @@ Use these terms consistently in developer pages, issues, reviews, and AI-agent i
 - **Docker local**: published-image, localhost-oriented deployment.
 - **Docker prod**: public deployment packaging with an edge service and production safeguards.
 - **Tauri desktop**: native shell that starts or connects to a local runtime and hosts the web client.
-- **Context window** means the token capacity used to budget a model request. For Ollama, the owner can set a limit for the selected server and model. [Gateway integration](integrations/gateway.md)
+- **Context window** means the token capacity used to budget a model request. BrainDrive detects it automatically for Ollama when the provider reports a limit. [Gateway integration](integrations/gateway.md)
+- **Calendar date** means the local day shown in chat and dated Expert Journal headings. A saved-at time identifies an absolute instant that the client can display in its local time zone. [Gateway integration](integrations/gateway.md)
 
 ## Component terms
 

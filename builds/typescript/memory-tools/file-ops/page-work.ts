@@ -3,14 +3,15 @@ import { lstat, realpath, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 
+import { formatCalendarDate } from "../../calendar-date.js";
 import type { ToolContext, ToolDefinition } from "../../contracts.js";
 import { commitMemoryPathWithNewFiles, withWorkFileLock, WorkFileConflictError } from "../../git.js";
 import { auditLogRequired } from "../../logger.js";
 import { writeMemoryFileAtomically } from "../../memory/expert-setup.js";
-import { correctJournalEntry, extendJournalEntry, PAGE_JOURNAL_ANCHOR, prependJournalEntry, readJournalPage, readPageJournal, repairReadableJournal, type JournalPageOptions } from "../../memory/page-journal.js";
+import { correctJournalEntry, extendJournalEntry, PAGE_JOURNAL_ANCHOR, prependJournalEntry, preservesStartingSnapshots, readJournalPage, readPageJournal, repairReadableJournal, STARTING_SNAPSHOT_EDIT_MESSAGE, type JournalPageOptions } from "../../memory/page-journal.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../../memory/paths.js";
 import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../../memory/work-file-history.js";
-import { activePageFile, activePageWorkFile, findActiveExpertPages, PAGE_WORK_FILES, refreshYourPages } from "../../memory/your-pages.js";
+import { activePageFile, activePageWorkFile, findActiveExpertPages, GOALS_FILE, GOALS_FILE_CONFLICT, isGoalsFile, LEGACY_GOALS_FILE, PAGE_WORK_FILES, refreshYourPages, resolveExpertGoals } from "../../memory/your-pages.js";
 import { ToolExecutionFailure, toToolFailure } from "../../tool-error.js";
 
 const maxSentenceLength = 500;
@@ -103,11 +104,14 @@ async function appendProfileFact(context: ToolContext, input: Record<string, unk
   });
 }
 
-function applyExactEdits(text: string, edits: z.infer<typeof exactEdit>[]) {
-  const patches = edits.map(({ find, replace }) => {
+function applyExactEdits(text: string, edits: z.infer<typeof exactEdit>[], document: string) {
+  const patches = edits.map(({ find, replace }, index) => {
     const start = text.indexOf(find);
     if (start === -1 || start !== text.lastIndexOf(find) || find === replace) {
-      throw new ToolExecutionFailure("invalid_input", "Each requested change must match exactly one passage and change its wording.");
+      throw new ToolExecutionFailure(
+        "invalid_input",
+        `Edit ${index + 1} to ${document} could not be applied. Each requested change must match exactly one passage and change its wording. Reread ${document} and revise that edit.`,
+      );
     }
     return { start, end: start + find.length, replace };
   }).sort((first, second) => second.start - first.start);
@@ -165,7 +169,9 @@ export function pagePlanDraft(toolName: string, input: Record<string, unknown>):
 export async function readPagePlanRevision(memoryRoot: string, pageId: string): Promise<string> {
   const root = await realpath(memoryRoot);
   const folder = path.join(root, "documents", firstPlanPayload.shape.page_id.parse(pageId));
-  const files = await Promise.all(Object.keys(PAGE_WORK_FILES).map(async (name) => {
+  const goals = await resolveExpertGoals(root, pageId);
+  const goalsFiles = goals.status === "conflict" ? [LEGACY_GOALS_FILE, GOALS_FILE] : [goals.name];
+  const files = await Promise.all([...goalsFiles, "plan.md", "journal.md"].map(async (name) => {
     const file = path.join(folder, name);
     const details = await lstat(file).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
@@ -178,7 +184,9 @@ export async function readPagePlanRevision(memoryRoot: string, pageId: string): 
     const bytes = await readExistingFile(file);
     return bytes && createHash("sha256").update(bytes).digest("hex");
   }));
-  return createHash("sha256").update(JSON.stringify(files)).digest("hex");
+  // Keep pending recovery fingerprints valid for pages still using the legacy path.
+  const revision = goalsFiles[0] === LEGACY_GOALS_FILE && goalsFiles.length === 1 ? files : { goalsFiles, files };
+  return createHash("sha256").update(JSON.stringify(revision)).digest("hex");
 }
 
 async function checkPagePlanRevision(context: ToolContext, pageId: string): Promise<void> {
@@ -200,13 +208,17 @@ async function saveFirstPlan(context: ToolContext, input: Record<string, unknown
   const { page_id, goals_edits = [], plan_edits, starting_point, first_action } = parsed.data;
   const { memoryRoot, paaAuthContext, authService, correlationId } = context;
   const folder = `documents/${page_id}`;
-  const paths = { goals: `${folder}/spec.md`, plan: `${folder}/plan.md`, journal: `${folder}/journal.md` };
-  const planFile = resolveMemoryPath(memoryRoot, paths.plan);
+  const planFile = resolveMemoryPath(memoryRoot, `${folder}/plan.md`);
 
   return withWorkFileLock(memoryRoot, planFile, async () => {
     if (!await activePageWorkFile(memoryRoot, planFile)) {
       throw new ToolExecutionFailure("invalid_input", "Choose an active Expert page for the first plan.");
     }
+    const goalsFile = await resolveExpertGoals(memoryRoot, page_id);
+    if (goalsFile.status !== "ready") {
+      throw new ToolExecutionFailure("invalid_input", goalsFile.status === "conflict" ? GOALS_FILE_CONFLICT : "Your Goals is unavailable for this first plan.");
+    }
+    const paths = { goals: `${folder}/${goalsFile.name}`, plan: `${folder}/plan.md`, journal: `${folder}/journal.md` };
     if (!paaAuthContext || !authService) {
       throw new ToolExecutionFailure("permission_denied", "Authorization for this first plan is unavailable.", false);
     }
@@ -250,12 +262,12 @@ async function saveFirstPlan(context: ToolContext, input: Record<string, unknown
       throw new ToolExecutionFailure("invalid_input", "This page already has a plan. Read the current files before proposing an update.");
     }
     const goalsContent = goals.before.toString("utf8");
-    const nextGoals = goals_edits.length ? applyExactEdits(goalsContent, goals_edits) : goalsContent;
-    const nextPlan = applyExactEdits(plan.before.toString("utf8"), plan_edits);
+    const nextGoals = goals_edits.length ? applyExactEdits(goalsContent, goals_edits, PAGE_WORK_FILES[GOALS_FILE]) : goalsContent;
+    const nextPlan = applyExactEdits(plan.before.toString("utf8"), plan_edits, PAGE_WORK_FILES["plan.md"]);
     if (isBlankPageWork(nextGoals) || isBlankPageWork(nextPlan)) {
       throw new ToolExecutionFailure("invalid_input", "Finish the reviewed Goals and Plan and update their starter status before saving.");
     }
-    const date = new Date().toISOString().slice(0, 10);
+    const date = context.localDate ?? formatCalendarDate();
     const entry = `## ${date} - Starting snapshot\n\n- Entry: ${starting_point}\n- First action: ${first_action}\n`;
     const changes: Change[] = [
       ...(goals_edits.length ? [{ ...goals, next: Buffer.from(nextGoals) }] : []),
@@ -273,30 +285,39 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
   const { memoryRoot } = context;
   const { path: _filePath, ...fields } = input;
   const parsed = changePayload.safeParse(fields);
-  const name = path.basename(file);
-  if (!parsed.success || (name !== "spec.md" && name !== "plan.md")) {
+  const requestedName = path.basename(file);
+  if (!parsed.success || (!isGoalsFile(requestedName) && requestedName !== "plan.md")) {
     throw new ToolExecutionFailure("invalid_input", "Choose Goals or Plan and include an exact edit, a change and a reason.");
   }
   const page = await activePageWorkFile(memoryRoot, file);
   if (!page) throw new ToolExecutionFailure("invalid_input", "Choose Goals or Plan on an active Expert page.");
   const { find, replace, change, reason, journal_correction, additional_edits = [] } = parsed.data;
   return withWorkFileLock(memoryRoot, file, async () => {
-    if (name === "plan.md") await checkPagePlanRevision(context, page.id);
+    let name: keyof typeof PAGE_WORK_FILES = "plan.md";
+    if (isGoalsFile(requestedName)) {
+      const goals = await resolveExpertGoals(memoryRoot, page.id);
+      if (goals.status !== "ready") {
+        throw new ToolExecutionFailure("invalid_input", goals.status === "conflict" ? GOALS_FILE_CONFLICT : "Your Goals is unavailable.");
+      }
+      name = goals.name;
+    } else {
+      await checkPagePlanRevision(context, page.id);
+    }
     const root = await realpath(memoryRoot);
-    const relative = toMemoryRelativePath(memoryRoot, file);
+    const relative = toMemoryRelativePath(memoryRoot, path.join(path.dirname(file), name));
     const target = path.join(root, relative);
     if (await realpath(target) !== target) throw new ToolExecutionFailure("invalid_input", "That page file is unavailable.");
     const details = await lstat(target);
     if (!details.isFile() || details.nlink !== 1) throw new ToolExecutionFailure("invalid_input", "That page file is unavailable.");
     const before = await readExistingFile(target);
     if (!before) throw new ToolExecutionFailure("not_found", "That page file is unavailable.");
-    const next = Buffer.from(applyExactEdits(before.toString("utf8"), [{ find, replace }, ...additional_edits]));
+    const title = PAGE_WORK_FILES[name];
+    const next = Buffer.from(applyExactEdits(before.toString("utf8"), [{ find, replace }, ...additional_edits], title));
     const journalFile = path.join(path.dirname(target), "journal.md");
     const journal = await readPageJournal(journalFile);
     if (journal.status === "unreadable" || journal.status === "needs_repair") {
       throw new ToolExecutionFailure("execution_failed", "The page journal needs repair before this change can be saved. Use memory_repair_page_journal.");
     }
-    const title = PAGE_WORK_FILES[name];
     const currentJournal = "content" in journal ? journal.content : "";
     const journalStructure = /(?:^|\n)(?:## |<!-- New entries go directly below this line)/u;
     if (journal_correction && (journalStructure.test(journal_correction.find) || journalStructure.test(journal_correction.replace))) {
@@ -307,16 +328,20 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     if (journal_correction && correction === null) {
       throw new ToolExecutionFailure("invalid_input", "Goals, Plan and Journal stayed unchanged. Read the journal and retry with journal_correction: identify one dated entry with entry_contains and copy the exact wording to correct from that entry.");
     }
-    const date = new Date().toISOString().slice(0, 10);
+    const date = context.localDate ?? formatCalendarDate();
     const entry = `## ${date} - ${title} updated\n\n- Context: ${name}\n- Entry: ${reason}\n- Signals:\n  - Change: ${change}\n    Reason: ${reason}\n`;
-    const journalNext = Buffer.from(correction ?? prependJournalEntry(currentJournal, entry));
+    const correctExistingEntry = correction != null && preservesStartingSnapshots(currentJournal, correction);
+    const journalNext = Buffer.from(correctExistingEntry ? correction : prependJournalEntry(currentJournal, entry));
     const journalRelative = path.posix.join(path.posix.dirname(relative), "journal.md");
     await savePageChanges(memoryRoot, `Update ${relative} and record the change`, [
       { file: target, relative, before, next },
       { file: journalFile, relative: journalRelative, before: "bytes" in journal ? journal.bytes : null, next: journalNext },
     ]);
     await refreshYourPages(memoryRoot);
-    return { path: relative, page_change: { page: page.name, document: title, change }, journal_path: journalRelative };
+    return {
+      path: relative, page_change: { page: page.name, document: title, change }, journal_path: journalRelative,
+      journal_update: correctExistingEntry ? "corrected_entry" : "dated_change",
+    };
   }, true);
 }
 
@@ -360,13 +385,13 @@ export async function repairPageJournal(context: ToolContext, file: string, pend
     if (journal.status === "ok") return { path: relative, status: "ok" };
     const template = `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n`;
     if (journal.status === "unreadable") {
-      const now = new Date().toISOString();
-      const date = now.slice(0, 10);
+      const now = new Date();
+      const date = context.localDate ?? formatCalendarDate(now);
       const content = pendingEntry ? prependJournalEntry(template, checkInEntry(date, journalBody(pendingEntry))) : template;
       // A retry with the same dated check-in addresses the same recovery file.
       const stamp = pendingEntry
         ? `${date}-${createHash("sha256").update(content).digest("hex").slice(0, 16)}`
-        : now.replace(/[:.]/gu, "-");
+        : now.toISOString().replace(/[:.]/gu, "-");
       const backup = target.replace(/\.md$/u, `-recovery-${stamp}.md`);
       const backupRelative = path.relative(root, backup).split(path.sep).join("/");
       const bytes = Buffer.from(content);
@@ -427,13 +452,16 @@ async function appendPageJournal(context: ToolContext, input: Record<string, unk
     if (journal.status !== "ok") {
       throw new ToolExecutionFailure("invalid_input", "The destination Journal is missing or needs repair. Open it before saving.");
     }
-    const date = new Date().toISOString().slice(0, 10);
+    const date = context.localDate ?? formatCalendarDate();
     const body = journalBody(entry);
     const next = extend_entry_contains
       ? extendJournalEntry(journal.content, extend_entry_contains, body)
       : prependJournalEntry(journal.content, checkInEntry(date, body));
     if (next === null) {
       throw new ToolExecutionFailure("invalid_input", "The exact quote must identify one Journal entry. Read the Journal and retry the extension or ask the owner to identify the entry.");
+    }
+    if (!preservesStartingSnapshots(journal.content, next)) {
+      throw new ToolExecutionFailure("invalid_input", STARTING_SNAPSHOT_EDIT_MESSAGE);
     }
     if (next === journal.content) return { path: relative, status: "already_present" };
     const message = extend_entry_contains ? `Extend Journal entry in ${relative}` : `Add Journal entry to ${relative}`;
@@ -508,7 +536,7 @@ export function pageWorkTools(): ToolDefinition[] {
           },
           plan_edits: {
             type: "array", minItems: 1, maxItems: maxAdditionalEdits,
-            description: "Disjoint exact edits to Your Plan, including any starter status, date and changelog changes.",
+            description: "Disjoint exact edits to Your Plan, including any starter status, date and changelog changes. For timed actions with an owner-stated time limit, include a separate Available time line with the total, scope and exclusivity, alongside the action's duration.",
             items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" } },
               required: ["find", "replace"], additionalProperties: false },
           },
@@ -565,7 +593,7 @@ export function pageWorkTools(): ToolDefinition[] {
       inputSchema: { type: "object", properties: {
         page_name: { type: "string", maxLength: 120, description: "Exact displayed destination page name." },
         entry: { type: "string", maxLength: 200_000, description: "Only the new body text or additional detail in the owner's words. BrainDrive adds the dated heading and Entry label." },
-        extend_entry_contains: { type: ["string", "null"], minLength: 1, maxLength: 200_000, description: "For the same check-in, an exact quote unique to the existing entry. For a separate new entry, null." },
+        extend_entry_contains: { type: ["string", "null"], minLength: 1, maxLength: 200_000, description: "For the same check-in, an exact quote unique to the existing entry. For a separate entry, including a correction to a starting snapshot, use null." },
         show_change_notice: { type: "boolean", description: "Choose whether to include a change card. Use false for a quiet write under the current skill, and true when the change should be shown. A quiet success returns the path and status." },
       }, required: ["page_name", "entry", "extend_entry_contains", "show_change_notice"], additionalProperties: false },
       execute: async (context, input) => {
@@ -614,7 +642,7 @@ export function pageWorkTools(): ToolDefinition[] {
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string", description: "Exact Memory path for this page's spec.md or plan.md." },
+          path: { type: "string", description: "Exact Memory path returned for this page's Goals or Plan." },
           find: { type: "string", description: "One exact passage from the current file." },
           replace: { type: "string" },
           additional_edits: {
@@ -628,7 +656,7 @@ export function pageWorkTools(): ToolDefinition[] {
           change: { type: "string", description: "Concise specific change in the owner's terms.", maxLength: 500 },
           reason: { type: "string", description: "What the owner said that prompted this change.", maxLength: 500 },
           journal_correction: {
-            type: "object", description: "For a correction to an existing check-in and its matching file, identify one dated entry and change all exact occurrences of the old fact in that entry. Keep this field when retrying a correction.",
+            type: "object", description: "For a correction to an existing check-in and its matching file, identify one dated entry and change all exact occurrences of the old fact in that entry. Keep this field when retrying a check-in correction. For a starting snapshot or a later decision, omit this field and record the correction or decision in change and reason so it appears in a new dated entry.",
             properties: {
               entry_contains: { type: "string", description: "Exact distinctive wording from the intended entry, such as its check-in name." },
               find: { type: "string", description: "Exact wording of the old fact inside the intended entry." },

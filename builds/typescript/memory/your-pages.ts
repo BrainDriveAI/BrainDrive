@@ -7,6 +7,7 @@ import { writeMemoryFileAtomically } from "./expert-setup.js";
 import { readPageJournal, restoreJournalAnchor } from "./page-journal.js";
 
 export const PAGE_WORK_FILES = {
+  "goals.md": "Your Goals",
   "spec.md": "Your Goals",
   "plan.md": "Your Plan",
   "journal.md": "Your Journal",
@@ -18,6 +19,35 @@ const page = z.object({ id: uuid, name: z.string(), expert_instance_id: uuid.nul
 const expertDetails = z.object({ name: z.string().regex(/^[a-z0-9-]+$/u), description: z.string() });
 const install = z.object({ acquisition_source: z.string() });
 const pending = new Map<string, Promise<void>>();
+
+export const GOALS_FILE = "goals.md";
+export const LEGACY_GOALS_FILE = "spec.md";
+export const GOALS_FILE_CONFLICT = "Both goals.md and spec.md exist on this Expert page. Review both files in Your Files before updating Your Goals.";
+
+export function isGoalsFile(name: string) {
+  return name === GOALS_FILE || name === LEGACY_GOALS_FILE;
+}
+
+export async function resolveExpertGoals(memoryRoot: string, pageId: string): Promise<{
+  status: "ready" | "missing" | "unavailable" | "conflict";
+  name: typeof GOALS_FILE | typeof LEGACY_GOALS_FILE;
+}> {
+  const folder = path.join(await realpath(memoryRoot), "documents", uuid.parse(pageId));
+  async function inspect(name: string) {
+    const file = path.join(folder, name);
+    const details = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!details) return "missing";
+    return details.isFile() && details.nlink === 1 && await realpath(file) === file ? "ready" : "unavailable";
+  }
+  const [canonical, legacy] = await Promise.all([inspect(GOALS_FILE), inspect(LEGACY_GOALS_FILE)]);
+  if (canonical !== "missing" && legacy !== "missing") return { status: "conflict", name: GOALS_FILE };
+  return canonical === "missing" && legacy !== "missing"
+    ? { status: legacy, name: LEGACY_GOALS_FILE }
+    : { status: canonical, name: GOALS_FILE };
+}
 
 async function readMemoryText(root: string, relative: string): Promise<string | null> {
   const file = path.join(root, relative);
@@ -46,8 +76,8 @@ async function livePages(root: string) {
 }
 
 export async function activePageWorkFile(memoryRoot: string, file: string) {
-  const match = /^documents\/([^/]+)\/(?:spec|plan|journal)\.md$/u.exec(path.relative(memoryRoot, file).split(path.sep).join("/"));
-  if (!match || !uuid.safeParse(match[1]).success) return undefined;
+  const match = /^documents\/([^/]+)\/([^/]+)$/u.exec(path.relative(memoryRoot, file).split(path.sep).join("/"));
+  if (!match || !Object.hasOwn(PAGE_WORK_FILES, match[2]!) || !uuid.safeParse(match[1]).success) return undefined;
   return (await livePages(await realpath(memoryRoot))).find((entry) => entry.id === match[1] && entry.expert_instance_id);
 }
 
@@ -88,17 +118,22 @@ export function refreshYourPages(memoryRoot: string): Promise<void> {
       const expert = expertDetails.safeParse(parseJson(raw));
       const record = await readMemoryText(root, `${instance}/install-record.json`);
       const source = install.safeParse(parseJson(record));
-      const states = await Promise.all(Object.entries(PAGE_WORK_FILES).map(async ([file, title]) => {
+      const goals = await resolveExpertGoals(root, entry.id);
+      const states = await Promise.all(([goals.name, "plan.md", "journal.md"] as const).map(async (file) => {
+        const title = PAGE_WORK_FILES[file];
         let content: string | null;
+        if (isGoalsFile(file) && goals.status === "conflict") return "Goals: conflict (goals.md and spec.md).";
         if (file === "journal.md") {
           const journal = await readPageJournal(path.join(root, "documents", entry.id, file));
           content = "content" in journal ? journal.content : null;
         } else {
           content = await readMemoryText(root, `documents/${entry.id}/${file}`);
         }
-        const template = source.data?.acquisition_source === "included" && expert.success
-          ? await readMemoryText(root, `${instance}/package/skills/${expert.data.name}/assets/${file}`)
+        const assets = source.data?.acquisition_source === "included" && expert.success
+          ? `${instance}/package/skills/${expert.data.name}/assets`
           : null;
+        const template = assets ? await readMemoryText(root, `${assets}/${file}`)
+          ?? (isGoalsFile(file) ? await readMemoryText(root, `${assets}/${file === GOALS_FILE ? LEGACY_GOALS_FILE : GOALS_FILE}`) : null) : null;
         const baseline = template ?? `# ${title}`;
         const hasContent = !!content?.trim() && normalized(content) !== normalized(baseline)
           && (file !== "journal.md" || normalized(content) !== normalized(restoreJournalAnchor(`${baseline}\n\n`)));

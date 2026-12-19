@@ -93,6 +93,8 @@ Run these from `builds/typescript/client_web/`:
 | `npm run test:e2e` | Run Playwright across desktop Chrome and mobile browser projects |
 | `npm run test:e2e:mobile` | Run only the mobile Chrome and Safari projects |
 
+The production build resolves React and React DOM from the physical checkout path and verifies that the bundle contains one implementation of each runtime. Docker and the Windows and macOS desktop installers use this same build check. A duplicate runtime error reports the module paths so the build can be corrected before packaging.
+
 Playwright commands use `scripts/run-isolated-e2e.mjs`. The runner creates disposable memory, secrets, local-auth, gateway, Vite, and artifact roots; seeds a synthetic local account; selects credential-free Ollama only to suppress provider onboarding; runs the requested projects; and removes only its temporary root. Install the Playwright browsers first, then use `npm run test:e2e` or `npm run test:e2e:mobile`. No provider credential or running model is required for the layout/auth-shell checks. See [change verification](../../../docs/developers/verification.md#open-06-and-browser-e2e); Playwright is not the provider-independent startup baseline.
 
 ## Runtime Integration
@@ -109,7 +111,7 @@ The client is wired to the current gateway and desktop runtime:
 
 Keep gateway request and response normalization inside `src/api/`. Components should consume adapter or hook interfaces rather than constructing backend URLs directly.
 
-Pages with an Expert show Your Expert, Your Files, and Settings, with Home at the top of the sidebar and the account menu and collapse control at the bottom. Your Files shows Goals, Plan, and Journal before Your work, with last-saved times. Owners can paste or type a new file, view its earlier saved versions, and copy work into the Expert's references after confirmation. Page Settings shows the Expert's source, creator, and license, groups its package files, and keeps the install record under Advanced.
+Pages with an Expert show Your Expert, Your Files, and Settings, with Home at the top of the sidebar and the account menu and collapse control at the bottom. Your Files shows Goals, Plan, and Journal before Your work, with last-saved times. Owners can create or edit work files and view earlier saved versions. Page Settings shows the Expert's source, creator, and license, groups its package files, and keeps the install record under Advanced.
 
 New page opens a blank page. The Starter can draft an Expert in chat for owner review. When model setup is required, Send shows a BrainDrive Settings action and clears the unsent prompt. The blank page still offers Expert installation. The install and export flows show the package contents for confirmation and work without a connected model. Share this Expert opens the export review in Your Expert.
 

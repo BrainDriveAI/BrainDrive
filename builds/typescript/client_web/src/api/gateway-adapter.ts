@@ -2,6 +2,7 @@ import type { ExpertWelcome, Project, ProjectFile } from "@/types/ui";
 
 import { authenticatedFetch } from "./auth-adapter";
 import { parseSSE } from "./sse-parser";
+import { clientTimeZoneHeaders } from "./runtime-api-base";
 import {
   GatewayError,
   GatewayNotFoundError,
@@ -58,13 +59,6 @@ type SendMessageOptions = {
   metadata?: Record<string, unknown>;
   retryFailureId?: string;
   onContextWarning?: (warning: ContextWindowWarning) => void;
-};
-
-type ContextNotice = {
-  type: "context_notice";
-  action: "omitted" | "summarized";
-  omitted_turn_count: number;
-  message: string;
 };
 
 type ErrorPayload = {
@@ -124,7 +118,7 @@ function isUsage(value: unknown): value is { prompt_tokens: number; completion_t
   );
 }
 
-function isChatEvent(value: unknown): value is ChatEvent | ContextNotice {
+function isChatEvent(value: unknown): value is ChatEvent {
   if (!isRecord(value) || typeof value.type !== "string") {
     return false;
   }
@@ -203,7 +197,7 @@ async function toGatewayError(response: Response): Promise<GatewayError> {
   return new GatewayError(message, response.status, code);
 }
 
-function toChatEvent(eventName: string, data: string): ChatEvent | ContextNotice {
+function toChatEvent(eventName: string, data: string): ChatEvent {
   let parsed: unknown;
 
   try {
@@ -284,7 +278,8 @@ export async function* sendMessage(
   options: SendMessageOptions = {}
 ): AsyncIterable<ChatEvent> {
   const headers: Record<string, string> = withLocalOwnerHeaders({
-    "Content-Type": "application/json"
+    "Content-Type": "application/json",
+    ...clientTimeZoneHeaders(),
   });
   const chatTimingId = resolveChatTimingId();
   if (chatTimingId) headers["x-braindrive-chat-timing-id"] = chatTimingId;
@@ -315,12 +310,6 @@ export async function* sendMessage(
   let firstParsedTextDeltaMarked = false;
   for await (const event of parseSSE(response)) {
     const chatEvent = toChatEvent(event.event, event.data);
-    if (chatEvent.type === "context_notice") {
-      if (!contextWarning?.managed) {
-        options.onContextWarning?.({ managed: true, message: chatEvent.message });
-      }
-      continue;
-    }
     if (chatEvent.type === "text-delta" && !firstParsedTextDeltaMarked) {
       firstParsedTextDeltaMarked = true;
       markFirstParsedTextDeltaForTiming(chatTimingId);
@@ -884,7 +873,24 @@ export async function deleteProviderModel(
 }
 
 export async function downloadLibraryExport(): Promise<ExportDownload> {
-  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/export`, {
+  return downloadMigrationArchive("/export");
+}
+
+export async function getMigrationRecovery(): Promise<boolean> {
+  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/migration/recovery`, {
+    headers: withLocalOwnerHeaders(),
+  });
+  if (!response.ok) throw await toGatewayError(response);
+  const result = await response.json() as { available: boolean };
+  return result.available;
+}
+
+export async function downloadMigrationRecovery(): Promise<ExportDownload> {
+  return downloadMigrationArchive("/migration/recovery/download");
+}
+
+async function downloadMigrationArchive(route: string): Promise<ExportDownload> {
+  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}${route}`, {
     headers: withLocalOwnerHeaders(),
   });
 
@@ -901,7 +907,7 @@ export async function downloadLibraryExport(): Promise<ExportDownload> {
 }
 
 export async function importLibraryArchive(file: Blob): Promise<GatewayMigrationImportResult> {
-  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/migration/import`, {
+  const response = await authenticatedFetch(`${GATEWAY_BASE_URL}/migration/import?confirm=replace-memory`, {
     method: "POST",
     headers: withLocalOwnerHeaders({
       "Content-Type": "application/gzip",

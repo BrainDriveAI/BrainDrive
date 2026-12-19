@@ -209,6 +209,7 @@ export default function ChatPanel({
   const completedConversationIdRef = useRef<string | null>(null);
   const hasUsedToolRef = useRef(false);
   const scrollPositions = useRef(new Map<string, ConversationScrollPosition>());
+  const pendingExpertSaveReveals = useRef(new Set<string>());
 
   const {
     messages,
@@ -219,14 +220,16 @@ export default function ChatPanel({
     toolStatus,
     pendingApprovals,
     resolveApproval,
-    contextWindowWarning,
     append,
     stop,
   } = useGatewayChat({
     conversationId: activeConversationId,
     projectId: activeProjectId ?? null,
     draftKey,
-    onExpertDraftSaved,
+    onExpertDraftSaved: (pageId) => {
+      pendingExpertSaveReveals.current.add(pageId);
+      onExpertDraftSaved?.(pageId);
+    },
     initialMessages: historyMessages
   });
 
@@ -323,7 +326,7 @@ export default function ChatPanel({
   const visibleChatError =
     chatError && (turnFailure?.id ?? chatError) !== dismissedError ? chatError : null;
   const turnErrorCode = turnFailure?.code ?? errorCode;
-  const isUnknownContextLimit = turnErrorCode === "context_limit_unknown";
+  const isUnknownContextLimit = !historyError && turnErrorCode === "context_limit_unknown";
   const normalizedVisibleChatError = visibleChatError?.toLowerCase() ?? "";
   const isProviderError = visibleChatError != null && (
     turnErrorCode === "provider_error" || !turnErrorCode && (
@@ -338,7 +341,9 @@ export default function ChatPanel({
   );
   const lastUserMessage = [...messages].reverse().find((message) => message.role === "user") ?? null;
   const canRetry = Boolean(turnFailure?.retryable && lastUserMessage?.content && conversationId && !isLoading);
-  const visibleRecoveryMessage = turnFailure?.reason === "insufficient_credits"
+  const visibleRecoveryMessage = isUnknownContextLimit
+    ? "BrainDrive could not determine a safe context size for the selected model. Choose another model in AI Models and try again."
+    : turnFailure?.reason === "insufficient_credits"
     ? "The model provider has no available credits. Add credits or save a funded key in Settings, then try again."
     : turnFailure?.reason === "provider_unreachable"
       ? "BrainDrive couldn't reach the selected provider. Check its server address in AI Models and try again."
@@ -429,6 +434,29 @@ export default function ChatPanel({
   const currentPlaceLabel = isYourAgent
     ? "Your Agent"
     : projectDisplayLabel(activeProjectId, activeProjectName ?? activeProjectId);
+  const errorMessage = visibleChatError ? (
+    <ErrorMessage
+      key={turnFailure?.id ?? visibleChatError}
+      message={visibleRecoveryMessage ?? visibleChatError}
+      focusMessage={Boolean(creation)}
+      onOpenSettings={isProviderError ? onOpenSettings : undefined}
+      primaryActionLabel={isUnknownContextLimit ? "Open AI Models" : undefined}
+      onPrimaryAction={isUnknownContextLimit ? onOpenSettings : undefined}
+      onRetry={canRetry ? handleRetryCurrentTurn : undefined}
+      retryLabel={turnFailure?.reason === "page_save" ? "Retry save" : undefined}
+      onDismiss={() => {
+        setHistoryError(null);
+        setDismissedError(turnFailure?.id ?? visibleChatError);
+      }}
+    >
+      {turnFailure?.page_save?.draft && (
+        <details className="mt-2 text-sm text-bd-text-primary">
+          <summary className="cursor-pointer">View unsaved draft edits</summary>
+          <p className="mt-2 whitespace-pre-wrap break-words">{turnFailure.page_save.draft}</p>
+        </details>
+      )}
+    </ErrorMessage>
+  ) : null;
 
   return (
     <div
@@ -479,6 +507,8 @@ export default function ChatPanel({
                 streaming: isLoading,
               } : undefined}
               onOpenExpertSettings={onOpenExpertSettings}
+              revealExpertSave={expertPageSaved && activeProjectId && pendingExpertSaveReveals.current.has(activeProjectId)
+                ? () => pendingExpertSaveReveals.current.delete(activeProjectId) : undefined}
             >
               {creation ? (
                 <ExpertCreationForm key={activeProjectId} {...creation}
@@ -486,7 +516,7 @@ export default function ChatPanel({
                     if (creation.pageId) stop(creation.pageId);
                     creation.onEditedDraftSaved?.();
                   })}
-                  messages={messages} restoring={restoringCreation} working={isLoading}
+                  messages={messages} restoring={restoringCreation} working={isLoading} recovery={errorMessage}
                   review={draftReview} onSend={(message, context) => sendMessage(message, false, context)} onDecide={resolveApproval} />
               ) : null}
               {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
@@ -536,32 +566,7 @@ export default function ChatPanel({
                   {approvalError ? <p role="alert">{approvalError}</p> : null}
                 </section>;
               })}
-              {contextWindowWarning?.managed && !visibleChatError && (
-                <p role="status" className="mx-auto w-full max-w-[780px] py-2 text-xs text-bd-text-secondary">
-                  {contextWindowWarning.message}
-                </p>
-              )}
-              {visibleChatError && (
-                <ErrorMessage
-                  message={visibleRecoveryMessage ?? visibleChatError}
-                  onOpenSettings={isProviderError ? onOpenSettings : undefined}
-                  primaryActionLabel={isUnknownContextLimit ? "Open AI Models" : undefined}
-                  onPrimaryAction={isUnknownContextLimit ? onOpenSettings : undefined}
-                  onRetry={canRetry ? handleRetryCurrentTurn : undefined}
-                  retryLabel={turnFailure?.reason === "page_save" ? "Retry save" : undefined}
-                  onDismiss={() => {
-                    setHistoryError(null);
-                    setDismissedError(turnFailure?.id ?? visibleChatError);
-                  }}
-                >
-                  {turnFailure?.page_save?.draft && (
-                    <details className="mt-2 text-sm text-bd-text-primary">
-                      <summary className="cursor-pointer">View unsaved draft edits</summary>
-                      <p className="mt-2 whitespace-pre-wrap break-words">{turnFailure.page_save.draft}</p>
-                    </details>
-                  )}
-                </ErrorMessage>
-              )}
+              {!creation && errorMessage}
             </MessageList>
           )) : contentOverride}
         </div>

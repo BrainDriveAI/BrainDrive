@@ -181,6 +181,28 @@ describe("gateway-adapter SSE parsing", () => {
     vi.restoreAllMocks();
   });
 
+  it("sends the client's time zone for the current message", async () => {
+    const formatter = Intl.DateTimeFormat.prototype;
+    const localOptions = new Intl.DateTimeFormat().resolvedOptions();
+    const timeZone = vi.spyOn(formatter, "resolvedOptions").mockReturnValue({
+      ...localOptions, timeZone: "America/Los_Angeles",
+    });
+    const fetchMock = vi.fn<typeof fetch>(async () => sseResponse(
+      'event: done\ndata: {"finish_reason":"stop","conversation_id":"conv_1"}\n\n'
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await collectEvents(sendMessage(null, "Log today's walk."));
+      expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("x-braindrive-time-zone")).toBe("America/Los_Angeles");
+      timeZone.mockReturnValue({ ...localOptions, timeZone: "Asia/Tokyo" });
+      await collectEvents(sendMessage("conv_1", "Log today's check-in."));
+      expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get("x-braindrive-time-zone")).toBe("Asia/Tokyo");
+    } finally {
+      timeZone.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("accepts canonical SSE payloads that omit type in data", async () => {
     vi.stubGlobal(
       "fetch",
@@ -312,7 +334,7 @@ describe("gateway-adapter SSE parsing", () => {
     });
   });
 
-  it("shows a context notice during a tool continuation and keeps streaming", async () => {
+  it("streams the context notice action during a tool continuation", async () => {
     const onContextWarning = vi.fn();
     vi.stubGlobal("fetch", vi.fn(async () => sseResponse([
       "event: tool-result", 'data: {"id":"read-1","status":"ok","output":{}}', "",
@@ -322,8 +344,9 @@ describe("gateway-adapter SSE parsing", () => {
     ].join("\n"))));
 
     const events = await collectEvents(sendMessage(null, "Continue", { onContextWarning }));
-    expect(onContextWarning).toHaveBeenCalledExactlyOnceWith({ managed: true, message: "Earlier turns were left out." });
-    expect(events.map((event) => event.type)).toEqual(["tool-result", "text-delta", "done"]);
+    expect(onContextWarning).not.toHaveBeenCalled();
+    expect(events.map((event) => event.type)).toEqual(["tool-result", "context_notice", "text-delta", "done"]);
+    expect(events[1]).toMatchObject({ action: "omitted", omitted_turn_count: 1 });
   });
 });
 
@@ -476,7 +499,7 @@ describe("gateway-adapter onboarding settings", () => {
     await importLibraryArchive(new Blob(["archive"], { type: "application/gzip" }));
 
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/migration/import",
+      "/api/migration/import?confirm=replace-memory",
       expect.objectContaining({
         method: "POST",
         headers: expect.objectContaining({ "Content-Type": "application/gzip" }),

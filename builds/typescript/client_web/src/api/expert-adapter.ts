@@ -1,5 +1,6 @@
 import { authenticatedFetch } from "./auth-adapter";
 import { GATEWAY_BASE_URL } from "./gateway-adapter";
+import { clientTimeZoneHeaders } from "./runtime-api-base";
 import { GatewayError } from "./types";
 
 export type ExpertFile = { path: string; content: string };
@@ -45,7 +46,7 @@ export type ExpertInstallReview = {
   sha256: string;
   page_name: string;
   source: InstallSource;
-  starting_files?: ("spec.md" | "plan.md" | "journal.md")[];
+  starting_files?: ("goals.md" | "spec.md" | "plan.md" | "journal.md")[];
 } & ({ install_blocked: true; review_token: null } | { install_blocked: false; review_token: string });
 export type ExpertSettings = {
   journal_status?: "ok" | "needs_repair" | "missing" | "unreadable";
@@ -77,11 +78,11 @@ function expertPagePath(id: string, action: string) {
   return `/experts/pages/${encodeURIComponent(id)}/${action}`;
 }
 
-async function callExpert(path: string, method: string, body?: object, signal?: AbortSignal): Promise<Response> {
+async function callExpert(path: string, method: string, body?: object, signal?: AbortSignal, headers?: Record<string, string>): Promise<Response> {
   const response = await authenticatedFetch(GATEWAY_BASE_URL + path, {
     method,
     signal,
-    ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+    ...(body ? { headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) } : {}),
   });
   if (!response.ok) {
     const failure = await response.json().catch(() => null) as { error?: string; code?: string; findings?: ExpertFinding[] } | null;
@@ -100,7 +101,7 @@ export async function reviewExpertCreation(pageId: string, draft: ExpertDraft): 
 }
 
 export async function createExpert(pageId: string, draft: ExpertDraft, reviewToken: string): Promise<void> {
-  await callExpert(expertPagePath(pageId, "create"), "POST", { ...draft, review_token: reviewToken });
+  await callExpert(expertPagePath(pageId, "create"), "POST", { ...draft, review_token: reviewToken }, undefined, clientTimeZoneHeaders());
 }
 
 export async function readExpertFile(file: File): Promise<string> {
@@ -159,10 +160,6 @@ export async function getExpertFileHistory(pageId: string, path: string): Promis
 export async function readExpertFileVersion(pageId: string, path: string, version: string): Promise<{ content: string }> {
   const query = new URLSearchParams({ path, version });
   return (await callExpert(expertPagePath(pageId, `work-file-history?${query}`), "GET")).json();
-}
-
-export async function copyExpertWorkFile(pageId: string, file: ExpertFile): Promise<void> {
-  await callExpert(expertPagePath(pageId, "copy-reference"), "POST", file);
 }
 
 export async function reviewExpertExport(pageId: string, options?: ExpertExportOptions, signal?: AbortSignal): Promise<ExpertExportReview> {

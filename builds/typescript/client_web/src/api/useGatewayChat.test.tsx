@@ -364,7 +364,7 @@ describe("useGatewayChat", () => {
     ]));
   });
 
-  it("stores context warning metadata passed from the gateway adapter", async () => {
+  it.each([true, false])("shows legacy context headers inline only when managed (%s)", async (managed) => {
     sendMessageMock.mockImplementation((_conversationId, _content, options) =>
       (async function* contextWarningStream() {
         options?.onContextWarning?.({
@@ -372,7 +372,7 @@ describe("useGatewayChat", () => {
           budget_tokens: 100_000,
           ratio: 0.9,
           threshold: 0.8,
-          managed: true,
+          managed,
           message: "This session is getting long. Earlier turns were compacted so you can keep chatting.",
         });
         yield {
@@ -393,14 +393,45 @@ describe("useGatewayChat", () => {
       expect(result.current.isLoading).toBe(false);
     });
 
-    expect(result.current.contextWindowWarning).toEqual({
-      estimated_tokens: 90_000,
-      budget_tokens: 100_000,
-      ratio: 0.9,
-      threshold: 0.8,
-      managed: true,
-      message: "This session is getting long. Earlier turns were compacted so you can keep chatting.",
-    });
+    expect(result.current.messages.map(({ role }) => role)).toEqual(managed ? ["user", "notice"] : ["user"]);
+  });
+
+  it("pins the first notice of each kind to its turn, including after a conversation switch", async () => {
+    const summarized = {
+      type: "context_notice", action: "summarized", omitted_turn_count: 1, message: "Earlier turns summarized.",
+    } satisfies ChatEvent;
+    const omitted = {
+      type: "context_notice", action: "omitted", omitted_turn_count: 3, message: "Earlier turns omitted.",
+    } satisfies ChatEvent;
+    const delta = { type: "text-delta", delta: "A reply." } satisfies ChatEvent;
+    const done = { type: "done", finish_reason: "stop" } satisfies ChatEvent;
+    sendMessageMock.mockImplementationOnce(() => streamEvents([summarized, delta, done]))
+      .mockImplementationOnce(() => streamEvents([{ ...summarized, omitted_turn_count: 2 }, delta, done]))
+      .mockImplementationOnce(() => streamEvents([delta, omitted, done]))
+      .mockImplementationOnce(() => streamEvents([omitted, delta, done]));
+
+    const { result, rerender } = renderHook(
+      ({ id }) => useGatewayChat({ conversationId: id }), { initialProps: { id: "inline-context-finance" } }
+    );
+    async function send(content: string) {
+      act(() => result.current.append(content));
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+    }
+
+    await send("First turn");
+    await send("Second turn");
+    rerender({ id: "inline-context-career" });
+    expect(result.current.messages).toHaveLength(0);
+    rerender({ id: "inline-context-finance" });
+    await send("Third turn");
+    await send("Fourth turn");
+
+    expect(result.current.messages.map(({ content }) => content)).toEqual([
+      "First turn", "BrainDrive summarized earlier messages for this reply. Your full chat is still here.", "A reply.",
+      "Second turn", "A reply.",
+      "Third turn", "Some earlier messages are outside the AI’s current context. Your full chat is still here.", "A reply.",
+      "Fourth turn", "A reply.",
+    ]);
   });
 
   it("presents each approval request without sending an automatic decision", async () => {

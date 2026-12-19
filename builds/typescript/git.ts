@@ -22,7 +22,7 @@ export async function withWorkFileLock<T>(
   includeCore = false,
 ): Promise<T> {
   const [area, page, folder, nested] = path.relative(memoryRoot, file).replace(/\\/g, "/").toLowerCase().split("/");
-  const core = includeCore && nested === undefined && (folder === "spec.md" || folder === "plan.md" || folder === "journal.md");
+  const core = includeCore && nested === undefined && (folder === "goals.md" || folder === "spec.md" || folder === "plan.md" || folder === "journal.md");
   const profile = area === "me" && page === "profile.md" && folder === undefined;
   if (!profile && (area !== "documents" || !page || (folder !== "added" && folder !== undefined && !core))) {
     return action(false);

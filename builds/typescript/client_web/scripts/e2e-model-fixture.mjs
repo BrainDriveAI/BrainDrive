@@ -5,6 +5,7 @@ const model = "braindrive-e2e";
 const restorePrompt = /^Restore the previous saved version of (documents\/[0-9a-f-]+\/plan\.md)\.$/u;
 const updatePrompt = /^Change the temporary plan in (documents\/[0-9a-f-]+\/plan\.md) because Wednesday works better\. Also update the goals and Journal for (.+)\.$/u;
 const revisePrompt = /^Please revise my Expert draft with this feedback and show me the updated draft\.\n\nRename it (Planning Fixture [A-Za-z ]+ Run [0-9]+) and include a due date for every action\.$/u;
+const balconyPrompt = "Help me plan a balcony herb garden with two pots and a $35 budget.";
 
 function toolCall(id, name, input) {
   return { role: "assistant", content: null, tool_calls: [
@@ -48,6 +49,63 @@ function replyTo(messages, tools) {
       role: "assistant",
       content: earlierDraft ? "The workshop draft carried over." : "How would you like to group the photos?",
     };
+  }
+  const potCheck = /^Pot Check: parsley (dry|damp), chives (dry|damp)\.$/u.exec(prompt);
+  if (potCheck) {
+    const turn = messages.slice(lastUser + 1);
+    const context = turn.find((message) => message.tool_call_id === "fixture-pot-context");
+    if (!context) return toolCall("fixture-pot-context", "memory_read_expert_context", { include: ["instructions"] });
+    const skillPath = /plugins\/[0-9a-f-]+\/package\/skills\/pot-check\/SKILL\.md/u.exec(context.content)?.[0];
+    const read = turn.find((message) => message.tool_call_id === "fixture-pot-skill");
+    if (skillPath && !read) return toolCall("fixture-pot-skill", "memory_read", { path: skillPath });
+    const skill = read ? JSON.parse(read.content) : null;
+    if (skill?.status !== "ok" || !skill.output?.content?.includes("Write exactly three short lines.")) {
+      return { role: "assistant", content: "The saved Pot Check skill was unavailable." };
+    }
+    const [, parsley, chives] = potCheck;
+    return { role: "assistant", content: [
+      "Balcony check.",
+      `Parsley: ${parsley === "dry" ? "WATER" : "WAIT"}.`,
+      `Chives: ${chives === "dry" ? "WATER" : "WAIT"}.`,
+    ].join("\n") };
+  }
+  if (prompt === "Show a plant care formatting example.") {
+    return { role: "assistant", content: [
+      "Check the soil near the roots before deciding whether either plant needs water. ".repeat(14).trim(),
+      "- Check the soil\n- Read the label",
+      "| Plant | Action |\n| --- | --- |\n| Parsley | WATER |",
+      "```text\ndry\ndamp\n```",
+    ].join("\n\n") };
+  }
+  if (prompt === balconyPrompt) {
+    return { role: "assistant", content: [
+      "How much afternoon sun reaches your balcony?",
+      ...Array.from({ length: 24 }, (_, index) =>
+        `Observation ${index + 1}. Record the hours of direct sun before placing two herb pots.`),
+    ].join("\n\n") };
+  }
+  if (prompt === "Please draft my Expert now." && messages.some((message) =>
+    message.role === "user" && message.content === balconyPrompt)) {
+    const callId = "fixture-balcony-draft";
+    if (messages.slice(lastUser + 1).some((message) => message.tool_call_id === callId)) {
+      return { role: "assistant", content: "Your balcony draft was reviewed." };
+    }
+    return toolCall(callId, "expert_save_draft", {
+      name: "Balcony Herbs",
+      description: "Plan two herb pots for a small balcony.",
+      instructions: "Help the owner choose herbs for two pots within the $35 budget. Use the reported hours of direct sun.",
+      skills: [],
+    });
+  }
+  if (prompt === "What should I check before choosing herbs for my two pots?") {
+    const context = messages.slice(lastUser + 1).find((message) => message.tool_call_id === "fixture-balcony-context");
+    if (!context) return toolCall("fixture-balcony-context", "memory_read_expert_context", { include: ["instructions"] });
+    const result = JSON.parse(context.content);
+    const instructions = result.output?.files?.find(({ kind }) => kind === "instructions");
+    return { role: "assistant", content: result.status === "ok" && result.output.skills?.length === 0
+      && instructions?.content?.includes("Use the reported hours of direct sun.")
+      ? "Check how many hours of direct sun your balcony gets before you choose your herbs."
+      : "The instructions-only Expert context was unavailable." };
   }
   if (prompt.startsWith("Give me one next step and its owner, and help me write a follow-up email.")) {
     if (!prompt.includes("Source I chose for this draft: workshop.txt\n\nSynthetic workshop reference")) {
@@ -140,7 +198,7 @@ function replyTo(messages, tools) {
     });
     const goals = results.get("fixture-goals");
     if (!goals) return toolCall("fixture-goals", "memory_update_page_work", {
-      path: planPath.replace(/plan\.md$/u, "spec.md"),
+      path: planPath.replace(/plan\.md$/u, "goals.md"),
       find: "# Your Goals", replace: "# Your Goals\n\nKeep Wednesday open.",
       change: "Kept Wednesday open for the workshop", reason: "The owner confirmed their availability",
     });

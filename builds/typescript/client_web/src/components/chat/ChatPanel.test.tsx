@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import * as gatewayApi from "@/api/gateway-adapter";
@@ -21,14 +21,6 @@ function makeHookState(overrides: Partial<{
   conversationId: string | null;
   toolStatus: string | null;
   pendingApprovals: PendingApproval[];
-  contextWindowWarning: {
-    estimated_tokens: number;
-    budget_tokens: number;
-    ratio: number;
-    threshold: number;
-    managed: boolean;
-    message: string;
-  } | null;
 }> = {}) {
   return {
     messages: overrides.messages ?? [],
@@ -39,7 +31,6 @@ function makeHookState(overrides: Partial<{
     toolStatus: overrides.toolStatus ?? null,
     pendingApprovals: overrides.pendingApprovals ?? [],
     activity: [],
-    contextWindowWarning: overrides.contextWindowWarning ?? null,
     append: vi.fn(),
     resolveApproval: vi.fn(async () => undefined),
     stop: vi.fn(),
@@ -144,37 +135,20 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(screen.getByText("Thinking...")).toBeInTheDocument();
   });
 
-  it("suppresses the older advisory banner for nearing the context limit", () => {
-    useGatewayChatMock.mockReturnValue(
-      makeHookState({
-        contextWindowWarning: {
-          estimated_tokens: 80_000,
-          budget_tokens: 100_000,
-          ratio: 0.8,
-          threshold: 0.8,
-          managed: false,
-          message: "This session is getting long.",
-        },
-      })
-    );
-
-    render(<ChatPanel activeConversationId={null} isEmpty={false} />);
-
-    expect(screen.queryByText("This session is getting long.")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Start New Conversation" })).not.toBeInTheDocument();
-  });
-
-  it("shows the required context disclosure without a budget warning or restart action", () => {
-    const message = "Earlier messages were summarized. Your full conversation is still available.";
+  it("shows the context disclosure inline as a status", () => {
+    const message = "BrainDrive summarized earlier messages for this reply. Your full chat is still here.";
     useGatewayChatMock.mockReturnValue(makeHookState({
-      contextWindowWarning: {
-        estimated_tokens: 80_000, budget_tokens: 100_000, ratio: 0.8,
-        threshold: 0.8, managed: true, message,
-      },
+      messages: [
+        { id: "user-turn", role: "user", content: "Continue with the plan." },
+        { id: "context-summarized", role: "notice", presentation: "context-notice", content: message },
+        { id: "assistant-turn", role: "assistant", content: "Here's the next step." },
+      ],
     }));
     render(<ChatPanel activeConversationId={null} isEmpty={false} />);
-    expect(screen.getByText(message)).toHaveAttribute("role", "status");
-    expect(screen.queryByText(/current prompt budget/u)).not.toBeInTheDocument();
+    const notice = screen.getByText(message);
+    expect(notice).toHaveAttribute("role", "status");
+    expect(notice.previousElementSibling).toHaveTextContent("Continue with the plan.");
+    expect(notice.nextElementSibling).toHaveTextContent("Here's the next step.");
     expect(screen.queryByRole("button", { name: "Start New Conversation" })).not.toBeInTheDocument();
   });
 
@@ -195,20 +169,69 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(screen.queryByRole("button", { name: "Try Again" })).not.toBeInTheDocument();
   });
 
-  it("shows the unknown context limit and opens AI Models instead of showing a connection error", () => {
+  it("offers model selection to recover from an unknown context limit", () => {
     const onOpenSettings = vi.fn();
-    const message = "BrainDrive could not determine a safe context size for the selected model.";
     useGatewayChatMock.mockReturnValue(makeHookState({
-      error: new Error(message),
+      error: new Error("BrainDrive could not determine a safe context size for the selected model. Choose a model with a known limit or configure its limit, then try again."),
       errorCode: "context_limit_unknown",
     }));
 
     render(<ChatPanel activeConversationId={null} isEmpty={false} onOpenSettings={onOpenSettings} />);
 
-    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.getByText(/Choose another model in AI Models and try again/u)).toBeInTheDocument();
+    expect(screen.queryByText(/configure its limit/u)).not.toBeInTheDocument();
     expect(screen.queryByText(/connection was interrupted/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Open AI Models" }));
     expect(onOpenSettings).toHaveBeenCalledOnce();
+  });
+
+  it("shows the builder's failed first request in the question area and retries it once", async () => {
+    const user = userEvent.setup();
+    const original = "Help me grow herbs on a balcony.";
+    const message = "BrainDrive could not determine a safe context size for the selected model.";
+    const onOpenSettings = vi.fn();
+    const state = makeHookState({
+      conversationId: "builder-chat",
+      messages: [{ id: "user-1", role: "user", content: original }],
+      error: new ChatTurnError({
+        id: "builder-1", user_message_id: "user-1", code: "context_limit_unknown", message, retryable: true,
+      }),
+    });
+    useGatewayChatMock.mockReturnValue(state);
+    render(<ChatPanel activeConversationId={null} activeProjectId="expert-draft"
+      expertCreation={{ onBack: vi.fn() }} onOpenSettings={onOpenSettings} />);
+
+    const builder = within(screen.getByRole("region", { name: "Create an Expert" }));
+    expect(builder.getByText(/Choose another model in AI Models and try again/u)).toHaveFocus();
+    expect(builder.queryByRole("textbox", { name: "Your answer" })).not.toBeInTheDocument();
+    expect(builder.getByText(original)).toBeVisible();
+    await user.click(builder.getByRole("button", { name: "Open AI Models" }));
+    expect(onOpenSettings).toHaveBeenCalledOnce();
+    await user.click(builder.getByRole("button", { name: "Try Again" }));
+    expect(state.append).toHaveBeenCalledExactlyOnceWith(original, {
+      metadata: undefined, retryFailureId: "builder-1", echoUserMessage: false,
+    });
+  });
+
+  it("lets the owner edit the submitted request after dismissing an error with no reply", async () => {
+    const user = userEvent.setup();
+    const original = "Help me grow herbs on a balcony.";
+    const state = makeHookState({
+      conversationId: "builder-chat",
+      messages: [{ id: "user-1", role: "user", content: original }],
+      error: new ChatTurnError({
+        id: "builder-1", user_message_id: "user-1", code: "context_limit_unknown",
+        message: "The context size is unknown.", retryable: true,
+      }),
+    });
+    useGatewayChatMock.mockReturnValue(state);
+    render(<ChatPanel activeConversationId={null} activeProjectId="expert-draft" expertCreation={{ onBack: vi.fn() }} />);
+
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("textbox", { name: "Your answer" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Your request" })).toHaveValue(original);
+    expect(screen.queryByRole("button", { name: "Draft Expert" })).not.toBeInTheDocument();
+    expect(state.append).not.toHaveBeenCalled();
   });
 
   it("distinguishes an unreachable provider from the unknown-context error", () => {

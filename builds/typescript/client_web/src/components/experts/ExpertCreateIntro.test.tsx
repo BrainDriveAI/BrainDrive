@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 
 import type { Message } from "@/types/ui";
 import ExpertCreationForm from "./ExpertCreateIntro";
@@ -25,4 +25,25 @@ it("replaces the waiting indicator with the current interview reply as it stream
 
   rerender(<ExpertCreationForm {...props} messages={messages} working={false} />);
   expect(screen.getByRole("textbox", { name: "Your answer" })).toBeEnabled();
+});
+
+it("moves a context notice into previous answers when the interview continues", () => {
+  const props = { restoring: false, working: false, onSend: () => true, onDecide: async () => {}, onBack: () => {} };
+  const content = "BrainDrive summarized earlier messages for this reply. Your full chat is still here.";
+  const messages: Message[] = [
+    { id: "context-prompt", role: "user", content: "Add a next step." },
+    { id: "context-summarized", role: "notice", presentation: "context-notice", content },
+    { id: "context-reply", role: "assistant", content: "What should the first step accomplish?" },
+  ];
+  const { rerender } = render(<ExpertCreationForm {...props} messages={messages} />);
+  expect(screen.getByRole("status")).toHaveTextContent(content);
+
+  rerender(<ExpertCreationForm {...props} messages={[
+    ...messages,
+    { id: "follow-up", role: "user", content: "Send the notes." },
+    { id: "follow-up-reply", role: "assistant", content: "I’ll include that." },
+  ]} />);
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("Previous answers", { exact: true }));
+  expect(screen.getByText(content)).toBeVisible();
 });

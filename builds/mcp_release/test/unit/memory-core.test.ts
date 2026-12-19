@@ -7,11 +7,45 @@ import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 
 import { commitMemoryChange, ensureGitReady, withWorkFileLock } from "../../src/git.js";
-import { deleteMemoryPath, editMemoryFile, listProjects, readMemoryFile, writeMemoryFile } from "../../src/memory-core.js";
+import { deleteMemoryPath, editMemoryFile, getMemoryHistory, listProjects, readMemoryFile, writeMemoryFile } from "../../src/memory-core.js";
 
 const execFileAsync = promisify(execFileCallback);
 
 describe("memory git checkpoints", () => {
+  it("resolves both Goals names on installed Experts without creating duplicates or overwriting a conflict", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "mcp-expert-goals-"));
+    const page = "documents/10000000-0000-4000-8000-000000000001";
+    const legacy = "documents/10000000-0000-4000-8000-000000000002";
+    const goal = `${page}/goals.md`;
+    const oldGoal = `${page}/spec.md`;
+    try {
+      await mkdir(path.join(root, "documents"));
+      await writeFile(path.join(root, "documents/projects.json"), JSON.stringify([page, legacy].map((file) => ({
+        id: path.basename(file), name: path.basename(file), expert_instance_id: "10000000-0000-4000-8000-000000000003",
+      }))));
+      await mkdir(path.join(root, legacy));
+      await writeFile(path.join(root, legacy, "spec.md"), "Old goal\n");
+      await expect(writeMemoryFile(root, oldGoal, "New goal\n")).resolves.toMatchObject({ path: path.join(root, goal) });
+      await editMemoryFile(root, oldGoal, "New goal", "Updated goal");
+      await editMemoryFile(root, `${legacy}/goals.md`, "Old goal", "Updated old goal");
+      await expect(readMemoryFile(root, oldGoal)).resolves.toMatchObject({ content: "Updated goal\n", path: path.join(root, goal) });
+      await expect(readMemoryFile(root, `${legacy}/goals.md`)).resolves.toMatchObject({ content: "Updated old goal\n" });
+      await expect(readFile(path.join(root, oldGoal))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(readFile(path.join(root, legacy, "goals.md"))).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await getMemoryHistory(root, `${legacy}/goals.md`)).map((entry) => entry.previous_state)).toEqual(["Updated old goal\n", "Old goal\n"]);
+      await writeFile(path.join(root, oldGoal), "Second file\n");
+      await expect(writeMemoryFile(root, oldGoal, "Overwrite")).rejects.toThrow(/Both goals.md and spec.md/);
+      await expect(editMemoryFile(root, goal, "Updated", "Overwrite")).rejects.toThrow(/Both goals.md and spec.md/);
+      await expect(deleteMemoryPath(root, goal)).rejects.toThrow(/Both goals.md and spec.md/);
+      await expect(readMemoryFile(root, goal)).resolves.toMatchObject({ content: "Updated goal\n" });
+      await expect(readMemoryFile(root, oldGoal)).resolves.toMatchObject({ content: "Second file\n" });
+      await writeMemoryFile(root, "documents/notes/spec.md", "Unrelated specification\n");
+      await expect(readMemoryFile(root, "documents/notes/goals.md")).rejects.toMatchObject({ code: "not_found" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.platform === "win32")("saves a Work file with desktop Git and no system Git on PATH", async () => {
     const { stdout } = await execFileAsync("which", ["git"]);
     const git = stdout.trim();

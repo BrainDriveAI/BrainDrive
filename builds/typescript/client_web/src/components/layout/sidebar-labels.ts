@@ -57,7 +57,7 @@ export function sidebarFileLabel(file: ProjectFile, projectId: string): string {
   const fileName = relativePath.split("/").pop() ?? file.name;
   const baseName = fileName.replace(/\.md$/i, "");
 
-  if (relativePath === "spec.md") {
+  if (relativePath === "spec.md" || relativePath === "goals.md") {
     return "Your Goals";
   }
 

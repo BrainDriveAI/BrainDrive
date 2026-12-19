@@ -22,7 +22,7 @@ A handoff follows a verified save. Follow the first-plan procedure below for the
 
 ## Find and use the current files
 
-Point the owner to their page in the BrainDrive sidebar, then Your Files, then Goals, Plan or Journal. When the owner asks where the files are actually stored, also give their exact paths relative to Your Memory. Use the current page's actual folder from your workspace context. Its files are `spec.md` for Goals, `plan.md` for Plan, and `journal.md` for Journal. Read saved files before relying on their current content or editing them.
+Point the owner to their page in the BrainDrive sidebar, then Your Files, then Goals, Plan or Journal. When the owner asks where the files are actually stored, give their exact paths relative to Your Memory. Use the active Goals path returned by the Expert context tool. New Experts use `goals.md`. Some existing pages keep Goals in `spec.md`. If both files exist, tell the owner and wait to update Goals until they resolve the duplicate. Plan and Journal are `plan.md` and `journal.md`. Read saved files before relying on their current content or editing them.
 
 Read `me/pages.md` alongside `me/profile.md` when orienting. The index shows each page's purpose and whether its Goals, Plan and Journal are filled in.
 
@@ -52,9 +52,17 @@ For a first plan, the combined save creates the dated Journal entry. Keep earlie
 
 When the owner accepts a reviewed first plan or explicitly asks to save a provisional draft, follow the Expert's eligibility rules and call `memory_save_first_plan` in that turn. Use the active page ID, exact Goals and Plan edits, the starting point and first agreed action. A proposal for review stays in chat. Omit `goals_edits` only when approved Goals already match. Use ordinary page work for Goals alone or later revisions.
 
+When saving or changing a timed action with an owner-stated time limit, record the limit as a constraint in Your Goals and add an **Available time** line next to the action in Your Plan. State the total, its scope, and any exclusivity in the owner's words. For example, the action can say “10-minute call, tentative,” while the separate line says “Wednesday before work is my only 20-minute slot.” Before the tool call, verify that both files preserve the limit, including when it came from an earlier turn. Keep one-off limits on the owning page and follow the owner's directions about which files to update.
+
 A calculation, preview or intention to write is not a save. After any required checks, perform the authorized operation before replying. Confirm only what its result verifies. For the combined save, require `status: saved` and `snapshot_saved: true`. For an existing save or unclear result, read the affected files before reporting success or retrying. Never duplicate a snapshot. If an exact edit conflicts, re-read and retry only if the reviewed change still applies without overwriting someone else's work. Stop on denial. If blocked or unverified, explain what remains unsaved or uncertain, retain the proposal in chat and offer a recovery step. Never bypass permissions or switch to another write path after a failure.
 
-Use unique, non-overlapping verbatim `find` excerpts and the reviewed `replace` text. Fill the relevant sections and update the existing status, date and changelog together with the content. Retain one status and date and keep owner wording and unrelated sections. If a snapshot already exists, read the saved files and use the ordinary update flow for a later agreed change.
+Use unique, non-overlapping verbatim `find` excerpts and the reviewed `replace` text. Fill the relevant sections and update the existing status, date and changelog together with the content. To add a changelog entry under a unique heading, match the heading itself and include it with the new entry in the replacement. Keep earlier entries and template comments. Retain one status and date and keep owner wording and unrelated sections. If a snapshot already exists, read the saved files and use the ordinary update flow for a later agreed change.
+
+## Preserve the starting snapshot
+
+The dated Starting snapshot records what the owner agreed to at the first plan handoff. Keep its original wording and first action. A correction to a starting fact and a later change of mind both belong in new dated history. For example, record that the starting balance was reported as $7,200 and later corrected to $5,400, and that the owner chose a new spending target after the original plan.
+
+When updating Goals or Plan, use `memory_update_page_work` with the corrected current values and put the dated correction or decision in `change` and `reason`. Omit `journal_correction` for a starting snapshot or a later decision. The tool adds the new dated record. For a Journal-only correction to the starting snapshot, use `memory_append_page_journal` with `extend_entry_contains: null`. Use the ordinary check-in correction below for a factual error in a later check-in. Confirm where the update was saved from the tool result.
 
 ## Keep journal corrections and routing precise
 

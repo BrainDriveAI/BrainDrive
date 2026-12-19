@@ -332,7 +332,7 @@ describe("preferences compatibility", () => {
 
 describe("bootstrap prompt", () => {
   it("provides the date and directions for reading owner instructions through Memory", () => {
-    const prompt = buildBootstrapPrompt(new Date(2026, 4, 26));
+    const prompt = buildBootstrapPrompt("2026-05-26");
     const [date, orient, scopedContext, limits, end] = prompt.split("\n");
 
     expect(date).toBe("Today's date is 2026-05-26.");
