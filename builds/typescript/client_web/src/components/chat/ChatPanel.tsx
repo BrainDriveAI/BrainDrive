@@ -210,6 +210,8 @@ export default function ChatPanel({
   const hasUsedToolRef = useRef(false);
   const scrollPositions = useRef(new Map<string, ConversationScrollPosition>());
   const pendingExpertSaveReveals = useRef(new Set<string>());
+  const desktopInput = useRef<HTMLTextAreaElement | null>(null);
+  const mobileInput = useRef<HTMLTextAreaElement | null>(null);
 
   const {
     messages,
@@ -403,6 +405,12 @@ export default function ChatPanel({
     return true;
   }
 
+  function focusComposer() {
+    const mobile = mobileInput.current;
+    const input = mobile?.getClientRects().length ? mobile : desktopInput.current;
+    input?.focus({ preventScroll: true });
+  }
+
   const composerProps = {
     onCommand: isLoading ? undefined : onComposerCommand,
     onSend: sendMessage,
@@ -419,6 +427,7 @@ export default function ChatPanel({
         >
           <Composer
             {...composerProps}
+            inputRef={mobileInput}
             layout="mobile-fixed"
             onHeightChange={setMobileComposerHeight}
           />
@@ -485,8 +494,10 @@ export default function ChatPanel({
         <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
           {shouldShowConversation ? (shouldShowEmptyState ? (
             emptyContent ?? <EmptyState
+              key={activeProjectId ?? "your-agent"}
               projectId={activeProjectId}
               expertWelcome={expertWelcome}
+              onStartInterview={showBottomComposer ? focusComposer : undefined}
               onSuggestionClick={(suggestion) => {
                 if (onSendMessage?.() === false) return;
                 append(suggestion, { metadata: messageMetadata });
@@ -507,6 +518,8 @@ export default function ChatPanel({
                 streaming: isLoading,
               } : undefined}
               onOpenExpertSettings={onOpenExpertSettings}
+              openingQuestion={expertWelcome?.opening_question}
+              onStartInterview={showBottomComposer ? focusComposer : undefined}
               revealExpertSave={expertPageSaved && activeProjectId && pendingExpertSaveReveals.current.has(activeProjectId)
                 ? () => pendingExpertSaveReveals.current.delete(activeProjectId) : undefined}
             >
@@ -572,7 +585,7 @@ export default function ChatPanel({
         </div>
       </div>
       <div className={showBottomComposer ? "hidden md:block" : "hidden"}>
-        <Composer {...composerProps} />
+        <Composer {...composerProps} inputRef={desktopInput} />
       </div>
       {mobileComposer}
     </div>

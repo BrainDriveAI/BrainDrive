@@ -25,6 +25,7 @@ const documentDrafts = z.array(z.object({
 const workLine = z.string().trim().min(1).max(2000).regex(/^[^\x00-\x1f\x7f]+$/u);
 const skillDraft = createRequest.extend({ instructions: z.string().trim().min(1).max(12000) }).strict();
 const draftRequest = createRequest.extend({
+  opening_question: z.string().trim().max(240).regex(/^[^\x00-\x1f\x7f]*$/u).optional(),
   skills: z.array(skillDraft),
   templates: documentDrafts,
   references: documentDrafts,
@@ -61,6 +62,10 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
       properties: {
         name: { type: "string", maxLength: 120 },
         description: { type: "string", maxLength: 1024 },
+        opening_question: {
+          type: "string", maxLength: 240,
+          description: "One plain-language first question from the Expert to the owner. Ask for the first useful input. Use only shareable, generic wording without private details.",
+        },
         instructions: {
           type: "string",
           maxLength: 12000,
@@ -130,7 +135,7 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
       try {
         await experts.requireBlankPage(pageId);
         const expert = buildExpertCreationPackage(draft.name, draft.description, draft.instructions,
-          draft.skills, draft.templates, draft.references);
+          draft.skills, draft.templates, draft.references, draft.opening_question);
         return JSON.stringify(describeExpertDraft(draft, expert, true));
       } catch (error) {
         if (error instanceof ExpertPackageError) throw new ToolExecutionFailure("invalid_input", error.message);
@@ -142,7 +147,7 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
       authorize(context.auth, "memory_access");
       const draft = draftRequest.parse(input);
       const page = await experts.create(pageId, draft.name, draft.description, draft.instructions,
-        draft.work, draft.skills, draft.templates, { approval: "guided" }, draft.references, context.localDate);
+        draft.work, draft.skills, draft.templates, { approval: "guided" }, draft.references, context.localDate, draft.opening_question);
       return { page_id: page.id, name: page.name, saved: true };
     },
   };
@@ -313,7 +318,7 @@ export async function registerExpertRoutes(
     const localDate = formatCalendarDate(new Date(), request.headers[CLIENT_TIME_ZONE_HEADER]);
     return reply.code(201).send(await experts.create(id, details.name, details.description, details.instructions,
       details.work, details.skills, details.templates, details.review_token ? { token: details.review_token } : undefined,
-      details.references, localDate));
+      details.references, localDate, details.opening_question));
   });
 
   app.post("/pages/:id/install-review", archiveOptions, async (request) => {

@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
+import { estimateContextTokens } from "../context-budget.js";
 import type { ToolDefinition } from "../contracts.js";
 import { GOALS_FILE_CONFLICT, LEGACY_GOALS_FILE, resolveExpertGoals } from "../memory/your-pages.js";
 import { newExpertSkillFiles, type ExpertFile, type ExpertPackage } from "../memory/expert-package.js";
@@ -94,9 +96,14 @@ type InstalledExpert = Pick<ExpertPackage, "skills" | "instructions_path"> & { r
 const requestedName = z.string().trim().min(1).max(256);
 
 const contextFiles = ["root", "instructions", "page_overlay", "profile", "goals", "plan", "recent_journal"] as const;
+type ContextFileResult = { kind: typeof contextFiles[number]; path: string; content?: string; status?: string };
+// Only the known bundled file can use a predictable excerpt. Owner edits
+// may carry instructions in any section and always travel as written.
+const bundledRootDigest = "5314bba3029c53777f7dc35221b1a55a1ce63efbd23d6851de437d619a27fd57";
 const contextInput = z.object({
-  include: z.array(z.enum(contextFiles)).min(1).max(contextFiles.length),
-}).strict();
+  include: z.array(z.enum(contextFiles)).max(contextFiles.length),
+  page_work_section: z.string().trim().min(1).max(160).optional(),
+}).strict().refine(({ include, page_work_section }) => include.length > 0 || page_work_section);
 
 export function createExpertContextTool(pageId: string, expert: {
   file: ExpertFile;
@@ -104,7 +111,10 @@ export function createExpertContextTool(pageId: string, expert: {
   openingQuestion?: string;
   taskSkills: ExpertPackage["skills"];
   packageFiles?: string[];
-}, loadGuidance: () => Promise<string>): ToolDefinition {
+}, loadGuidance: (compact?: boolean) => Promise<string>, options?: {
+  resultBudget: () => number | undefined;
+  readPageWorkSection: (heading: string) => Promise<{ heading: string; content: string } | { headings: string[] }>;
+}): ToolDefinition {
   const page = `documents/${pageId}`;
   const packageRoot = `plugins/${expert.instanceId}/package`;
   const paths = {
@@ -121,12 +131,16 @@ export function createExpertContextTool(pageId: string, expert: {
   let pendingGuidance: Promise<string> | undefined;
   return {
     name: "memory_read_expert_context",
-    description: "Load the Expert's instructions, skill inventory, and BrainDrive host guidance on the first context read of your turn. Request only the current files needed to answer. To start or resume an interview, select root, page_overlay, profile, goals, and plan as needed. For follow-up with Journal history, select recent_journal for a bounded read of the latest entries. Use memory_read_page_journal with the returned next_page fields when you need more. Reuse current results and follow the host guidance for tools and owner files. Use tool_discover by exact name for a tool that is not listed.",
+    description: "Load the Expert's instructions, skill inventory, and BrainDrive host guidance on the first context read of your turn. Request only the current files needed to answer. To start or resume an interview, select root, page_overlay, profile, goals, and plan as needed. Use the owner's answer to the opening question and continue from what they shared. For follow-up with Journal history, select recent_journal for a bounded read of the latest entries. Use memory_read_page_journal with the returned next_page fields when you need more. Reuse current results and follow the host guidance for tools and owner files. Use tool_discover by exact name for a tool that is not listed.",
     readOnly: true,
     requiresApproval: false,
     inputSchema: {
       type: "object",
-      properties: { include: { type: "array", items: { type: "string", enum: contextFiles }, minItems: 1, maxItems: contextFiles.length } },
+      properties: {
+        include: { type: "array", items: { type: "string", enum: contextFiles }, maxItems: contextFiles.length },
+        ...(options ? { page_work_section: { type: "string", maxLength: 160,
+          description: "Read one exact page-work guidance heading listed in the compact host guidance. Use an empty include list if no other files are needed." } } : {}),
+      },
       required: ["include"],
       additionalProperties: false,
     },
@@ -136,7 +150,7 @@ export function createExpertContextTool(pageId: string, expert: {
       if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Select the Expert context files you need.");
       const root = await realpath(context.memoryRoot);
       const goals = await resolveExpertGoals(root, pageId);
-      const files = await Promise.all([...new Set(parsed.data.include)].map(async (kind) => {
+      const files: ContextFileResult[] = await Promise.all([...new Set(parsed.data.include)].map(async (kind) => {
         const relative = kind === "goals" ? `${page}/${goals.name}` : paths[kind];
         if (kind === "instructions") return { kind, ...primaryInstructions };
         if (kind === "goals" && goals.status === "conflict") {
@@ -163,9 +177,10 @@ export function createExpertContextTool(pageId: string, expert: {
         throw error;
       }));
       const firstRead = !deliveredInstructions;
-      deliveredInstructions = true;
-      return {
+      const pageWork = parsed.data.page_work_section && await options?.readPageWorkSection(parsed.data.page_work_section);
+      const result = {
         page_id: pageId, package_root: packageRoot, opening_question: expert.openingQuestion, files,
+        ...(pageWork ? { page_work: pageWork } : {}),
         ...(goals.status === "ready" ? { goals_path: `${page}/${goals.name}` } : {}),
         ...(goals.status === "conflict" ? { goals_conflict: GOALS_FILE_CONFLICT } : {}),
         ...(firstRead ? {
@@ -175,6 +190,21 @@ export function createExpertContextTool(pageId: string, expert: {
           ...(!parsed.data.include.includes("instructions") ? { primary_instructions: primaryInstructions } : {}),
         } : {}),
       };
+      const resultBudget = options?.resultBudget();
+      if (firstRead && resultBudget !== undefined && estimateContextTokens(JSON.stringify(result)) > resultBudget) {
+        result.host_guidance = await loadGuidance(true);
+      }
+      if (resultBudget !== undefined && estimateContextTokens(JSON.stringify(result)) > resultBudget) {
+        result.files = files.map((file) => {
+          if (file.kind !== "root" || typeof file.content !== "string" ||
+              createHash("sha256").update(file.content).digest("hex") !== bundledRootDigest) return file;
+          const generalRules = file.content.slice(file.content.indexOf("## Communication\n"));
+          return { ...file, status: "excerpt",
+            content: "Communication and operating rules from AGENT.md. Read AGENT.md for workflows outside this Expert's instructions.\n\n" + generalRules };
+        });
+      }
+      deliveredInstructions = true;
+      return result;
     },
   };
 }

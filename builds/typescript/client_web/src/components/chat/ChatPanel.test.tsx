@@ -382,11 +382,12 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(screen.queryByText(/Drop file here/)).not.toBeInTheDocument();
   });
 
-  it("shows an authored opening question without sending a chat message", () => {
+  it.each([true, false])("sends the owner's real answer with an authored welcome (clicked Start: %s)", (clickStart) => {
     const hookState = makeHookState();
     useGatewayChatMock.mockReturnValue(hookState);
     const metadata = { project: "expert-page" };
-    render(<ChatPanel activeConversationId={null} activeProjectId="expert-page" isEmpty
+    const onSendMessage = vi.fn();
+    render(<ChatPanel activeConversationId={null} activeProjectId="expert-page" isEmpty onSendMessage={onSendMessage}
       messageMetadata={metadata} expertWelcome={{
         title: "Welcome to Finance",
         description: "Start with a goal.",
@@ -394,11 +395,19 @@ describe("ChatPanel typing indicator behavior", () => {
       }} />);
 
     expect(screen.getByText("What would you most like your money to make possible?")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Let's get started" })).not.toBeInTheDocument();
-    expect(hookState.append).not.toHaveBeenCalled();
+    const start = screen.getByRole("button", { name: "Let's get started" });
     const composer = screen.getAllByPlaceholderText("Message your BrainDrive...")[0];
+    if (clickStart) {
+      fireEvent.click(start);
+      expect(composer).toHaveFocus();
+      expect(start).not.toBeInTheDocument();
+      expect(screen.getByText("What would you most like your money to make possible?")).toBeVisible();
+    }
+    expect(onSendMessage).not.toHaveBeenCalled();
+    expect(hookState.append).not.toHaveBeenCalled();
     fireEvent.change(composer, { target: { value: "I want to build an emergency fund." } });
     fireEvent.keyDown(composer, { key: "Enter" });
+    expect(onSendMessage).toHaveBeenCalledOnce();
     expect(hookState.append).toHaveBeenCalledExactlyOnceWith("I want to build an emergency fund.", { metadata });
   });
 

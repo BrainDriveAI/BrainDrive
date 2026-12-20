@@ -520,18 +520,21 @@ export function newExpertSkillFiles(
 
 export function newExpertFiles(
   name: string, description: string, instructions: string, skills: readonly ExpertSkillDraft[] = [],
-  documents?: ExpertSkillDocuments,
+  options?: ExpertSkillDocuments & { welcome?: ExpertWelcome },
 ): ExpertFile[] {
   const manifest = {
     $schema: SCHEMA,
     name,
     version: "1.0.0",
     description,
-    extensions: { "ai.braindrive": { type: "expert", format_version: 1 } },
+    extensions: {
+      "ai.braindrive": { type: "expert", format_version: 1 },
+      ...(options?.welcome ? { [EXPERT_WELCOME_EXTENSION]: options.welcome } : {}),
+    },
   };
   return validateExpertFiles([
     { path: MANIFEST_PATH, content: JSON.stringify(manifest, null, 2) + "\n" },
-    ...newExpertSkillFiles(name, description, instructions, documents),
+    ...newExpertSkillFiles(name, description, instructions, options),
     ...skills.flatMap((skill) => newExpertSkillFiles(skill.name, skill.description, skill.instructions)),
   ]).files;
 }

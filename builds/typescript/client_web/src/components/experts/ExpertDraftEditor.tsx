@@ -145,6 +145,8 @@ export default function ExpertDraftEditor({
           <ExpertFindings findings={findingsAt(primaryPath)} showPath />
           <TextField label="Expert name" maxLength={120} value={draft.name} onChange={(name) => update({ name })} />
           <TextField label="What it helps with" maxLength={1024} value={draft.description} onChange={(description) => update({ description })} />
+          <TextField label="First question" maxLength={240} value={draft.opening_question ?? ""}
+            onChange={(opening_question) => update({ opening_question })} />
         </div>
         <ExpertDraftSkillSummary count={skillPaths.length} />
         {draft.skills?.map((skill, index) => <DraftSection key={index} label={skill.name || "New skill"}
