@@ -5,7 +5,7 @@ import { z } from "zod";
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import type { ToolDefinition } from "../contracts.js";
 import { GOALS_FILE_CONFLICT, LEGACY_GOALS_FILE, resolveExpertGoals } from "../memory/your-pages.js";
-import { newExpertSkillFile, type ExpertFile, type ExpertPackage } from "../memory/expert-package.js";
+import { newExpertSkillFiles, type ExpertFile, type ExpertPackage } from "../memory/expert-package.js";
 import { ExpertPortabilityError, inspectExpertFiles } from "../memory/expert-portability.js";
 import { ToolExecutionFailure } from "../tool-error.js";
 import { readActivePageJournal } from "./file-ops/page-work.js";
@@ -60,10 +60,7 @@ export function createExpertSkillSaveTool(
     },
     approvalSummary: (input) => {
       const draft = draftSchema.parse(input);
-      const files = [
-        newExpertSkillFile(draft.name, draft.description, draft.instructions),
-        ...(draft.templates ?? []).map(({ name, content }) => ({ path: `skills/${draft.name}/assets/${name}`, content })),
-      ];
+      const files = newExpertSkillFiles(draft.name, draft.description, draft.instructions, { templates: draft.templates });
       const findings = inspectExpertFiles(files);
       if (findings.some((finding) => finding.severity === "block")) throw new ExpertPortabilityError(findings);
       return [`Save the new Expert skill ${draft.name}`, draft.description, draft.instructions,

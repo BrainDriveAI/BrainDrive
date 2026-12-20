@@ -4,7 +4,7 @@ import { z } from "zod";
 import { CLIENT_TIME_ZONE_HEADER, formatCalendarDate } from "../calendar-date.js";
 import type { ToolDefinition } from "../contracts.js";
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
-import { EXPERT_ARCHIVE_LIMIT, ExpertPackageError } from "../memory/expert-package.js";
+import { expertPackageResponse, EXPERT_ARCHIVE_LIMIT, ExpertPackageError } from "../memory/expert-package.js";
 import { ExpertPortabilityError, inspectExpertFiles, redactExpertReviewFiles } from "../memory/expert-portability.js";
 import type { FileRestore } from "../memory/history.js";
 import { ToolExecutionFailure } from "../tool-error.js";
@@ -319,7 +319,7 @@ export async function registerExpertRoutes(
   app.post("/pages/:id/install-review", archiveOptions, async (request) => {
     const { id } = pageParams.parse(request.params);
     const review = archiveRequest.parse(request.body);
-    return experts.reviewInstall(id, Buffer.from(review.archive, "base64"), review.source);
+    return expertPackageResponse(await experts.reviewInstall(id, Buffer.from(review.archive, "base64"), review.source));
   });
 
   app.post("/pages/:id/install", archiveOptions, async (request, reply) => {
@@ -328,7 +328,8 @@ export async function registerExpertRoutes(
     return reply.code(201).send(await experts.install(id, Buffer.from(review.archive, "base64"), review.source, review.review_token));
   });
 
-  app.get("/pages/:id/settings", async (request) => experts.editorSettings(pageParams.parse(request.params).id));
+  app.get("/pages/:id/settings", async (request) =>
+    expertPackageResponse(await experts.editorSettings(pageParams.parse(request.params).id)));
 
   const fileEdit = z.object({ path: z.string().min(1), content: z.string().max(256 * 1024) });
   const fileEditOptions = { bodyLimit: 6 * 256 * 1024 + 4096 };

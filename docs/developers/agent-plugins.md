@@ -35,6 +35,10 @@ Minimal `plugin.json`:
 
 Because the format is open and client-neutral, compatible plugins can run across any supporting host—including **ChatGPT, Codex, VS Code, Cursor, GitHub Copilot, OpenClaw, Hermes**, and **BrainDrive** (see the official [compatible-clients list](https://agent-plugins.org/compatible-clients)). Inside BrainDrive, we call user-facing capability plugins **Experts**.
 
+## How BrainDrive reads Expert packages
+
+The [Expert package adapter](../../builds/typescript/memory/expert-package.ts) handles the Agent Plugins 1.0 manifest, skill and template paths, and ZIP import and export. The host uses the resulting metadata and skill list while the original, editable package stays in Your Memory. In this beta, BrainDrive installs skill-based Experts. Configured MCP tools go through the [tool-source integration](integrations/mcp-and-tools.md) and the host's authorization flow.
+
 ## Why BrainDrive is building on it
 
 BrainDrive is built on the **[Personal AI Architecture (PAA)](https://github.com/Personal-AI-Architecture/the-architecture)** so every individual can own, control, and build on their AI system without lock-in. We chose Agent Plugins 1.0 instead of inventing a BrainDrive-only plugin format for four reasons:

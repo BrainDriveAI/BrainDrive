@@ -16,6 +16,7 @@ import { DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SETUP_PATH, EXPERT_S
 import { initializeMemoryLayout } from "../memory/init.js";
 import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
 import { PAGE_JOURNAL_ANCHOR } from "../memory/page-journal.js";
+import { readYourPages, refreshYourPages } from "../memory/your-pages.js";
 import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { createExpertBuilderContextTool } from "../memory-tools/expert-builder-context.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
@@ -124,10 +125,34 @@ describe("Phase 1 Expert package workflow", () => {
     await writeFile(file, JSON.stringify({ ...manifest, extensions: {} }));
     await expect(experts.editorSettings(page.id)).rejects.toThrow("This Expert's declaration is missing from plugin.json.");
     await expect(experts.reviewExport(page.id)).rejects.toThrow();
+    await refreshYourPages(memoryRoot);
+    expect(await readYourPages(memoryRoot)).toContain("Inventory: Review work.");
     await writeFile(file, JSON.stringify({ ...manifest, extensions: { "ai.braindrive": { type: "expert", format_version: 2 } } }));
     await expect(experts.editorSettings(page.id)).rejects.toThrow("This Expert's declaration in plugin.json is invalid.");
     await writeFile(file, original);
-    await expect(experts.editorSettings(page.id)).resolves.toMatchObject({ manifest });
+    const app = Fastify();
+    app.addHook("onRequest", async (request) => {
+      request.authContext = { permissions: { administration: true, memory_access: true } } as AuthContext;
+    });
+    try {
+      await registerExpertRoutes(app, { experts, projects });
+      const response = await app.inject({ method: "GET", url: `/pages/${page.id}/settings` });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ manifest });
+      expect(response.json()).not.toHaveProperty("metadata");
+
+      const blank = await projects.createBlankExpertPage();
+      const archive = await writeExpertArchive((await experts.settings(page.id)).files);
+      const review = await app.inject({
+        method: "POST", url: `/pages/${blank.id}/install-review`,
+        payload: { archive: archive.toString("base64"), source: "elsewhere" },
+      });
+      expect(review.statusCode).toBe(200);
+      expect(review.json()).toMatchObject({ manifest, install_blocked: false });
+      expect(review.json()).not.toHaveProperty("metadata");
+    } finally {
+      await app.close();
+    }
   });
 
   it("rejects a stale Work file revision and keeps edits outside failed history writes", async () => {
@@ -243,8 +268,7 @@ describe("Phase 1 Expert package workflow", () => {
     const review = await experts.reviewExport(first.id, options);
     const downloaded = await experts.export(first.id, review.review_token, options);
     const inspected = await readExpertArchive(downloaded.archive);
-    expect(inspected.manifest.name).toBe("seed-test");
-    expect(inspected.manifest.extensions[EXPERT_WELCOME_EXTENSION]).toEqual(welcome);
+    expect(inspected.metadata).toMatchObject({ name: "seed-test", welcome });
     expect(inspected.files.map((file) => file.path)).toEqual(["plugin.json", "skills/seed-test/SKILL.md"]);
     expect(inspected.files.some((file) => file.content.includes("Private test fixture"))).toBe(false);
 
@@ -263,6 +287,8 @@ describe("Phase 1 Expert package workflow", () => {
     expect((await experts.chatContext(second.id)).file.content).toBe((await experts.chatContext(first.id)).file.content);
     const pages = (await experts.listProjectsWithWelcome()).projects;
     expect(pages.find((page) => page.id === second.id)).toMatchObject({ name: "Seed Test 2", expert_welcome: welcome });
+    const reexport = await experts.reviewExport(second.id);
+    expect(reexport.archive).toEqual(downloaded.archive);
   });
 
   it("exports byte-identical Expert ZIPs in UTC and New York time", async () => {
@@ -293,7 +319,7 @@ describe("Phase 1 Expert package workflow", () => {
     const checksum = (archive: Buffer) => createHash("sha256").update(archive).digest("hex");
     expect(checksum(utc)).toBe(checksum(newYork));
     expect(utc.equals(newYork)).toBe(true);
-    expect((await readExpertArchive(utc)).manifest.name).toBe("puzzle-swap");
+    expect((await readExpertArchive(utc)).metadata.name).toBe("puzzle-swap");
   }, 10_000);
 
   it("reviews and saves the named skills together with the Expert and its first page work", async () => {
@@ -557,15 +583,15 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.saveFile(page.id, instructions.path, flowStyle, edit);
 
     const defaultReview = await experts.reviewExport(page.id);
-    expect(defaultReview.expert.manifest).toMatchObject({ license: "MIT" });
-    expect(defaultReview.expert.manifest.author).toBeUndefined();
+    expect(defaultReview.expert.metadata).toMatchObject({ license: "MIT" });
+    expect(defaultReview.expert.metadata.creator).toBeUndefined();
     expect(defaultReview.expert.files.find((file) => file.path === "LICENSE")?.content).toContain("the creator of this plugin");
     expect(defaultReview.expert.files.find((file) => file.path === instructions.path)?.content)
       .toBe(flowStyle.replace("{name:", '{license: "MIT", name:'));
 
     const chosen = { creator: "Fixture Owner", license: "CC0-1.0" };
     const custom = await experts.reviewExport(page.id, chosen);
-    expect(custom.expert.manifest).toMatchObject({ author: { name: chosen.creator }, license: chosen.license });
+    expect(custom.expert.metadata).toMatchObject({ creator: chosen.creator, license: chosen.license });
     expect(custom.expert.files.some((file) => file.path === "LICENSE")).toBe(false);
     await expect(experts.export(page.id, custom.review_token, { ...chosen, license: null })).rejects.toThrow(/review/i);
     const downloaded = await experts.export(page.id, custom.review_token, chosen);
