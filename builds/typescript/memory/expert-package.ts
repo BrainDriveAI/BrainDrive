@@ -1,16 +1,17 @@
 import { createHash } from "node:crypto";
-import { lstat, readFile, readdir } from "node:fs/promises";
+import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { crc32 } from "node:zlib";
 import { buffer } from "node:stream/consumers";
 
-import { parseTree, type Node, type ParseError } from "jsonc-parser";
-import { parseDocument } from "yaml";
+import { applyEdits, modify, parseTree, type Node, type ParseError } from "jsonc-parser";
+import { isMap, parseDocument } from "yaml";
 import { fromBufferPromise, type Entry } from "yauzl";
 import { ZipFile } from "yazl";
 import { z } from "zod";
 
 const SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+const MANIFEST_PATH = "plugin.json";
 const FILE_LIMIT = 256 * 1024;
 const TOTAL_LIMIT = 5 * 1024 * 1024;
 const ENTRY_LIMIT = 200;
@@ -51,8 +52,19 @@ const skillMetadata = z.object({
 
 export type ExpertFile = { path: string; content: string };
 export type ExpertSkillDraft = { name: string; description: string; instructions: string };
+type Manifest = z.infer<typeof manifestSchema>;
+export type ExpertMetadata = {
+  name: string;
+  description?: string;
+  version?: string;
+  creator?: string;
+  license?: string;
+  welcome?: ExpertWelcome;
+};
+export type ExpertPackageDocument = { name: string; content: string };
+type ExpertSkillDocuments = { templates?: readonly ExpertPackageDocument[]; references?: readonly ExpertPackageDocument[] };
 export type ExpertPackage = {
-  manifest: z.infer<typeof manifestSchema>;
+  metadata: ExpertMetadata;
   instructions_path: string;
   skills: { name: string; description: string; path: string }[];
   files: ExpertFile[];
@@ -154,7 +166,7 @@ function checkJsonKeys(node: Node): void {
   }
 }
 
-function parseManifest(text: string) {
+function parseManifest(text: string): Manifest {
   const errors: ParseError[] = [];
   const root = parseTree(text, errors, { disallowComments: true });
   if (!root || errors.length) {
@@ -182,6 +194,61 @@ function parseManifest(text: string) {
   return result.data;
 }
 
+function expertMetadata(manifest: Manifest): ExpertMetadata {
+  const { name, description, version, author, license, extensions } = manifest;
+  return { name, description, version, creator: author?.name, license, welcome: extensions[EXPERT_WELCOME_EXTENSION] };
+}
+
+function manifestFile(files: readonly ExpertFile[]): ExpertFile {
+  const manifest = files.find(({ path }) => path === MANIFEST_PATH);
+  if (!manifest) {
+    invalid(files.some(({ path }) => path === ".claude-plugin/plugin.json")
+      ? "This version installs Agent Plugins only."
+      : "This version installs Experts only.");
+  }
+  return manifest;
+}
+
+// The existing HTTP review and Settings responses expose a manifest preview.
+export function expertPackageResponse<T extends ExpertPackage>({ metadata: _metadata, ...view }: T) {
+  return { ...view, manifest: parseManifest(manifestFile(view.files).content) };
+}
+
+function skillDirectory(name: string): string {
+  return `skills/${name}`;
+}
+
+export function expertTemplatePath(expertName: string, name: string): string {
+  return `${skillDirectory(expertName)}/assets/${name}`;
+}
+
+export function expertResourcePaths(expert: ExpertPackage): string[] {
+  return expert.files.map(({ path }) => path).filter((name) => /\/(?:references|assets)\//u.test(name));
+}
+
+function editManifest(file: ExpertFile, field: string[], value: unknown): ExpertFile {
+  const formattingOptions = { tabSize: 2, insertSpaces: true, eol: file.content.includes("\r\n") ? "\r\n" : "\n" };
+  return { ...file, content: applyEdits(file.content, modify(file.content, field, value, { formattingOptions })) };
+}
+
+export function updateExpertWelcome(expert: ExpertPackage, welcome: ExpertWelcome): ExpertFile {
+  const field = ["extensions", EXPERT_WELCOME_EXTENSION];
+  return expert.metadata.welcome
+    ? editManifest(manifestFile(expert.files), [...field, "opening_question"], welcome.opening_question)
+    : editManifest(manifestFile(expert.files), field, welcome);
+}
+
+export function updateExpertAttribution(expert: ExpertPackage, creator: string | null, license: string | null): ExpertFile[] {
+  const skillPaths = new Set(expert.skills.map((skill) => skill.path));
+  return expert.files.map((file) => {
+    if (file.path !== MANIFEST_PATH) return license && skillPaths.has(file.path) ? addSkillLicense(file, license) : file;
+    const withCreator = creator !== (expert.metadata.creator ?? null)
+      ? editManifest(file, ["author", "name"], creator ?? undefined) : file;
+    return license !== (expert.metadata.license ?? null)
+      ? editManifest(withCreator, ["license"], license) : withCreator;
+  });
+}
+
 export function validateExpertFiles(input: ExpertFile[]): ExpertPackage {
   if (input.length > ENTRY_LIMIT) {
     throw new ExpertPackageLimitError("The Expert has more than 200 files or folders.");
@@ -201,14 +268,8 @@ export function validateExpertFiles(input: ExpertFile[]): ExpertPackage {
     throw new ExpertPackageLimitError("The Expert contents exceed 5 MiB.");
   }
   const files = [...input].sort((left, right) => left.path.localeCompare(right.path, "en"));
-  const manifestFile = files.find((file) => file.path === "plugin.json");
-  if (!manifestFile) {
-    invalid(files.some((file) => file.path === ".claude-plugin/plugin.json")
-      ? "This version installs Agent Plugins only."
-      : "This version installs Experts only.");
-  }
-  const manifest = parseManifest(manifestFile.content);
-  const instructionsPath = `skills/${manifest.name}/SKILL.md`;
+  const manifest = parseManifest(manifestFile(files).content);
+  const instructionsPath = `${skillDirectory(manifest.name)}/SKILL.md`;
   const skillFolders = new Set(files.flatMap((file) => {
     const [root, name, child] = file.path.split("/");
     return root === "skills" && name && child ? [name] : [];
@@ -217,7 +278,7 @@ export function validateExpertFiles(input: ExpertFile[]): ExpertPackage {
     invalid("This Expert’s instructions file is missing.");
   }
   const skills = [...skillFolders].map((name) => {
-    const skillPath = `skills/${name}/SKILL.md`;
+    const skillPath = `${skillDirectory(name)}/SKILL.md`;
     const skill = files.find((file) => file.path === skillPath);
     if (!skill && name === manifest.name) {
       invalid("This Expert’s instructions file is missing.");
@@ -243,7 +304,7 @@ export function validateExpertFiles(input: ExpertFile[]): ExpertPackage {
     }
     return { name, description: result.data.description, path: skillPath };
   });
-  return { manifest, instructions_path: instructionsPath, skills, files };
+  return { metadata: expertMetadata(manifest), instructions_path: instructionsPath, skills, files };
 }
 
 export async function readExpertDirectory(root: string): Promise<ExpertPackage> {
@@ -282,13 +343,43 @@ export async function readExpertDirectory(root: string): Promise<ExpertPackage> 
   return validateExpertFiles(files);
 }
 
-export async function readExpertManifest(root: string): Promise<ExpertPackage["manifest"]> {
-  const location = path.join(root, "plugin.json");
-  const details = await lstat(location);
-  if (!details.isFile() || details.nlink !== 1 || (details.mode & 0o111) !== 0 || details.size > FILE_LIMIT) {
-    invalid("The Expert manifest must be a plain text file within the package size limit.");
+async function readPackageTextFile(root: string, relative: string): Promise<string | null> {
+  const location = path.join(root, ...secureZipPath(relative));
+  const details = await lstat(location).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!details?.isFile() || details.nlink !== 1 || (details.mode & 0o111) !== 0 ||
+      details.size > FILE_LIMIT || await realpath(location) !== location) return null;
+  return utf8Text(await readFile(location));
+}
+
+export async function readExpertMetadata(root: string): Promise<ExpertMetadata> {
+  const text = await readPackageTextFile(root, MANIFEST_PATH);
+  if (text === null) invalid("The Expert manifest must be a plain text file within the package size limit.");
+  return expertMetadata(parseManifest(text));
+}
+
+const summarySchema = z.object({ name: z.string().regex(/^[a-z0-9-]+$/u), description: z.string() });
+
+export async function readExpertSummary(root: string): Promise<z.infer<typeof summarySchema> | null> {
+  // The index can describe an Expert whose declaration needs repair.
+  try {
+    const text = await readPackageTextFile(root, MANIFEST_PATH);
+    if (text === null) return null;
+    const result = summarySchema.safeParse(JSON.parse(text));
+    return result.success ? result.data : null;
+  } catch (error) {
+    if (error instanceof ExpertPackageError || error instanceof SyntaxError) return null;
+    throw error;
   }
-  return parseManifest(utf8Text(await readFile(location)));
+}
+
+export async function readExpertTemplate(root: string, expertName: string, name: string): Promise<string | null> {
+  return readPackageTextFile(root, expertTemplatePath(expertName, name)).catch((error: unknown) => {
+    if (error instanceof ExpertPackageError) return null;
+    throw error;
+  });
 }
 
 function zipEntryPath(entry: Entry): { path: string; directory: boolean } {
@@ -373,8 +464,8 @@ export async function readExpertArchive(archive: Buffer): Promise<ReviewedExpert
       checkPathCollisions(entries);
       const wrapperNames = new Set(entries.map((entry) => entry.path.split("/")[0]));
       const wrapper = wrapperNames.size === 1 ? [...wrapperNames][0] : undefined;
-      const prefix = wrapper && !files.some((file) => file.path === "plugin.json") &&
-        files.some((file) => file.path === `${wrapper}/plugin.json`) ? `${wrapper}/` : "";
+      const prefix = wrapper && !files.some((file) => file.path === MANIFEST_PATH) &&
+        files.some((file) => file.path === `${wrapper}/${MANIFEST_PATH}`) ? `${wrapper}/` : "";
       const review = validateExpertFiles(files.map((file) => ({ ...file, path: file.path.slice(prefix.length) })));
       return { ...review, sha256: createHash("sha256").update(archive).digest("hex") };
     } finally {
@@ -413,15 +504,23 @@ export async function writeExpertArchive(files: ExpertFile[]): Promise<Buffer> {
   return zipOutput;
 }
 
-export function newExpertSkillFile(name: string, description: string, instructions: string): ExpertFile {
-  return {
-    path: `skills/${name}/SKILL.md`,
-    content: `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n\n${instructions.trim()}\n`,
-  };
+export function newExpertSkillFiles(
+  name: string, description: string, instructions: string,
+  { templates = [], references = [] }: ExpertSkillDocuments = {},
+): [ExpertFile, ...ExpertFile[]] {
+  return [
+    {
+      path: `${skillDirectory(name)}/SKILL.md`,
+      content: `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n\n${instructions.trim()}\n`,
+    },
+    ...templates.map(({ name: fileName, content }) => ({ path: expertTemplatePath(name, fileName), content })),
+    ...references.map(({ name: fileName, content }) => ({ path: `${skillDirectory(name)}/references/${fileName}`, content })),
+  ];
 }
 
 export function newExpertFiles(
   name: string, description: string, instructions: string, skills: readonly ExpertSkillDraft[] = [],
+  documents?: ExpertSkillDocuments,
 ): ExpertFile[] {
   const manifest = {
     $schema: SCHEMA,
@@ -431,8 +530,27 @@ export function newExpertFiles(
     extensions: { "ai.braindrive": { type: "expert", format_version: 1 } },
   };
   return validateExpertFiles([
-    { path: "plugin.json", content: JSON.stringify(manifest, null, 2) + "\n" },
-    newExpertSkillFile(name, description, instructions),
-    ...skills.map((skill) => newExpertSkillFile(skill.name, skill.description, skill.instructions)),
+    { path: MANIFEST_PATH, content: JSON.stringify(manifest, null, 2) + "\n" },
+    ...newExpertSkillFiles(name, description, instructions, documents),
+    ...skills.flatMap((skill) => newExpertSkillFiles(skill.name, skill.description, skill.instructions)),
   ]).files;
+}
+
+function addSkillLicense(file: ExpertFile, license: string): ExpertFile {
+  const header = /^---(\r?\n)([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(file.content);
+  if (!header) return file;
+  const newline = header[1]!;
+  const yaml = header[2]!;
+  const document = parseDocument(yaml);
+  const map = document.contents;
+  if (!isMap(map) || !map.range || document.has("license")) return file;
+
+  const field = `license: ${JSON.stringify(license)}`;
+  const start = map.range[0];
+  const opening = 3 + newline.length;
+  // Insert one frontmatter field without rewriting the existing YAML or skill body.
+  const indent = /^ */u.exec(yaml.slice(yaml.lastIndexOf("\n", start - 1) + 1))?.[0] ?? "";
+  const offset = opening + start + (map.flow ? 1 : 0);
+  const insertion = map.flow ? `${field}, ` : `${field}${newline}${indent}`;
+  return { ...file, content: file.content.slice(0, offset) + insertion + file.content.slice(offset) };
 }
