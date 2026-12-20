@@ -27,18 +27,26 @@ import { refreshYourPages } from "../memory/your-pages.js";
 import { GatewayProjectService, type GatewayProject } from "./projects.js";
 
 const transactionFolder = "preferences/expert-transactions";
-// Exact file-content digests of the pre-rename beta packages and the updated
-// staged Finance revision. A name or version claim alone never grants trust.
+// Exact file-content digests of previously shipped or staged packages.
+// A name or version claim alone never grants trust.
 const compatibleBrainDriveExpertDigests = new Set([
   "711861ab8ec3555b726f37353820cde15a326e6f515d135f04b514aa2b95dfdf", // Career 1.0.16
   "59ff3737f7fc4bc6f8c71c4753b633fc7ea7019dbfe45d6b1af975895091eed9", // Career 1.0.17
+  "f8b25349e29f0da50ae63e15ec957a172761a34fd11610b224080c1561619fc5", // Career 1.0.18
+  "562a8cdf5e91c938e0fbb0b20eefe8496e5eeacb3e17dd30060601ef2612165f", // Career 1.0.18 with welcome backfill
   "758674245d0ce42a9070a27d4bf0711d83e513766c98bab8cd8d5f8fac1cec7d", // Finance 1.0.37
   "d168612fd5f505a3519a75db3e8ca0702a098d031c4a96232c8ce6e96e669924", // Finance 1.0.38-goals.1
   "ac2d6d6baa02a26cd4f8b3bb94b37e3ee6372782d3b1ca39d334a76c252667a4", // Finance 1.0.43
   "658592be9ccb4edb81b3319ceef3b33b4f244c3d7f67f212ca9608a74194ff24", // Fitness 1.0.15
   "30ba9cb0c60208ee646a1d97921880784f83ac6052fd4e6981df2293c5dbfacd", // Fitness 1.0.16
+  "3b3ebf8c867598c7772a1b7ec5cb226b09d393068ccc9616b185b676af582c1c", // Fitness 1.0.17
+  "d849bd5e75cbef0fe6d2176560b85634f7066c326ca827c44d05e2b363b18082", // Fitness 1.0.17 with welcome backfill
   "03dce2cb42f98b19b994afd4206a14d1bdd48fb801c06800849bba2857730d4b", // Relationships 1.0.11
+  "51a28b668fba4c8dcc2a4a03289f80128bab1b784537bb8d99c1767a9e8c2c10", // Relationships 1.0.12
+  "6c9148e6fd9a8a30cf6069e1830281cd467f7695c03a53b71ac9c88875f4c6ab", // Relationships 1.0.12 with welcome backfill
   "315f34268b4c104566a7534e7e06442e403f2e5c8273e36216d8123ae28a9e81", // Start a Business 1.0.14
+  "234813718c8be742a865dc1595d4782da7b3b96b3f115d36c744ea551b0a5b4d", // Start a Business 1.0.15
+  "ed21a13753860c8cfa4dfbe1861159f8a2d92132f876f12027d9d7a0212d7149", // Start a Business 1.0.15 with welcome backfill
 ]);
 const previousPageGuidanceDigests = [
   "418516f4e66561c18d954e04a1a42435c3eee1ead4b018f2a02c303fbaa1d0ca",
@@ -61,6 +69,12 @@ const previousSkillGuidanceDigests = [
   "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31",
   "bf6f1d87e11417378cc933c84263449c3fd0ac318315ee86fa32e8e1e7969504",
 ];
+function pageWorkSections(markdown: string) {
+  return markdown.split(/^## /mu).slice(1).map((section) => ({
+    heading: section.split(/\r?\n/u, 1)[0]!.trim(),
+    content: `## ${section.trim()}`,
+  }));
+}
 const transactionSchema = z.object({ page_id: z.uuid(), instance_id: z.uuid() }).strict();
 const installRecordSchema = z.object({
   instance_id: z.uuid(),
@@ -81,6 +95,7 @@ type PageFiles = ReadonlyArray<readonly [typeof blankPageFiles[number][0], strin
 export type ExpertInitialWork = { goal?: string; first_step?: string; journal?: string };
 export type ExpertTemplateDraft = ExpertPackageDocument;
 export type ExpertCreationDraft = ExpertSkillDraft & {
+  opening_question?: string;
   work?: ExpertInitialWork;
   skills?: ExpertSkillDraft[];
   templates?: ExpertTemplateDraft[];
@@ -187,6 +202,7 @@ function slug(name: string): string {
 export function buildExpertCreationPackage(
   name: string, description: string, instructions: string, skills: readonly ExpertSkillDraft[] = [],
   templates: readonly ExpertTemplateDraft[] = [], references: readonly ExpertTemplateDraft[] = [],
+  openingQuestion?: string,
 ): ReturnType<typeof validateExpertFiles> {
   const expertName = slug(name);
   const normalizedSkills = skills.map((skill) => ({ ...skill, name: slug(skill.name) }));
@@ -194,7 +210,12 @@ export function buildExpertCreationPackage(
   if (skillNames.has(expertName) || skillNames.size !== normalizedSkills.length) {
     throw new ExpertPackageError("Give each skill a distinct name that differs from the Expert’s name.");
   }
-  return validateExpertFiles(newExpertFiles(expertName, description, instructions, normalizedSkills, { templates, references }));
+  const welcome = {
+    title: name,
+    description: description.slice(0, 500).trim(),
+    opening_question: openingQuestion?.trim() || "What would you like help with first?",
+  };
+  return validateExpertFiles(newExpertFiles(expertName, description, instructions, normalizedSkills, { templates, references, welcome }));
 }
 
 export function describeExpertDraft(draft: ExpertCreationDraft, expert: ExpertPackage, editable = false) {
@@ -213,6 +234,8 @@ export function describeExpertDraft(draft: ExpertCreationDraft, expert: ExpertPa
   });
   const scrubDocuments = (documents?: ExpertTemplateDraft[]) =>
     documents?.map(({ name, content }) => ({ name: filterText(name), content: filterText(content) }));
+  const openingQuestion = expert.metadata.welcome?.opening_question;
+  const safeQuestion = openingQuestion && filterText(openingQuestion);
   const descriptions = Object.fromEntries(skills
     .filter((skill) => !findings.some((finding) => finding.path === skill.path))
     .map((skill) => [skill.path, skill.description]));
@@ -224,10 +247,12 @@ export function describeExpertDraft(draft: ExpertCreationDraft, expert: ExpertPa
     files: redactExpertReviewFiles(files, findings),
     work: draft.work,
     findings,
+    opening_question: safeQuestion,
     first_task: safeExample,
     ...(editable ? { editable: {
       ...scrubSkill(draft), work: draft.work, skills: draft.skills?.map(scrubSkill),
       templates: scrubDocuments(draft.templates), references: scrubDocuments(draft.references), first_task: safeExample,
+      opening_question: safeQuestion,
     } } : {}),
   };
 }
@@ -253,11 +278,14 @@ export class GatewayExpertService {
       projects: await Promise.all(projects.map(async (page) => {
         if (!page.expert_instance_id) return page;
         try {
-          const { name, welcome } = await readExpertMetadata(await this.packageRoot(page.expert_instance_id));
+          const packageRoot = await this.packageRoot(page.expert_instance_id);
+          const { name, welcome } = await readExpertMetadata(packageRoot);
           if (!welcome) return page;
           const { opening_question, ...intro } = welcome;
-          const showQuestion = opening_question && !page.conversation_id &&
-            await this.hasUnstartedWork(page, name).catch(() => false);
+          const ownerCreated = opening_question && (await readInstallRecord(path.dirname(packageRoot), page.expert_instance_id))
+            .acquisition_source === "owner_created";
+          const showQuestion = opening_question && (ownerCreated || (!page.conversation_id &&
+            await this.hasUnstartedWork(page, name).catch(() => false)));
           return { ...page, expert_welcome: showQuestion ? welcome : intro };
         } catch {
           // An unreadable Expert still belongs in navigation and can be repaired in Settings.
@@ -333,6 +361,7 @@ export class GatewayExpertService {
         "2c348db87c6f4e5e85790eca4fef894ba8c97eabca2028ef6674f3fd3696eedf",
         "dd8a65837977e1944f6003c35d7f7a09524b1842f1476d10ecfc76d1cb94937f",
         "a2499b44b68065e955750df98242f39044101da1a23c72ce141301b1cdf122b0",
+        "89a0ef054c656a33002caadace3dde07b3e2dcc67dd66934b950dfafc613a9cc",
       ]);
       const setup = await provisionDefaultExperts(this.memoryRoot, {
         fresh,
@@ -421,7 +450,8 @@ export class GatewayExpertService {
 
   async reviewCreation(pageId: string, draft: ExpertCreationDraft) {
     await this.requireBlankPage(pageId);
-    const expert = buildExpertCreationPackage(draft.name, draft.description, draft.instructions, draft.skills, draft.templates, draft.references);
+    const expert = buildExpertCreationPackage(draft.name, draft.description, draft.instructions,
+      draft.skills, draft.templates, draft.references, draft.opening_question);
     return {
       ...describeExpertDraft(draft, expert),
       review_token: this.creationToken(pageId, draft.name, expert.files, draft.work),
@@ -444,10 +474,11 @@ export class GatewayExpertService {
     work?: ExpertInitialWork, skills?: readonly ExpertSkillDraft[], templates: readonly ExpertTemplateDraft[] = [],
     review?: { approval: "guided" } | { token: string }, references?: readonly ExpertTemplateDraft[],
     localDate = formatCalendarDate(),
+    openingQuestion?: string,
   ) {
     return this.change(async () => {
       await this.requireBlankPage(pageId);
-      const expert = buildExpertCreationPackage(name, description, instructions, skills, templates, references);
+      const expert = buildExpertCreationPackage(name, description, instructions, skills, templates, references, openingQuestion);
       if (review && "token" in review) {
         this.verifyToken(review.token, this.creationToken(pageId, name, expert.files, work));
       }
@@ -536,13 +567,26 @@ export class GatewayExpertService {
     return { file, instanceId, packageRevision, openingQuestion, taskSkills, packageFiles };
   }
 
-  async sharedGuidance(): Promise<string> {
-    const files = await Promise.all([
+  async sharedGuidance(compact = false): Promise<string> {
+    const [skills, pageWork, sources] = await Promise.all([
       this.readStarterGuidance(EXPERT_SKILL_GUIDANCE_PATH),
       this.readStarterGuidance(EXPERT_PAGE_GUIDANCE_PATH),
       this.readStarterGuidance(EXPERT_SOURCE_GUIDANCE_PATH),
     ]);
-    return files.filter(Boolean).join("\n\n");
+    if (!compact || !pageWork) return [skills, pageWork, sources].filter(Boolean).join("\n\n");
+    const sections = pageWorkSections(pageWork);
+    if (!sections.length) return [skills, pageWork, sources].filter(Boolean).join("\n\n");
+    const profileSection = sections.find(({ heading }) => heading === "Record confirmed Profile facts");
+    const deferredPageWork = [
+      profileSection?.content,
+      `Keep advice in chat unless the owner authorized a write. Use the current Goals, Plan, Profile, or Journal results relevant to the request. Before a page-file save, change, correction, repair, or verification, request the applicable heading from ${EXPERT_PAGE_GUIDANCE_PATH} using page_work_section with include: []. Headings: ${sections.map(({ heading }) => heading).join("; ")}.`,
+    ].filter(Boolean).join("\n\n");
+    return [skills, deferredPageWork, sources].filter(Boolean).join("\n\n");
+  }
+
+  async pageWorkGuidance(heading: string) {
+    const sections = pageWorkSections(await this.readStarterGuidance(EXPERT_PAGE_GUIDANCE_PATH));
+    return sections.find((section) => section.heading === heading) ?? { headings: sections.map((section) => section.heading) };
   }
 
   private async readStarterGuidance(relativePath: string): Promise<string> {

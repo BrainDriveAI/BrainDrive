@@ -73,7 +73,8 @@ export function editableExpertDraft(review: ExpertDraftReview): ExpertDraft | nu
       documents.push({ name: document[2]!, content: file.content });
     }
   }
-  return { ...main, name: review.name, skills, templates, references, work: review.work, first_task: review.first_task };
+  return { ...main, name: review.name, skills, templates, references, work: review.work,
+    first_task: review.first_task, opening_question: review.opening_question };
 }
 
 export function ExpertFindings({ findings, showPath = false }: {
@@ -126,6 +127,10 @@ export function ExpertDraftReviewContent({ review }: { review: ExpertDraftReview
     <section aria-label="What you can share" className="space-y-3">
       <h4 className="font-semibold text-bd-text-heading">What you can share</h4>
       <p className="text-bd-text-secondary">These files go with the Expert when you share it.</p>
+      {review.opening_question && <dl>
+        <dt className="font-semibold">First question</dt>
+        <dd className="break-words">{review.opening_question}</dd>
+      </dl>}
       <ExpertDraftSkillSummary count={skillCount} />
       {orderedFiles.map((file) => {
         const parts = file.path.split("/");
