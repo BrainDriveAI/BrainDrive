@@ -6,6 +6,23 @@ const restorePrompt = /^Restore the previous saved version of (documents\/[0-9a-
 const updatePrompt = /^Change the temporary plan in (documents\/[0-9a-f-]+\/plan\.md) because Wednesday works better\. Also update the goals and Journal for (.+)\.$/u;
 const revisePrompt = /^Please revise my Expert draft with this feedback and show me the updated draft\.\n\nRename it (Planning Fixture [A-Za-z ]+ Run [0-9]+) and include a due date for every action\.$/u;
 const balconyPrompt = "Help me plan a balcony herb garden with two pots and a $35 budget.";
+const openingFixtures = new Map([
+  ["I want to save enough to cover one month of rent.", {
+    question: "What would you most like your money to make possible right now?", reply: "How much would one month of rent cost?",
+  }],
+  ["I want to decide whether to change careers.", {
+    question: "What are you trying to change or decide about your work?", reply: "What would you want a new direction to give you?",
+  }],
+  ["I want to get back to walking regularly.", {
+    question: "What would you like to change about how you move, eat, train, or feel?", reply: "What does walking look like for you right now?",
+  }],
+  ["I want to reconnect with an old friend.", {
+    question: "What would you like to change in a relationship or conversation?", reply: "What would reconnecting look like to you?",
+  }],
+  ["I want to test whether people would pay for bike tune-ups.", {
+    question: "What brought you here to explore starting a business?", reply: "Who would be the first people you would ask?",
+  }],
+]);
 
 function toolCall(id, name, input) {
   return { role: "assistant", content: null, tool_calls: [
@@ -16,6 +33,20 @@ function toolCall(id, name, input) {
 function replyTo(messages, tools) {
   const lastUser = messages.findLastIndex((message) => message.role === "user");
   const prompt = messages[lastUser]?.content ?? "";
+  const opening = openingFixtures.get(prompt);
+  if (opening) {
+    if (messages.slice(0, lastUser).some((message) => message.role === "user" || message.role === "assistant")) {
+      return { role: "assistant", content: "The interview received a turn before the owner's first answer." };
+    }
+    const context = messages.slice(lastUser + 1).find((message) => message.tool_call_id === "fixture-expert-start");
+    if (!context) return toolCall("fixture-expert-start", "memory_read_expert_context", {
+      include: ["instructions", "root", "page_overlay", "profile", "goals", "plan", "recent_journal"],
+    });
+    const question = JSON.parse(context.content).output?.opening_question;
+    return { role: "assistant", content: question === opening.question
+      ? opening.reply
+      : "The manifest's opening question was unavailable." };
+  }
   const scrollFixture = /^Show the (Finance|Career) reading example\.$/u.exec(prompt)?.[1];
   if (scrollFixture) {
     const content = Array.from({ length: 26 }, (_, index) =>
@@ -145,6 +176,7 @@ function replyTo(messages, tools) {
     }
     return toolCall(draftCallId, "expert_save_draft", {
       name: expertName,
+      opening_question: "What workshop notes would you like to turn into a plan?",
       description: "Turns workshop notes into a short plan.",
       instructions: "Help the owner follow through after workshops. Flag missing facts.",
       skills: [
@@ -234,12 +266,12 @@ function replyTo(messages, tools) {
   return { role: "assistant", content: "The plan has no different saved version to restore." };
 }
 
-export async function startModelFixture() {
+export async function startModelFixture(contextTokens = 32768) {
   const server = createServer(async (request, response) => {
     try {
       if (request.method === "GET" && request.url === "/v1/models") {
         response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ data: [{ id: model, context_length: 32768 }] }));
+        response.end(JSON.stringify({ data: [{ id: model, context_length: contextTokens }] }));
         return;
       }
       if (request.method !== "POST" || request.url !== "/v1/chat/completions") {

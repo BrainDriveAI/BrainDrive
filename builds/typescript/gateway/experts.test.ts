@@ -8,7 +8,9 @@ import { promisify } from "node:util";
 import Fastify from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AuthContext, PaaAuthContext } from "../contracts.js";
+import { buildBootstrapPrompt } from "../config.js";
+import { estimateContextOverhead, estimateMessagesTokens } from "../context-budget.js";
+import type { AuthContext, GatewayMessage, PaaAuthContext } from "../contracts.js";
 import { ToolExecutor } from "../engine/tool-executor.js";
 import { commitMemoryChange, ensureGitReady, historyForPath } from "../git.js";
 import { EXPERT_WELCOME_EXTENSION, newExpertFiles, readExpertArchive, writeExpertArchive } from "../memory/expert-package.js";
@@ -16,6 +18,7 @@ import { DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SETUP_PATH, EXPERT_S
 import { initializeMemoryLayout } from "../memory/init.js";
 import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
 import { PAGE_JOURNAL_ANCHOR } from "../memory/page-journal.js";
+import { readYourPages, refreshYourPages } from "../memory/your-pages.js";
 import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { createExpertBuilderContextTool } from "../memory-tools/expert-builder-context.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
@@ -124,10 +127,34 @@ describe("Phase 1 Expert package workflow", () => {
     await writeFile(file, JSON.stringify({ ...manifest, extensions: {} }));
     await expect(experts.editorSettings(page.id)).rejects.toThrow("This Expert's declaration is missing from plugin.json.");
     await expect(experts.reviewExport(page.id)).rejects.toThrow();
+    await refreshYourPages(memoryRoot);
+    expect(await readYourPages(memoryRoot)).toContain("Inventory: Review work.");
     await writeFile(file, JSON.stringify({ ...manifest, extensions: { "ai.braindrive": { type: "expert", format_version: 2 } } }));
     await expect(experts.editorSettings(page.id)).rejects.toThrow("This Expert's declaration in plugin.json is invalid.");
     await writeFile(file, original);
-    await expect(experts.editorSettings(page.id)).resolves.toMatchObject({ manifest });
+    const app = Fastify();
+    app.addHook("onRequest", async (request) => {
+      request.authContext = { permissions: { administration: true, memory_access: true } } as AuthContext;
+    });
+    try {
+      await registerExpertRoutes(app, { experts, projects });
+      const response = await app.inject({ method: "GET", url: `/pages/${page.id}/settings` });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ manifest });
+      expect(response.json()).not.toHaveProperty("metadata");
+
+      const blank = await projects.createBlankExpertPage();
+      const archive = await writeExpertArchive((await experts.settings(page.id)).files);
+      const review = await app.inject({
+        method: "POST", url: `/pages/${blank.id}/install-review`,
+        payload: { archive: archive.toString("base64"), source: "elsewhere" },
+      });
+      expect(review.statusCode).toBe(200);
+      expect(review.json()).toMatchObject({ manifest, install_blocked: false });
+      expect(review.json()).not.toHaveProperty("metadata");
+    } finally {
+      await app.close();
+    }
   });
 
   it("rejects a stale Work file revision and keeps edits outside failed history writes", async () => {
@@ -243,8 +270,7 @@ describe("Phase 1 Expert package workflow", () => {
     const review = await experts.reviewExport(first.id, options);
     const downloaded = await experts.export(first.id, review.review_token, options);
     const inspected = await readExpertArchive(downloaded.archive);
-    expect(inspected.manifest.name).toBe("seed-test");
-    expect(inspected.manifest.extensions[EXPERT_WELCOME_EXTENSION]).toEqual(welcome);
+    expect(inspected.metadata).toMatchObject({ name: "seed-test", welcome });
     expect(inspected.files.map((file) => file.path)).toEqual(["plugin.json", "skills/seed-test/SKILL.md"]);
     expect(inspected.files.some((file) => file.content.includes("Private test fixture"))).toBe(false);
 
@@ -263,6 +289,8 @@ describe("Phase 1 Expert package workflow", () => {
     expect((await experts.chatContext(second.id)).file.content).toBe((await experts.chatContext(first.id)).file.content);
     const pages = (await experts.listProjectsWithWelcome()).projects;
     expect(pages.find((page) => page.id === second.id)).toMatchObject({ name: "Seed Test 2", expert_welcome: welcome });
+    const reexport = await experts.reviewExport(second.id);
+    expect(reexport.archive).toEqual(downloaded.archive);
   });
 
   it("exports byte-identical Expert ZIPs in UTC and New York time", async () => {
@@ -293,7 +321,7 @@ describe("Phase 1 Expert package workflow", () => {
     const checksum = (archive: Buffer) => createHash("sha256").update(archive).digest("hex");
     expect(checksum(utc)).toBe(checksum(newYork));
     expect(utc.equals(newYork)).toBe(true);
-    expect((await readExpertArchive(utc)).manifest.name).toBe("puzzle-swap");
+    expect((await readExpertArchive(utc)).metadata.name).toBe("puzzle-swap");
   }, 10_000);
 
   it("reviews and saves the named skills together with the Expert and its first page work", async () => {
@@ -444,6 +472,7 @@ describe("Phase 1 Expert package workflow", () => {
     const { id } = await projects.createBlankExpertPage();
     const draft = {
       name: "Practice coach",
+      opening_question: "What would you like to practice first?",
       description: "Help the owner practice.",
       instructions: "Give one exercise and use the practice checks when reviewing.",
       skills: [{ name: "Practice review", description: "Review practice", instructions: "Ask about contact quality." }],
@@ -459,16 +488,19 @@ describe("Phase 1 Expert package workflow", () => {
     const review = await experts.reviewCreation(id, draft);
     expect(review.findings).toEqual([]);
     expect(review.files.map((file) => file.path)).toContain("skills/practice-coach/references/practice-checks.md");
-    const create = (work: typeof draft.work, references = draft.references) => experts.create(
+    const create = (work: typeof draft.work, references = draft.references, question = draft.opening_question) => experts.create(
       id, draft.name, draft.description, draft.instructions, work, draft.skills, draft.templates,
-      { token: review.review_token }, references,
+      { token: review.review_token }, references, undefined, question,
     );
     await expect(create({ goal: "Different private goal." })).rejects.toThrow(/review/);
     await expect(create(draft.work, [{ name: "another.md", content: "Changed reference." }])).rejects.toThrow(/review/);
+    await expect(create(draft.work, draft.references, "What is your goal?")).rejects.toThrow(/review/);
     await create(draft.work);
+    expect((await experts.chatContext(id)).openingQuestion).toBe(draft.opening_question);
     expect(await readFile(path.join(memoryRoot, "documents", id, "goals.md"), "utf8")).toContain(draft.work.goal);
     const exportReview = await experts.reviewExport(id);
     const { archive } = await experts.export(id, exportReview.review_token);
+    expect((await readExpertArchive(archive)).metadata.welcome?.opening_question).toBe(draft.opening_question);
     const target = await projects.createBlankExpertPage();
     const install = await experts.reviewInstall(target.id, archive, "elsewhere");
     expect(install.starting_files).toEqual(["goals.md", "plan.md", "journal.md"]);
@@ -557,15 +589,15 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.saveFile(page.id, instructions.path, flowStyle, edit);
 
     const defaultReview = await experts.reviewExport(page.id);
-    expect(defaultReview.expert.manifest).toMatchObject({ license: "MIT" });
-    expect(defaultReview.expert.manifest.author).toBeUndefined();
+    expect(defaultReview.expert.metadata).toMatchObject({ license: "MIT" });
+    expect(defaultReview.expert.metadata.creator).toBeUndefined();
     expect(defaultReview.expert.files.find((file) => file.path === "LICENSE")?.content).toContain("the creator of this plugin");
     expect(defaultReview.expert.files.find((file) => file.path === instructions.path)?.content)
       .toBe(flowStyle.replace("{name:", '{license: "MIT", name:'));
 
     const chosen = { creator: "Fixture Owner", license: "CC0-1.0" };
     const custom = await experts.reviewExport(page.id, chosen);
-    expect(custom.expert.manifest).toMatchObject({ author: { name: chosen.creator }, license: chosen.license });
+    expect(custom.expert.metadata).toMatchObject({ creator: chosen.creator, license: chosen.license });
     expect(custom.expert.files.some((file) => file.path === "LICENSE")).toBe(false);
     await expect(experts.export(page.id, custom.review_token, { ...chosen, license: null })).rejects.toThrow(/review/i);
     const downloaded = await experts.export(page.id, custom.review_token, chosen);
@@ -985,6 +1017,51 @@ describe("Phase 1 Expert package workflow", () => {
     expect((await welcome())?.opening_question).toBe("What would you most like your money to make possible right now?");
     await projects.writeProjectFile(finance.page_id, `documents/${finance.page_id}/plan.md`, "# Your Plan\n\nSave $400.\n");
     expect((await welcome())?.opening_question).toBeUndefined();
+  });
+
+  it("fits the first context read for every bundled Expert into a 16K interview budget", async () => {
+    const bundled = (await loadBundledExperts(path.resolve(".")))!;
+    await initializeMemoryLayout(path.resolve("."), memoryRoot, { seedStarterSkills: false });
+    await experts.provisionBundled(bundled, true);
+    const { defaults } = (await readExpertSetup(memoryRoot))!;
+    await mkdir(path.join(memoryRoot, "me"), { recursive: true });
+    await writeFile(path.join(memoryRoot, "me/profile.md"),
+      "# Your Profile\n\n" + "The owner prefers to discuss one practical next step at a time.\n".repeat(40));
+    const auth = { permissions: { tool_access: true, memory_access: true } } as AuthContext;
+    const paaAuthContext = { actor: { id: "fixture-owner", type: "owner", status: "active" } } as PaaAuthContext;
+    const messages: GatewayMessage[] = [
+      { role: "system", content: buildBootstrapPrompt("2026-12-20") },
+      { role: "user", content: "I have a goal and want help choosing a first step." },
+    ];
+    const promptBudget = 16384 - 4096;
+    const include = ["instructions", "root", "page_overlay", "profile", "goals", "plan", "recent_journal"];
+    for (const name of DEFAULT_EXPERTS) {
+      const { page_id: id } = defaults[name];
+      const snapshot = await experts.chatContext(id);
+      expect(snapshot.openingQuestion, name).toBeTruthy();
+      let resultBudget = 0;
+      const tool = createExpertContextTool(id, snapshot, (compact) => experts.sharedGuidance(compact),
+        { resultBudget: () => resultBudget, readPageWorkSection: (heading) => experts.pageWorkGuidance(heading) });
+      const executor = new ToolExecutor([tool], { alwaysSend: [tool.name] });
+      const beforeTool = estimateMessagesTokens(messages) + estimateContextOverhead(executor.listTools(auth));
+      const reservedForToolCall = 768;
+      resultBudget = promptBudget - beforeTool - reservedForToolCall;
+      const result = await executor.execute(auth, { memoryRoot, auth, paaAuthContext, correlationId: "16k-expert" }, tool.name, { include });
+      expect(result, name).toMatchObject({ status: "ok", output: {
+        opening_question: snapshot.openingQuestion,
+        files: expect.arrayContaining([{ kind: "instructions", path: expect.any(String), content: snapshot.file.content }]),
+      } });
+      const toolMessage: GatewayMessage = { role: "tool", tool_call_id: "fixture-context", content: JSON.stringify(result) };
+      const initialTokens = beforeTool + reservedForToolCall + estimateMessagesTokens([toolMessage]);
+      expect(initialTokens, name).toBeLessThanOrEqual(promptBudget);
+      const heading = "Save the first plan and starting snapshot together";
+      const section = await executor.execute(auth, { memoryRoot, auth, paaAuthContext, correlationId: "16k-expert" },
+        tool.name, { include: [], page_work_section: heading });
+      expect(section, name).toMatchObject({ status: "ok", output: {
+        page_work: { heading, content: expect.stringContaining("memory_save_first_plan") },
+      } });
+      expect(section.output).not.toHaveProperty("host_guidance");
+    }
   });
 
   it("returns selected Expert files only after tool authorization and loads extra capabilities on demand", async () => {

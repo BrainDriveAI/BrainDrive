@@ -1,3 +1,26 @@
+## [26.12.20] - 2026-12-20
+
+BrainDrive Beta.
+
+### Added
+
+- All five included Experts open with a starter question. Create an Expert lets owners review or edit the first question before saving.
+
+### Changed
+
+- Expert interviews load less shared guidance when the selected model has a smaller context window.
+- Ollama's model context is detected automatically. AI Models keeps model selection and status visible.
+
+### Fixed
+
+- Expert chat keeps each context notice in one place. Docker streams approval prompts as they arrive.
+- BrainDrive Models shows clearer credit balance and checkout status.
+- Long text wraps in Your Agent settings previews.
+
+### Removed
+
+- The Save reply shortcut in Expert chats.
+
 ## [26.12.18] - 2026-12-18
 
 BrainDrive Developer Beta.

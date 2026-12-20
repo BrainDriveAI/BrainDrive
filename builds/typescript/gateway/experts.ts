@@ -2,7 +2,6 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
 
-import { applyEdits, modify } from "jsonc-parser";
 import { z } from "zod";
 
 import { formatCalendarDate } from "../calendar-date.js";
@@ -11,11 +10,11 @@ import { auditLog } from "../logger.js";
 import { ExpertPortabilityError, inspectExpertFiles, redactExpertReviewFiles, requirePortableExpertFiles } from "../memory/expert-portability.js";
 import { prepareExpertExport, type ExpertExportOptions } from "../memory/expert-export.js";
 import {
-  EXPERT_WELCOME_EXTENSION, ExpertPackageError, ExpertPackageLimitError, InvalidExpertDeclarationError, MissingExpertDeclarationError,
-  newExpertFiles, newExpertSkillFile,
-  readExpertArchive, readExpertDirectory, readExpertManifest,
-  validateExpertFiles, writeExpertArchive,
-  type ExpertFile, type ExpertPackage, type ExpertSkillDraft, type ExpertWelcome,
+  ExpertPackageError, ExpertPackageLimitError, InvalidExpertDeclarationError, MissingExpertDeclarationError,
+  expertResourcePaths, expertTemplatePath, newExpertFiles, newExpertSkillFiles,
+  readExpertArchive, readExpertDirectory, readExpertMetadata, readExpertTemplate,
+  updateExpertWelcome, validateExpertFiles, writeExpertArchive,
+  type ExpertFile, type ExpertPackage, type ExpertPackageDocument, type ExpertSkillDraft, type ExpertWelcome,
 } from "../memory/expert-package.js";
 import {
   bundledExpertsDirectory, DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, EXPERT_STARTER_PATH,
@@ -28,18 +27,26 @@ import { refreshYourPages } from "../memory/your-pages.js";
 import { GatewayProjectService, type GatewayProject } from "./projects.js";
 
 const transactionFolder = "preferences/expert-transactions";
-// Exact file-content digests of the pre-rename beta packages and the updated
-// staged Finance revision. A name or version claim alone never grants trust.
+// Exact file-content digests of previously shipped or staged packages.
+// A name or version claim alone never grants trust.
 const compatibleBrainDriveExpertDigests = new Set([
   "711861ab8ec3555b726f37353820cde15a326e6f515d135f04b514aa2b95dfdf", // Career 1.0.16
   "59ff3737f7fc4bc6f8c71c4753b633fc7ea7019dbfe45d6b1af975895091eed9", // Career 1.0.17
+  "f8b25349e29f0da50ae63e15ec957a172761a34fd11610b224080c1561619fc5", // Career 1.0.18
+  "562a8cdf5e91c938e0fbb0b20eefe8496e5eeacb3e17dd30060601ef2612165f", // Career 1.0.18 with welcome backfill
   "758674245d0ce42a9070a27d4bf0711d83e513766c98bab8cd8d5f8fac1cec7d", // Finance 1.0.37
   "d168612fd5f505a3519a75db3e8ca0702a098d031c4a96232c8ce6e96e669924", // Finance 1.0.38-goals.1
   "ac2d6d6baa02a26cd4f8b3bb94b37e3ee6372782d3b1ca39d334a76c252667a4", // Finance 1.0.43
   "658592be9ccb4edb81b3319ceef3b33b4f244c3d7f67f212ca9608a74194ff24", // Fitness 1.0.15
   "30ba9cb0c60208ee646a1d97921880784f83ac6052fd4e6981df2293c5dbfacd", // Fitness 1.0.16
+  "3b3ebf8c867598c7772a1b7ec5cb226b09d393068ccc9616b185b676af582c1c", // Fitness 1.0.17
+  "d849bd5e75cbef0fe6d2176560b85634f7066c326ca827c44d05e2b363b18082", // Fitness 1.0.17 with welcome backfill
   "03dce2cb42f98b19b994afd4206a14d1bdd48fb801c06800849bba2857730d4b", // Relationships 1.0.11
+  "51a28b668fba4c8dcc2a4a03289f80128bab1b784537bb8d99c1767a9e8c2c10", // Relationships 1.0.12
+  "6c9148e6fd9a8a30cf6069e1830281cd467f7695c03a53b71ac9c88875f4c6ab", // Relationships 1.0.12 with welcome backfill
   "315f34268b4c104566a7534e7e06442e403f2e5c8273e36216d8123ae28a9e81", // Start a Business 1.0.14
+  "234813718c8be742a865dc1595d4782da7b3b96b3f115d36c744ea551b0a5b4d", // Start a Business 1.0.15
+  "ed21a13753860c8cfa4dfbe1861159f8a2d92132f876f12027d9d7a0212d7149", // Start a Business 1.0.15 with welcome backfill
 ]);
 const previousPageGuidanceDigests = [
   "418516f4e66561c18d954e04a1a42435c3eee1ead4b018f2a02c303fbaa1d0ca",
@@ -62,6 +69,12 @@ const previousSkillGuidanceDigests = [
   "5e505c6d354900cbe73960e3689f003eb6d012eb75d4a9ea4490d53332b8ae31",
   "bf6f1d87e11417378cc933c84263449c3fd0ac318315ee86fa32e8e1e7969504",
 ];
+function pageWorkSections(markdown: string) {
+  return markdown.split(/^## /mu).slice(1).map((section) => ({
+    heading: section.split(/\r?\n/u, 1)[0]!.trim(),
+    content: `## ${section.trim()}`,
+  }));
+}
 const transactionSchema = z.object({ page_id: z.uuid(), instance_id: z.uuid() }).strict();
 const installRecordSchema = z.object({
   instance_id: z.uuid(),
@@ -80,8 +93,9 @@ const blankPageFiles = [
 ] as const;
 type PageFiles = ReadonlyArray<readonly [typeof blankPageFiles[number][0], string]>;
 export type ExpertInitialWork = { goal?: string; first_step?: string; journal?: string };
-export type ExpertTemplateDraft = { name: string; content: string };
+export type ExpertTemplateDraft = ExpertPackageDocument;
 export type ExpertCreationDraft = ExpertSkillDraft & {
+  opening_question?: string;
   work?: ExpertInitialWork;
   skills?: ExpertSkillDraft[];
   templates?: ExpertTemplateDraft[];
@@ -91,9 +105,9 @@ export type ExpertCreationDraft = ExpertSkillDraft & {
 
 export function expertStartingFiles(expert: ExpertPackage): PageFiles {
   return blankPageFiles.map(([name, blank]) => {
-    const asset = `skills/${expert.manifest.name}/assets/${name}`;
+    const asset = expertTemplatePath(expert.metadata.name, name);
     const template = expert.files.find((file) => file.path === asset)?.content
-      ?? (name === "goals.md" ? expert.files.find((file) => file.path === `skills/${expert.manifest.name}/assets/spec.md`)?.content : undefined);
+      ?? (name === "goals.md" ? expert.files.find((file) => file.path === expertTemplatePath(expert.metadata.name, "spec.md"))?.content : undefined);
     if (!template?.trim()) return [name, blank];
     return [name, name === "journal.md" ? restoreJournalAnchor(template) : template];
   });
@@ -113,20 +127,20 @@ export async function loadBundledExperts(rootDir: string): Promise<BundledExpert
   const packages: BundledExperts["packages"] = new Map();
   for (const name of DEFAULT_EXPERTS) {
     const archive = await readExpertArchive(await readFile(path.join(directory, `${name}.zip`)));
-    if (archive.manifest.name !== name) {
+    if (archive.metadata.name !== name) {
       throw new Error(`The bundled file ${name}.zip must contain the ${name} Expert.`);
     }
-    if (archive.manifest.license !== "MIT" || archive.manifest.author?.name !== "BrainDrive") {
+    if (archive.metadata.license !== "MIT" || archive.metadata.creator !== "BrainDrive") {
       throw new Error(`The bundled Expert ${name} needs BrainDrive attribution and the MIT license.`);
     }
     const pageFiles = expertStartingFiles(archive);
     for (const [fileName] of blankPageFiles) {
-      const templatePath = `skills/${name}/assets/${fileName}`;
+      const templatePath = expertTemplatePath(name, fileName);
       if (!archive.files.find((file) => file.path === templatePath)?.content.trim()) {
         throw new Error(`The bundled Expert ${name} needs ${templatePath}.`);
       }
     }
-    packages.set(name, { files: archive.files, pageFiles, welcome: archive.manifest.extensions[EXPERT_WELCOME_EXTENSION] });
+    packages.set(name, { files: archive.files, pageFiles, welcome: archive.metadata.welcome });
   }
   const starter = await readFile(path.join(directory, "starter.md"), "utf8");
   if (!starter.trim()) throw new Error("The bundled BrainDrive Starter is empty.");
@@ -188,6 +202,7 @@ function slug(name: string): string {
 export function buildExpertCreationPackage(
   name: string, description: string, instructions: string, skills: readonly ExpertSkillDraft[] = [],
   templates: readonly ExpertTemplateDraft[] = [], references: readonly ExpertTemplateDraft[] = [],
+  openingQuestion?: string,
 ): ReturnType<typeof validateExpertFiles> {
   const expertName = slug(name);
   const normalizedSkills = skills.map((skill) => ({ ...skill, name: slug(skill.name) }));
@@ -195,11 +210,12 @@ export function buildExpertCreationPackage(
   if (skillNames.has(expertName) || skillNames.size !== normalizedSkills.length) {
     throw new ExpertPackageError("Give each skill a distinct name that differs from the Expert’s name.");
   }
-  return validateExpertFiles([
-    ...newExpertFiles(expertName, description, instructions, normalizedSkills),
-    ...templates.map(({ name, content }) => ({ path: `skills/${expertName}/assets/${name}`, content })),
-    ...references.map(({ name, content }) => ({ path: `skills/${expertName}/references/${name}`, content })),
-  ]);
+  const welcome = {
+    title: name,
+    description: description.slice(0, 500).trim(),
+    opening_question: openingQuestion?.trim() || "What would you like help with first?",
+  };
+  return validateExpertFiles(newExpertFiles(expertName, description, instructions, normalizedSkills, { templates, references, welcome }));
 }
 
 export function describeExpertDraft(draft: ExpertCreationDraft, expert: ExpertPackage, editable = false) {
@@ -218,6 +234,8 @@ export function describeExpertDraft(draft: ExpertCreationDraft, expert: ExpertPa
   });
   const scrubDocuments = (documents?: ExpertTemplateDraft[]) =>
     documents?.map(({ name, content }) => ({ name: filterText(name), content: filterText(content) }));
+  const openingQuestion = expert.metadata.welcome?.opening_question;
+  const safeQuestion = openingQuestion && filterText(openingQuestion);
   const descriptions = Object.fromEntries(skills
     .filter((skill) => !findings.some((finding) => finding.path === skill.path))
     .map((skill) => [skill.path, skill.description]));
@@ -229,10 +247,12 @@ export function describeExpertDraft(draft: ExpertCreationDraft, expert: ExpertPa
     files: redactExpertReviewFiles(files, findings),
     work: draft.work,
     findings,
+    opening_question: safeQuestion,
     first_task: safeExample,
     ...(editable ? { editable: {
       ...scrubSkill(draft), work: draft.work, skills: draft.skills?.map(scrubSkill),
       templates: scrubDocuments(draft.templates), references: scrubDocuments(draft.references), first_task: safeExample,
+      opening_question: safeQuestion,
     } } : {}),
   };
 }
@@ -258,12 +278,14 @@ export class GatewayExpertService {
       projects: await Promise.all(projects.map(async (page) => {
         if (!page.expert_instance_id) return page;
         try {
-          const manifest = await readExpertManifest(await this.packageRoot(page.expert_instance_id));
-          const welcome = manifest.extensions[EXPERT_WELCOME_EXTENSION];
+          const packageRoot = await this.packageRoot(page.expert_instance_id);
+          const { name, welcome } = await readExpertMetadata(packageRoot);
           if (!welcome) return page;
           const { opening_question, ...intro } = welcome;
-          const showQuestion = opening_question && !page.conversation_id &&
-            await this.hasUnstartedWork(page, manifest.name).catch(() => false);
+          const ownerCreated = opening_question && (await readInstallRecord(path.dirname(packageRoot), page.expert_instance_id))
+            .acquisition_source === "owner_created";
+          const showQuestion = opening_question && (ownerCreated || (!page.conversation_id &&
+            await this.hasUnstartedWork(page, name).catch(() => false)));
           return { ...page, expert_welcome: showQuestion ? welcome : intro };
         } catch {
           // An unreadable Expert still belongs in navigation and can be repaired in Settings.
@@ -282,8 +304,7 @@ export class GatewayExpertService {
       if (!stat.isFile() || stat.nlink !== 1 || await realpath(target) !== target) return false;
       const current = await readFile(target, "utf8");
       if (current === blank) return true;
-      const template = path.join(packageRoot, "skills", packageName, "assets", name);
-      return await realpath(template) === template && current === await readFile(template, "utf8");
+      return current === await readExpertTemplate(packageRoot, packageName, name);
     }));
     return statuses.every(Boolean);
   }
@@ -340,6 +361,7 @@ export class GatewayExpertService {
         "2c348db87c6f4e5e85790eca4fef894ba8c97eabca2028ef6674f3fd3696eedf",
         "dd8a65837977e1944f6003c35d7f7a09524b1842f1476d10ecfc76d1cb94937f",
         "a2499b44b68065e955750df98242f39044101da1a23c72ce141301b1cdf122b0",
+        "89a0ef054c656a33002caadace3dde07b3e2dcc67dd66934b950dfafc613a9cc",
       ]);
       const setup = await provisionDefaultExperts(this.memoryRoot, {
         fresh,
@@ -383,17 +405,13 @@ export class GatewayExpertService {
       if (page?.expert_instance_id !== instance_id) continue;
       const expert = await this.readSettings(page_id).catch(() => null);
       if (expert?.record.acquisition_source !== "included" || expert.record.package_name !== name ||
-          expert.manifest.name !== name) continue;
-      const current = expert.manifest.extensions[EXPERT_WELCOME_EXTENSION];
+          expert.metadata.name !== name) continue;
+      const current = expert.metadata.welcome;
       if (current && (current.opening_question || !welcome.opening_question ||
           current.title !== welcome.title || current.description !== welcome.description)) continue;
 
-      const manifest = expert.files.find((file) => file.path === "plugin.json")!;
-      const formattingOptions = { tabSize: 2, insertSpaces: true, eol: manifest.content.includes("\r\n") ? "\r\n" : "\n" };
-      const field = ["extensions", EXPERT_WELCOME_EXTENSION];
-      const content = applyEdits(manifest.content, modify(manifest.content,
-        current ? [...field, "opening_question"] : field, current ? welcome.opening_question : welcome, { formattingOptions }));
-      await this.persistExpertFile(expert, manifest.path, content, true).catch(() => {
+      const { path: file, content } = updateExpertWelcome(expert, welcome);
+      await this.persistExpertFile(expert, file, content, true).catch(() => {
         auditLog("expert.welcome.backfill_failed", { package_name: name });
       });
     }
@@ -402,12 +420,12 @@ export class GatewayExpertService {
   async reviewInstall(pageId: string, archive: Buffer, source: InstallSource) {
     await this.requireBlankPage(pageId);
     const expert = await readExpertArchive(archive);
-    const name = await this.availableName(packageTitle(expert.manifest.name));
+    const name = await this.availableName(packageTitle(expert.metadata.name));
     const starting_files = expertStartingFiles(expert).filter(([file, content]) =>
       content !== blankPageFiles.find(([name]) => name === file)?.[1]).map(([file]) => file);
     const review = { ...expert, starting_files, page_name: name, source };
-    if (expert.manifest.author?.name?.normalize("NFKC").trim().toLowerCase() === "braindrive") {
-      const shipped = this.bundledExperts?.packages.get(expert.manifest.name)?.files;
+    if (expert.metadata.creator?.normalize("NFKC").trim().toLowerCase() === "braindrive") {
+      const shipped = this.bundledExperts?.packages.get(expert.metadata.name)?.files;
       const matchesBundle = shipped?.length === expert.files.length && expert.files.every((file, index) =>
         file.path === shipped[index]?.path && file.content === shipped[index]?.content
       );
@@ -432,7 +450,8 @@ export class GatewayExpertService {
 
   async reviewCreation(pageId: string, draft: ExpertCreationDraft) {
     await this.requireBlankPage(pageId);
-    const expert = buildExpertCreationPackage(draft.name, draft.description, draft.instructions, draft.skills, draft.templates, draft.references);
+    const expert = buildExpertCreationPackage(draft.name, draft.description, draft.instructions,
+      draft.skills, draft.templates, draft.references, draft.opening_question);
     return {
       ...describeExpertDraft(draft, expert),
       review_token: this.creationToken(pageId, draft.name, expert.files, draft.work),
@@ -455,10 +474,11 @@ export class GatewayExpertService {
     work?: ExpertInitialWork, skills?: readonly ExpertSkillDraft[], templates: readonly ExpertTemplateDraft[] = [],
     review?: { approval: "guided" } | { token: string }, references?: readonly ExpertTemplateDraft[],
     localDate = formatCalendarDate(),
+    openingQuestion?: string,
   ) {
     return this.change(async () => {
       await this.requireBlankPage(pageId);
-      const expert = buildExpertCreationPackage(name, description, instructions, skills, templates, references);
+      const expert = buildExpertCreationPackage(name, description, instructions, skills, templates, references, openingQuestion);
       if (review && "token" in review) {
         this.verifyToken(review.token, this.creationToken(pageId, name, expert.files, work));
       }
@@ -540,20 +560,33 @@ export class GatewayExpertService {
     const expert = await this.settings(pageId);
     const file = expert.files.find((entry) => entry.path === expert.instructions_path)!;
     const instanceId = expert.record.instance_id;
-    const openingQuestion = expert.manifest.extensions[EXPERT_WELCOME_EXTENSION]?.opening_question;
+    const openingQuestion = expert.metadata.welcome?.opening_question;
     const packageRevision = this.packageRevision(pageId, expert);
     const taskSkills = expert.skills.filter((skill) => skill.path !== file.path);
-    const packageFiles = expert.files.map((entry) => entry.path).filter((name) => /\/(?:references|assets)\//u.test(name));
+    const packageFiles = expertResourcePaths(expert);
     return { file, instanceId, packageRevision, openingQuestion, taskSkills, packageFiles };
   }
 
-  async sharedGuidance(): Promise<string> {
-    const files = await Promise.all([
+  async sharedGuidance(compact = false): Promise<string> {
+    const [skills, pageWork, sources] = await Promise.all([
       this.readStarterGuidance(EXPERT_SKILL_GUIDANCE_PATH),
       this.readStarterGuidance(EXPERT_PAGE_GUIDANCE_PATH),
       this.readStarterGuidance(EXPERT_SOURCE_GUIDANCE_PATH),
     ]);
-    return files.filter(Boolean).join("\n\n");
+    if (!compact || !pageWork) return [skills, pageWork, sources].filter(Boolean).join("\n\n");
+    const sections = pageWorkSections(pageWork);
+    if (!sections.length) return [skills, pageWork, sources].filter(Boolean).join("\n\n");
+    const profileSection = sections.find(({ heading }) => heading === "Record confirmed Profile facts");
+    const deferredPageWork = [
+      profileSection?.content,
+      `Keep advice in chat unless the owner authorized a write. Use the current Goals, Plan, Profile, or Journal results relevant to the request. Before a page-file save, change, correction, repair, or verification, request the applicable heading from ${EXPERT_PAGE_GUIDANCE_PATH} using page_work_section with include: []. Headings: ${sections.map(({ heading }) => heading).join("; ")}.`,
+    ].filter(Boolean).join("\n\n");
+    return [skills, deferredPageWork, sources].filter(Boolean).join("\n\n");
+  }
+
+  async pageWorkGuidance(heading: string) {
+    const sections = pageWorkSections(await this.readStarterGuidance(EXPERT_PAGE_GUIDANCE_PATH));
+    return sections.find((section) => section.heading === heading) ?? { headings: sections.map((section) => section.heading) };
   }
 
   private async readStarterGuidance(relativePath: string): Promise<string> {
@@ -609,16 +642,13 @@ export class GatewayExpertService {
         const suffix = `-${number}`;
         name = base.slice(0, 64 - suffix.length).replace(/-+$/u, "") + suffix;
       }
-      const skill = newExpertSkillFile(name, draft.description, draft.instructions);
-      const skillPath = `skills/${name}`;
-      const files: [ExpertFile, ...ExpertFile[]] = [skill, ...(draft.templates ?? []).map((template) => ({
-        path: `${skillPath}/assets/${template.name}`, content: template.content,
-      }))];
+      const files = newExpertSkillFiles(name, draft.description, draft.instructions, { templates: draft.templates });
+      const skillPath = path.posix.dirname(files[0].path);
       validateExpertFiles([...expert.files, ...files]);
       requirePortableExpertFiles(files, personalReviewed);
 
       const root = await this.packageRoot(expert.record.instance_id);
-      const folder = path.join(root, "skills", name);
+      const folder = path.join(root, skillPath);
       const staging = await mkdtemp(path.join(path.dirname(root), ".skill-add-"));
       try {
         for (const file of files) {
@@ -714,15 +744,15 @@ export class GatewayExpertService {
     try {
       prepared = prepareExpertExport(current, ownerCreated, options);
     } catch (error) {
-      if (!(error instanceof ExpertPackageLimitError) || !ownerCreated || options.license !== undefined || current.manifest.license !== undefined) {
+      if (!(error instanceof ExpertPackageLimitError) || !ownerCreated || options.license !== undefined || current.metadata.license !== undefined) {
         throw error;
       }
       prepared = prepareExpertExport(current, ownerCreated, { ...options, license: null });
       notice = `Adding the default MIT license exceeds the package limits. ${error.message} Review is open with no license selected.`;
     }
     const { package: expert, attribution } = prepared;
-    const official = !ownerCreated && current.manifest.author?.name === "BrainDrive"
-      ? this.bundledExperts?.packages.get(current.manifest.name)?.files
+    const official = !ownerCreated && current.metadata.creator === "BrainDrive"
+      ? this.bundledExperts?.packages.get(current.metadata.name)?.files
       : undefined;
     const bundledFiles = new Map(official?.map((file) => [file.path, file.content]));
     const unchangedBundledPaths = new Set(expert.files.filter((file) => bundledFiles.get(file.path) === file.content).map((file) => file.path));
@@ -750,7 +780,7 @@ export class GatewayExpertService {
     this.verifyToken(token, review.review_token);
     const blocked = review.findings.filter((finding) => finding.severity === "block");
     if (blocked.length) throw new ExpertPortabilityError(blocked);
-    return { name: review.expert.manifest.name, archive: review.archive };
+    return { name: review.expert.metadata.name, archive: review.archive };
   }
 
   private async finish(
@@ -784,10 +814,10 @@ export class GatewayExpertService {
       const record: InstallRecord = {
         instance_id: instanceId,
         type: "expert",
-        package_name: expert.manifest.name,
+        package_name: expert.metadata.name,
         acquisition_source: acquisitionSource,
         installed_at: new Date().toISOString(),
-        installed_version_label: expert.manifest.version ?? "unversioned",
+        installed_version_label: expert.metadata.version ?? "unversioned",
       };
       await writeMemoryFileAtomically(path.join(instancePath, "install-record.json"), JSON.stringify(record, null, 2) + "\n");
       await writeMemoryFileAtomically(path.join(pagePath, "AGENT.md"), `# ${pageName}\n\nExpert instructions: plugins/${instanceId}/package/${expert.instructions_path}\n`);
@@ -801,7 +831,7 @@ export class GatewayExpertService {
       throw error;
     }
     await rm(transactionPath, { force: true }).catch(() => {});
-    await commitMemoryChange(this.memoryRoot, `Save Expert ${expert.manifest.name}`).catch(() => {});
+    await commitMemoryChange(this.memoryRoot, `Save Expert ${expert.metadata.name}`).catch(() => {});
     return completed;
   }
 
@@ -924,7 +954,7 @@ export async function prepareRestoredExperts(
           throw new ExpertPackageError("The Expert package folder is missing or is not a directory.");
         }
         const expert = await readExpertDirectory(root);
-        if (expert.manifest.name !== record.package_name) {
+        if (expert.metadata.name !== record.package_name) {
           throw new ExpertPackageError("The install record names a different package.");
         }
       } else {
