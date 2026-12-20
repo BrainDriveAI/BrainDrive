@@ -1150,7 +1150,7 @@ export async function buildServer(rootDir = process.cwd()) {
     const streamHeaders: Record<string, string> = {
       ...buildDesktopCorsHeaders(request.headers.origin, desktopCorsOrigin, Boolean(desktopApiToken)),
       "content-type": "text/event-stream; charset=utf-8",
-      "cache-control": "no-cache",
+      "cache-control": "no-cache, no-transform",
       connection: "keep-alive",
       "x-conversation-id": conversationId,
     };
