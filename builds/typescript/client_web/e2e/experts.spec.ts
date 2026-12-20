@@ -15,21 +15,19 @@ test("opens all five included Experts on first sign-in", async ({ page, isMobile
     await openNavigation();
     await page.getByRole("navigation", { name: "Page navigation" }).getByRole("button", { name: destination, exact: true }).click();
   }
-  for (const [name, welcome] of [
-    ["Finance", "Let's get your finances organized"],
-    ["Fitness", "Let's build a plan for your health"],
-    ["Career", "Let's map out your career"],
-    ["Relationships", "Let's invest in the people who matter"],
-    ["Start a Business", "Let's find a business idea worth testing"],
+  for (const [name, welcome, question] of [
+    ["Finance", "Let's get your finances organized", "What would you most like your money to make possible right now?"],
+    ["Fitness", "Let's build a plan for your health", "What would you like to change about how you move, eat, train, or feel?"],
+    ["Career", "Let's map out your career", "What are you trying to change or decide about your work?"],
+    ["Relationships", "Let's invest in the people who matter", "What would you like to change in a relationship or conversation?"],
+    ["Start a Business", "Let's find a business idea worth testing", "What brought you here to explore starting a business?"],
   ]) {
     await openNavigation();
     await page.getByRole("button", { name, exact: true }).click();
     await expect(page.getByLabel("Current place")).toHaveText(name);
     await expect(page.getByRole("heading", { name: welcome, exact: true })).toBeVisible();
-    if (name === "Finance") {
-      await expect(page.getByText("What would you most like your money to make possible right now?", { exact: true })).toBeVisible();
-      await expect(page.getByRole("button", { name: "Let's get started", exact: true })).toHaveCount(0);
-    }
+    await expect(page.getByText(question, { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Let's get started", exact: true })).toBeVisible();
     await visit("Your Files");
     const shortcuts = page.getByRole("region", { name: "Goals, Plan and Journal" });
     for (const document of ["Your Goals", "Your Plan", "Your Journal"]) {
@@ -41,6 +39,62 @@ test("opens all five included Experts on first sign-in", async ({ page, isMobile
     await page.getByRole("button", { name: "Home", exact: true }).click();
   }
   expect(chatRequests).toBe(0);
+});
+
+for (const [name, questionText, answer, followUp] of [
+  ["Finance", "What would you most like your money to make possible right now?",
+    "I want to save enough to cover one month of rent.", "How much would one month of rent cost?"],
+  ["Career", "What are you trying to change or decide about your work?",
+    "I want to decide whether to change careers.", "What would you want a new direction to give you?"],
+  ["Fitness", "What would you like to change about how you move, eat, train, or feel?",
+    "I want to get back to walking regularly.", "What does walking look like for you right now?"],
+  ["Relationships", "What would you like to change in a relationship or conversation?",
+    "I want to reconnect with an old friend.", "What would reconnecting look like to you?"],
+  ["Start a Business", "What brought you here to explore starting a business?",
+    "I want to test whether people would pay for bike tune-ups.", "Who would be the first people you would ask?"],
+]) test(`starts the ${name} interview from its authored question and the owner's answer`, async ({ page, isMobile }) => {
+  const requests: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/message") {
+      requests.push(request.postDataJSON());
+    }
+  });
+  await loginAsLocalUser(page);
+  if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  await page.getByRole("button", { name, exact: true }).click();
+  const question = page.getByText(questionText, { exact: true });
+  await expect(question).toBeVisible();
+  const start = page.getByRole("button", { name: "Let's get started", exact: true });
+  await start.click();
+  const composer = visibleComposer(page);
+  await expect(composer).toBeFocused();
+  await expect(start).toHaveCount(0);
+  await expect(question).toHaveCount(1);
+  await expect(question).toBeInViewport();
+  expect(requests).toHaveLength(0);
+
+  await composer.fill(answer);
+  await composer.press("Enter");
+  const nextQuestion = page.getByText(followUp, { exact: true });
+  await expect(nextQuestion).toBeVisible();
+  expect(requests).toEqual([{
+    content: answer,
+    metadata: expect.objectContaining({
+      project: expect.any(String),
+      interface_context: expect.objectContaining({
+        location: "page",
+        screen: "conversation",
+        page: expect.objectContaining({ name: expect.stringMatching(new RegExp(name, "i")) }),
+      }),
+    }),
+  }]);
+
+  await page.reload();
+  if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  await page.getByRole("button", { name, exact: true }).click();
+  await expect(page.getByText(answer, { exact: true })).toBeVisible();
+  await expect(nextQuestion).toBeVisible();
+  await expect(start).toHaveCount(0);
 });
 
 test("backs out of a Settings file one level at a time and protects draft edits", async ({ page, isMobile }) => {
@@ -303,6 +357,7 @@ test("saves a manually entered Expert with the owner's instructions", async ({ p
   await form.getByRole("textbox", { name: "Expert name" }).fill(name);
   await form.getByRole("textbox", { name: "What it helps with" }).fill("Turn workshop decisions into next steps.");
   await form.getByRole("textbox", { name: "Instructions", exact: true }).fill(instructions);
+  await form.getByRole("textbox", { name: "First question" }).fill("What decision should we start with?");
   if (isMobile) await page.getByRole("button", { name: "Open navigation menu" }).click();
   await page.getByRole("navigation", { name: "Page navigation" }).getByRole("button", { name: "Your Files", exact: true }).click();
   const discard = page.getByRole("dialog", { name: "Keep your unsaved changes?" });
@@ -325,6 +380,9 @@ test("saves a manually entered Expert with the owner's instructions", async ({ p
   await expect(form.getByRole("region", { name: "What stays in Your Files" })).toContainText("No starting work");
   await form.getByRole("button", { name: "Save Expert", exact: true }).click();
   await expect(page.getByLabel("Current place")).toHaveText(name);
+  await expect(page.getByText("What decision should we start with?", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Let's get started", exact: true }).click();
+  await expect(visibleComposer(page)).toBeFocused();
   await page.getByRole("button", { name: "Open Expert Settings", exact: true }).click();
   await expect(page.getByRole("region", { name: `What ${name} comes with`, exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Instructions", exact: true }).click();
@@ -745,7 +803,9 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await expect(page.getByRole("heading", { name: "Your Expert is saved." })).toHaveCount(1);
   await expect(page.getByText("BrainDrive couldn’t save this Expert.")).toHaveCount(0);
   await expect(page.getByText(staleDraftReply, { exact: true })).toHaveCount(0);
-  await expect(page.getByText("Send a message to try it out, or open Expert Settings to make changes.", { exact: true })).toBeVisible();
+  await expect(page.getByText("What workshop notes would you like to turn into a plan?", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Let's get started", exact: true }).click();
+  await expect(visibleComposer(page)).toBeFocused();
   await page.getByRole("button", { name: "Open Expert Settings", exact: true }).click();
   const newExpertSettings = page.getByRole("region", { name: `What ${expertName} comes with`, exact: true });
   await expect(newExpertSettings.getByRole("button", { name: "Workshop action plan", exact: true })).toBeVisible();
@@ -840,7 +900,8 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await expect(page.getByText("These templates will start your working files under Your Files. Plan template.")).toBeVisible();
   await page.getByRole("button", { name: "Install", exact: true }).click();
   await expect(page.getByLabel("Current place")).toContainText(installedName);
-  await expect(page.getByRole("heading", { name: "What would you like to work on?", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: expertName, exact: true })).toBeVisible();
+  await expect(page.getByText("What workshop notes would you like to turn into a plan?", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Let's get started", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: /Your Expert is installed/i })).toHaveCount(0);
 

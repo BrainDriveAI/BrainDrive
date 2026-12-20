@@ -218,7 +218,7 @@ async function main() {
   if (typeof accessToken !== "string" || !accessToken) {
     throw new Error("Synthetic local-auth seed did not return an access token");
   }
-  modelFixture = await startModelFixture();
+  modelFixture = await startModelFixture(Number(process.env.BRAINDRIVE_E2E_CONTEXT_TOKENS ?? 32768));
   const providerBaseline = await fetch(`${gatewayBaseUrl}/settings`, {
     method: "PUT",
     headers: {

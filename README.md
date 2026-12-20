@@ -116,7 +116,8 @@ This README is the public product overview. Before planning, specifying, or impl
 - **Try a Developer Beta build** and report bugs or rough edges in [GitHub Issues](https://github.com/BrainDriveAI/BrainDrive/issues).
 - **Build or port a skill-based Agent Plugin** and share it in [GitHub Discussions](https://github.com/BrainDriveAI/BrainDrive/discussions).
 - **Challenge the architecture or roadmap** — point your AI at [PAA](https://github.com/Personal-AI-Architecture/the-architecture) and [ROADMAP.md](ROADMAP.md) and tell us what we can make stronger.
-- **Follow along** — star or watch the repo for frequent beta releases, or [join the waitlist](https://www.braindrive.ai/#waitlist) for the polished release.
+- **Get beta release alerts** — at the top of this repository, select **Watch → Custom → Releases → Apply**. For email alerts, enable **Email** under **Participating, @mentions and custom** in your [GitHub notification settings](https://github.com/settings/notifications).
+- **Prefer to wait for the stable release?** [Join the waitlist](https://www.braindrive.ai/#waitlist).
 
 ## License
 

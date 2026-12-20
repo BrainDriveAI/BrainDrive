@@ -10,6 +10,7 @@ type ExpertDocumentDraft = { name: string; content: string };
 type ExpertStartingWork = { goal?: string; first_step?: string; journal?: string };
 type ExpertFirstTask = { message: string; expected: string };
 export type ExpertDraft = ExpertSkillDraft & {
+  opening_question?: string;
   skills?: ExpertSkillDraft[];
   templates?: ExpertDocumentDraft[];
   references?: ExpertDocumentDraft[];
@@ -24,6 +25,7 @@ export type ExpertCreationContext = {
 export type ExpertFinding = { path: string; line: number; severity: "block" | "review"; message: string };
 export type ExpertDraftReview = {
   name: string;
+  opening_question?: string;
   instructions_path: string;
   descriptions?: Record<string, string>;
   first_task?: ExpertFirstTask;

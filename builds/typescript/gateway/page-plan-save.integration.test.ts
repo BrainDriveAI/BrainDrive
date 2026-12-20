@@ -209,6 +209,7 @@ describe("Expert plan save recovery", () => {
     );
     const result = await chat();
     expect(fetch).toHaveBeenCalledTimes(3);
+    expect(result.headers["cache-control"]).toBe("no-cache, no-transform");
     expect(result.body).toContain("event: done");
     expect(result.body).not.toContain("event: error");
     const [, plan, journal] = await planFiles();

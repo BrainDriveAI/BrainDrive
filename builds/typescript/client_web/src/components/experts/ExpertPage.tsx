@@ -358,7 +358,7 @@ function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
   const [reference, setReference] = useState<{ name: string; content: string } | null>(null);
   const [review, setReview] = useState<Awaited<ReturnType<typeof reviewExpertCreation>> | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const dirty = Boolean(draft.name || draft.description || draft.instructions || template?.name || template?.content || reference?.name || reference?.content);
+  const dirty = Boolean(draft.name || draft.description || draft.instructions || draft.opening_question || template?.name || template?.content || reference?.name || reference?.content);
   const complete = Boolean(draft.name.trim() && draft.description.trim() && draft.instructions.trim());
   const draftField = `${field} max-sm:text-base`;
 
@@ -367,10 +367,10 @@ function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
   };
   const blocked = review?.findings.some((finding) => finding.severity === "block");
 
-  function updateDraft(key: "name" | "description" | "instructions", value: string) {
+  function updateDraft(key: "name" | "description" | "instructions" | "opening_question", value: string) {
     const next = { ...draft, [key]: value };
     setDraft(next);
-    onDirtyChange(Boolean(next.name || next.description || next.instructions || template?.content || template?.name || reference?.content || reference?.name));
+    onDirtyChange(Boolean(next.name || next.description || next.instructions || next.opening_question || template?.content || template?.name || reference?.content || reference?.name));
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -419,6 +419,12 @@ function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
               placeholder="Summarize the decisions, name who owns each action, and flag missing details."
               onChange={(event) => updateDraft("instructions", event.target.value)} />
           </label>
+          <label className="block text-sm font-medium text-bd-text-heading">
+            First question
+            <input maxLength={240} className={draftField} value={draft.opening_question ?? ""}
+              placeholder="What would you like help with first?"
+              onChange={(event) => updateDraft("opening_question", event.target.value)} />
+          </label>
           {template ? <div className="space-y-3 rounded-lg border border-bd-border p-3">
             <label className="block text-sm">Template filename
               <input required maxLength={120} pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*\.md" className={draftField}
@@ -433,7 +439,7 @@ function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
                 }} />
             </label>
             <button type="button" className={button} onClick={() => {
-              setTemplate(null); onDirtyChange(Boolean(draft.name || draft.description || draft.instructions || reference?.content || reference?.name));
+              setTemplate(null); onDirtyChange(Boolean(draft.name || draft.description || draft.instructions || draft.opening_question || reference?.content || reference?.name));
             }}>Remove template</button>
           </div> : <button type="button" className={button} onClick={() => setTemplate({ name: "", content: "" })}>Add a blank template</button>}
           {reference ? <div className="space-y-3 rounded-lg border border-bd-border p-3">
@@ -449,7 +455,7 @@ function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
                 onChange={(event) => { setReference({ ...reference, content: event.target.value }); onDirtyChange(true); }} />
             </label>
             <button type="button" className={button} onClick={() => {
-              setReference(null); onDirtyChange(Boolean(draft.name || draft.description || draft.instructions || template?.content || template?.name));
+              setReference(null); onDirtyChange(Boolean(draft.name || draft.description || draft.instructions || draft.opening_question || template?.content || template?.name));
             }}>Remove reference</button>
           </div> : <button type="button" className={button} onClick={() => setReference({ name: "", content: "" })}>Add a reference</button>}
         </fieldset>}
@@ -764,11 +770,17 @@ export function ExpertReviewCard({ label, children, tone = "review", ref }: {
   </section>;
 }
 
-export function ExpertSavedNotice({ onOpenSettings, ref }: { onOpenSettings: () => void; ref?: Ref<HTMLElement> }) {
+export function ExpertSavedNotice({ onOpenSettings, openingQuestion, onStartInterview, ref }: {
+  onOpenSettings: () => void; openingQuestion?: string; onStartInterview?: () => void; ref?: Ref<HTMLElement>;
+}) {
   return <ExpertReviewCard label="From BrainDrive" tone="plain" ref={ref}>
     <h2 className="font-heading text-base text-bd-text-heading">Your Expert is saved.</h2>
-    <p>Send a message to try it out, or open Expert Settings to make changes.</p>
-    <button type="button" className={button} onClick={onOpenSettings}>Open Expert Settings</button>
+    <p>{openingQuestion ?? "Send a message to try it out, or open Expert Settings to make changes."}</p>
+    <div className="flex flex-wrap gap-2">
+      {openingQuestion && onStartInterview &&
+        <button type="button" className={primary} onClick={onStartInterview}>Let's get started</button>}
+      <button type="button" className={button} onClick={onOpenSettings}>Open Expert Settings</button>
+    </div>
   </ExpertReviewCard>;
 }
 

@@ -21,6 +21,8 @@ type MessageListProps = {
     streaming: boolean;
   };
   onOpenExpertSettings?: () => void;
+  openingQuestion?: string;
+  onStartInterview?: () => void;
   revealExpertSave?: () => boolean;
   children?: ReactNode;
 };
@@ -87,6 +89,8 @@ export default function MessageList({
   showJumpButton = true,
   conversationScroll,
   onOpenExpertSettings,
+  openingQuestion,
+  onStartInterview,
   revealExpertSave,
   children
 }: MessageListProps) {
@@ -99,9 +103,10 @@ export default function MessageList({
   const hasRenderedMessagesRef = useRef(false);
   const restoredConversationRef = useRef<string | null>(null);
   const { id: scrollConversationId, positions, ready, streaming } = conversationScroll ?? {};
-  const expertSaveId = revealExpertSave
-    ? messages.filter((message) => message.role === "notice" && message.presentation === "expert-saved").at(-1)?.id
-    : undefined;
+  const expertSave = messages.filter((message) => message.role === "notice" && message.presentation === "expert-saved").at(-1);
+  const savedIndex = expertSave ? messages.indexOf(expertSave) : -1;
+  const expertSaveId = expertSave?.id;
+  const awaitingFirstAnswer = savedIndex >= 0 && !messages.slice(savedIndex + 1).some(({ role }) => role === "user");
 
   const updateScrollIndicators = useCallback((container: HTMLDivElement) => {
     const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
@@ -205,6 +210,8 @@ export default function MessageList({
             }
             if (message.presentation === "expert-saved" && onOpenExpertSettings) {
               return <ExpertSavedNotice key={message.id} onOpenSettings={onOpenExpertSettings}
+                openingQuestion={message.id === expertSaveId && awaitingFirstAnswer ? openingQuestion : undefined}
+                onStartInterview={onStartInterview}
                 ref={message.id === expertSaveId ? expertSavedRef : undefined} />;
             }
             if (message.presentation) {

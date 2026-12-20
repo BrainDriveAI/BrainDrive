@@ -68,6 +68,13 @@ OPEN-06 is resolved at the source/config level. Ordinary Vite development still 
 
 Playwright is not a basic startup gate. The disposable runner initializes task-owned Memory and secrets, starts a local runtime, and creates a synthetic owner through public signup for each browser project. This gives every project a fresh sign-in rate-limit window. The runner configures the Ollama profile to use a loopback model fixture that exercises the normal adapter, tool history lookup, and Auth approval before restoring an Expert file. Tests use synthetic inputs and require no running Ollama service or external provider credential. The runner removes its temporary artifacts at exit. These are source-side browser checks.
 
+For the Expert first-interview regression, run this from `builds/typescript/client_web/`. The fixture advertises a 16,384-token model limit, and the replay checks that opening the question sends no chat request and that the owner's first answer completes after the scoped context read.
+
+```bash
+BRAINDRIVE_E2E_CONTEXT_TOKENS=16384 node scripts/run-isolated-e2e.mjs experts.spec.ts \
+  --grep 'interview from its authored question' --project=desktop-chrome --project=mobile-safari
+```
+
 ## Evidence contract
 
 Record the candidate revision, branch/tag, operating system and architecture, tool versions, starting state, exact command and working directory, expected and actual result, interventions, cleanup, remaining risk, disposition, and sanitization. Tier B/C evidence also names the exact target and authority. A skipped command needs a concrete applicability or environment reason. Never paste raw secrets, `.env` contents, owner memory, private identifiers, or unrestricted logs.

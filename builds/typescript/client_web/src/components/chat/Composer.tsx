@@ -1,6 +1,7 @@
 import {
   type KeyboardEvent,
   type PointerEvent,
+  type RefObject,
   useEffect,
   useRef,
   useState
@@ -14,6 +15,7 @@ type ComposerProps = {
   isStreaming?: boolean;
   layout?: "inline" | "mobile-fixed";
   onHeightChange?: (height: number) => void;
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
 };
 
 const MAX_TEXTAREA_HEIGHT = 120;
@@ -29,10 +31,12 @@ export default function Composer({
   onStop,
   isStreaming = false,
   layout = "inline",
-  onHeightChange
+  onHeightChange,
+  inputRef
 }: ComposerProps) {
   const [message, setMessage] = useState("");
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const localInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const textareaRef = inputRef ?? localInputRef;
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const includesTransferredText = useRef(false);
   const wasStreamingRef = useRef(isStreaming);
@@ -43,7 +47,7 @@ export default function Composer({
     if (textareaRef.current) {
       resizeTextarea(textareaRef.current);
     }
-  }, [message]);
+  }, [message, textareaRef]);
 
   useEffect(() => {
     if (!onHeightChange || !wrapperRef.current) {
@@ -73,7 +77,7 @@ export default function Composer({
       textareaRef.current?.focus({ preventScroll: true });
     }
     wasStreamingRef.current = isStreaming;
-  }, [isStreaming]);
+  }, [isStreaming, textareaRef]);
 
   function handleSend() {
     if (!hasContent) return;

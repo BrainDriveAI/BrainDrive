@@ -3,6 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 
 import { auditLog } from "../logger.js";
+import { readExpertSummary, readExpertTemplate } from "./expert-package.js";
 import { writeMemoryFileAtomically } from "./expert-setup.js";
 import { readPageJournal, restoreJournalAnchor } from "./page-journal.js";
 
@@ -16,7 +17,6 @@ export const PAGE_WORK_FILES = {
 const indexPath = "me/pages.md";
 const uuid = z.uuid();
 const page = z.object({ id: uuid, name: z.string(), expert_instance_id: uuid.nullable() });
-const expertDetails = z.object({ name: z.string().regex(/^[a-z0-9-]+$/u), description: z.string() });
 const install = z.object({ acquisition_source: z.string() });
 const pending = new Map<string, Promise<void>>();
 
@@ -114,8 +114,8 @@ export function refreshYourPages(memoryRoot: string): Promise<void> {
       const name = oneLine(entry.name);
       if (!entry.expert_instance_id) return `- ${name}: no Expert yet.`;
       const instance = `plugins/${entry.expert_instance_id}`;
-      const raw = await readMemoryText(root, `${instance}/package/plugin.json`);
-      const expert = expertDetails.safeParse(parseJson(raw));
+      const packageRoot = path.join(root, instance, "package");
+      const expert = await readExpertSummary(packageRoot);
       const record = await readMemoryText(root, `${instance}/install-record.json`);
       const source = install.safeParse(parseJson(record));
       const goals = await resolveExpertGoals(root, entry.id);
@@ -129,17 +129,16 @@ export function refreshYourPages(memoryRoot: string): Promise<void> {
         } else {
           content = await readMemoryText(root, `documents/${entry.id}/${file}`);
         }
-        const assets = source.data?.acquisition_source === "included" && expert.success
-          ? `${instance}/package/skills/${expert.data.name}/assets`
-          : null;
-        const template = assets ? await readMemoryText(root, `${assets}/${file}`)
-          ?? (isGoalsFile(file) ? await readMemoryText(root, `${assets}/${file === GOALS_FILE ? LEGACY_GOALS_FILE : GOALS_FILE}`) : null) : null;
+        const readTemplate = (name: string) => expert && source.data?.acquisition_source === "included"
+          ? readExpertTemplate(packageRoot, expert.name, name) : null;
+        const template = await readTemplate(file)
+          ?? (isGoalsFile(file) ? await readTemplate(file === GOALS_FILE ? LEGACY_GOALS_FILE : GOALS_FILE) : null);
         const baseline = template ?? `# ${title}`;
         const hasContent = !!content?.trim() && normalized(content) !== normalized(baseline)
           && (file !== "journal.md" || normalized(content) !== normalized(restoreJournalAnchor(`${baseline}\n\n`)));
         return `${title.slice(5)}: ${hasContent ? "filled" : "not yet"}.`;
       }));
-      const purpose = oneLine(expert.data?.description ?? "Expert details unavailable").replace(/\.+$/u, "");
+      const purpose = oneLine(expert?.description ?? "Expert details unavailable").replace(/\.+$/u, "");
       return `- ${name}: ${purpose}. ${states.join(" ")}`;
     }));
     const content = ["# Your pages", "", ...lines, ""].join("\n");

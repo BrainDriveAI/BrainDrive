@@ -971,8 +971,10 @@ export async function buildServer(rootDir = process.cwd()) {
         return;
       }
     }
+    let expertContextResultBudget: number | undefined;
     const contextTool = scopedExpertId && expertContext
-      ? createExpertContextTool(scopedExpertId, expertContext, () => experts.sharedGuidance())
+      ? createExpertContextTool(scopedExpertId, expertContext, (compact) => experts.sharedGuidance(compact),
+          { resultBudget: () => expertContextResultBudget, readPageWorkSection: (heading) => experts.pageWorkGuidance(heading) })
       : undefined;
     const recallTool = createConversationRecallTool(conversationId, currentUserMessage.id,
       () => conversationRepository.getConversation(conversationId)?.messages ?? []);
@@ -1087,12 +1089,24 @@ export async function buildServer(rootDir = process.cwd()) {
     if (reply.raw.destroyed) return;
     const contextBudget = resolveContextWindowSettings(modelContextLimit, process.env, ownerLimit);
     const fullContext = conversations.buildConversationMessages(conversationId, finalPrompt);
+    const authorizedTools = turnExecutor.listTools(request.authContext);
     const contextWindow = prepareContextWindow({
       settings: contextBudget,
       messages: fullContext,
       bootstrapPrompt,
-      tools: turnExecutor.listTools(request.authContext),
+      tools: authorizedTools,
     });
+    if (contextTool && contextBudget) {
+      // Earlier turns can be compacted before continuation. Reserve room for the
+      // active turn and the tool call before choosing how much guidance to read.
+      const activeTurn = prepareContextWindow({
+        settings: contextBudget,
+        messages: fullContext.filter(({ role }, index) => (index === 0 && role === "system") || index === fullContext.length - 1),
+        bootstrapPrompt,
+        tools: authorizedTools,
+      });
+      expertContextResultBudget = Math.max(0, activeTurn.usage.budgetTokens - activeTurn.usage.estimatedPromptTokensBefore - 768);
+    }
 
     auditLog("context.window", {
       conversation_id: conversationId,
@@ -1150,7 +1164,7 @@ export async function buildServer(rootDir = process.cwd()) {
     const streamHeaders: Record<string, string> = {
       ...buildDesktopCorsHeaders(request.headers.origin, desktopCorsOrigin, Boolean(desktopApiToken)),
       "content-type": "text/event-stream; charset=utf-8",
-      "cache-control": "no-cache",
+      "cache-control": "no-cache, no-transform",
       connection: "keep-alive",
       "x-conversation-id": conversationId,
     };
