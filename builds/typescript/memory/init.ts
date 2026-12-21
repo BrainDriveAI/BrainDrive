@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { cp, lstat, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 
 import { bootstrapSkillsFromStarterPack, MemorySkillStore } from "./skills.js";
-import { bundledExpertsDirectory, reserveExpertSetup, writeMemoryFileAtomically } from "./expert-setup.js";
+import { bundledExpertsDirectory, expertDraftSaveSchema, reserveExpertSetup, writeMemoryFileAtomically, type ExpertDraftSave } from "./expert-setup.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "./paths.js";
 import {
   ROOT_AGENT_CANONICAL_ID,
@@ -45,6 +45,7 @@ export type ProjectManifestEntry = {
   conversation_id: string | null;
   default_skill_ids: string[];
   expert_instance_id?: string | null;
+  expert_draft_save?: ExpertDraftSave;
 };
 
 const STARTER_PACK_ENV = "PAA_STARTER_PACK_DIR";
@@ -558,6 +559,7 @@ function parseProjectManifestEntry(value: unknown): ProjectManifestEntry | null 
   const icon = typeof record.icon === "string" ? record.icon.trim() : "";
   const conversationId = record.conversation_id;
   const defaultSkillIds = record.default_skill_ids;
+  const draftSave = expertDraftSaveSchema.safeParse(record.expert_draft_save);
 
   if (!id || !name || !icon) {
     return null;
@@ -578,6 +580,7 @@ function parseProjectManifestEntry(value: unknown): ProjectManifestEntry | null 
     ...(record.expert_instance_id === null || typeof record.expert_instance_id === "string"
       ? { expert_instance_id: record.expert_instance_id }
       : {}),
+    ...(draftSave.success ? { expert_draft_save: draftSave.data } : {}),
     conversation_id: typeof conversationId === "string" ? conversationId : null,
     default_skill_ids: Array.isArray(defaultSkillIds)
       ? dedupeStrings(defaultSkillIds.filter((entry): entry is string => typeof entry === "string"))

@@ -226,13 +226,17 @@ describe("memory init project scaffolding", () => {
     }
   });
 
-  it("preserves Expert page identities when repairing the Your Agent entry", async () => {
+  it("preserves Expert page identities and the draft save position when repairing the Your Agent entry", async () => {
     const memoryRoot = await mkdtemp(path.join(os.tmpdir(), "memory-init-expert-pages-"));
     try {
       const documents = path.join(memoryRoot, "documents");
       await mkdir(documents);
       const draft = { id: "c84999eb-b602-4d5b-ab86-997c7053fc63", name: "New page", icon: "folder", expert_instance_id: null };
-      const installed = { id: "7acecdd6-24a0-491f-8058-4a82eb853cae", name: "Fitness", icon: "folder", expert_instance_id: "9851cdfc-f1ba-430c-8d9b-6567592d93e6" };
+      const installed = {
+        id: "7acecdd6-24a0-491f-8058-4a82eb853cae", name: "Fitness", icon: "folder",
+        expert_instance_id: "9851cdfc-f1ba-430c-8d9b-6567592d93e6", conversation_id: "draft-conversation",
+        expert_draft_save: { conversation_id: "draft-conversation", owner_turns: 2 },
+      };
       await writeFile(path.join(documents, "projects.json"), JSON.stringify([draft, installed]));
       await initializeMemoryLayout(path.resolve("."), memoryRoot, { seedStarterSkills: false });
       expect(await readProjectsManifest(memoryRoot)).toMatchObject([{ id: "your-agent" }, draft, installed]);

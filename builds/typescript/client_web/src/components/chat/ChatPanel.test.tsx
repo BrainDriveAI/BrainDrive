@@ -394,21 +394,23 @@ describe("ChatPanel typing indicator behavior", () => {
         opening_question: "What would you most like your money to make possible?",
       }} />);
 
-    expect(screen.getByText("What would you most like your money to make possible?")).toBeVisible();
+    expect(screen.queryByRole("article", { name: "Expert opening question" })).not.toBeInTheDocument();
     const start = screen.getByRole("button", { name: "Let's get started" });
     const composer = screen.getAllByPlaceholderText("Message your BrainDrive...")[0];
     if (clickStart) {
       fireEvent.click(start);
       expect(composer).toHaveFocus();
       expect(start).not.toBeInTheDocument();
-      expect(screen.getByText("What would you most like your money to make possible?")).toBeVisible();
+      expect(screen.getByRole("article", { name: "Expert opening question" })).toHaveTextContent("What would you most like your money to make possible?");
     }
     expect(onSendMessage).not.toHaveBeenCalled();
     expect(hookState.append).not.toHaveBeenCalled();
     fireEvent.change(composer, { target: { value: "I want to build an emergency fund." } });
     fireEvent.keyDown(composer, { key: "Enter" });
     expect(onSendMessage).toHaveBeenCalledOnce();
-    expect(hookState.append).toHaveBeenCalledExactlyOnceWith("I want to build an emergency fund.", { metadata });
+    expect(hookState.append).toHaveBeenCalledExactlyOnceWith("I want to build an emergency fund.", clickStart
+      ? { metadata: { ...metadata, expert_opening: true }, openingQuestion: "What would you most like your money to make possible?" }
+      : { metadata });
   });
 
   it("shows only the Your Agent title in the current place header", () => {

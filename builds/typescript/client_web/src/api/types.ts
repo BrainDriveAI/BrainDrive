@@ -32,6 +32,7 @@ export type ConversationDetail = {
     GatewayMessage & {
       id?: string;
       timestamp?: string;
+      expert_opening_question?: string;
     }
   >;
 };
