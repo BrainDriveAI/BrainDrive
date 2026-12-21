@@ -213,7 +213,7 @@ export default function SignupPage({
                 {" "}software you own and control.
               </p>
               <LicenseText id="local-license" hidden={!showLicense} />
-              <label className="flex cursor-pointer items-start gap-3 border-t border-bd-border pt-3 text-bd-text-heading">
+              <label className="flex cursor-pointer items-start gap-2.5 border-t border-bd-border pt-3 text-sm text-bd-text-heading">
                 <input
                   type="checkbox"
                   checked={acknowledgedOwnership}
@@ -223,7 +223,7 @@ export default function SignupPage({
                 />
                 <span className="text-balance">I understand that I own and am responsible for my BrainDrive.</span>
               </label>
-              <p className="pl-7 text-sm text-bd-text-secondary">
+              <p className="text-sm text-bd-text-secondary">
                 New to open source software?{" "}
                 <a
                   href="https://community.braindrive.ai/t/what-it-means-to-own-your-braindrive/391"
