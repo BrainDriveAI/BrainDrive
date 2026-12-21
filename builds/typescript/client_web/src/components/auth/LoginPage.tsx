@@ -1,4 +1,5 @@
 import { useState } from "react";
+import SoftwareLicense from "./SoftwareLicense";
 
 type LoginPageProps = {
   mode: "local" | "managed";
@@ -120,6 +121,11 @@ export default function LoginPage({
               Create account
             </button>
           </p>
+        )}
+        {mode === "local" && (
+          <div className="mt-5">
+            <SoftwareLicense />
+          </div>
         )}
       </div>
     </div>

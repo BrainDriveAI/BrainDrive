@@ -332,6 +332,8 @@ test("post-claim layout shift cannot activate OpenRouter without a second delibe
   await expect(brainDriveCard).toHaveAttribute("aria-expanded", "true");
   await expect(brainDriveCard).toHaveAttribute("aria-current", "true");
   await expect(openRouterCard).toHaveAttribute("aria-expanded", "false");
+  await expect(emailInput).not.toBeVisible();
+  await page.getByRole("button", { name: "Agree and set up BrainDrive Models" }).filter({ visible: true }).click();
   await expect(checkoutButton).toBeVisible();
 
   await emailInput.fill(["rendered-claim", "example.test"].join("@"));
@@ -426,6 +428,7 @@ test("delayed checkout opens on a direct gesture and can reuse the same Stripe s
   }));
 
   await page.goto("/");
+  await page.getByRole("button", { name: "Agree and set up BrainDrive Models" }).filter({ visible: true }).click();
   const emailCreditResponse = page.waitForResponse(
     (response) => response.url().endsWith("/api/credits/entitlements/claim") && response.status() === 404
   );
@@ -498,6 +501,7 @@ test("an unmatched grant email leaves paid checkout available without a notice",
   const gateway = await installDeterministicGateway(page, "no-matching-grant");
 
   await page.goto("/");
+  await page.getByRole("button", { name: "Agree and set up BrainDrive Models" }).filter({ visible: true }).click();
   const emailCreditResponse = page.waitForResponse(
     (response) => response.url().endsWith("/api/credits/entitlements/claim") && response.status() === 404
   );

@@ -1993,6 +1993,8 @@ function timestampToMs(value: string | undefined): number | null {
 type ModelsCheckoutSession = { url: string; opened: boolean };
 
 type BrainDriveModelsCreditsController = {
+  needsServiceAgreement: boolean;
+  acceptServiceTerms: () => void;
   balance: GatewayCreditsStatus | null;
   keyInvalid: boolean;
   purchaseState: BrainDriveModelsPurchaseState;
@@ -2021,6 +2023,7 @@ function useBrainDriveModelsCreditsController({
   keyState: GatewayBrainDriveModelsKeyState | null;
   hasConfiguredCredential: boolean;
 }): BrainDriveModelsCreditsController {
+  const [acceptedServiceTerms, setAcceptedServiceTerms] = useState(false);
   const [balance, setBalance] = useState<GatewayCreditsStatus | null>(null);
   const [keyInvalid, setKeyInvalid] = useState(false);
   const [purchaseState, setPurchaseState] = useState<BrainDriveModelsPurchaseState>("idle");
@@ -2239,6 +2242,8 @@ function useBrainDriveModelsCreditsController({
   }, []);
 
   return {
+    needsServiceAgreement: !hasConfiguredKey && !acceptedServiceTerms,
+    acceptServiceTerms: () => setAcceptedServiceTerms(true),
     balance,
     keyInvalid,
     purchaseState,
@@ -2259,6 +2264,29 @@ function useBrainDriveModelsCreditsController({
     retryActivation,
     startOverActivation,
   };
+}
+
+function ModelsAgreement({ onAccept }: { onAccept: () => void }) {
+  return (
+    <div className="space-y-3 text-sm text-bd-text-secondary">
+      <p>
+        BrainDrive Models sends your messages and relevant context to online AI models through BrainDrive.
+        We may check your saved or entered email for available credits before checkout.
+      </p>
+      <p>
+        By continuing, you agree to the{" "}
+        <a href="https://www.braindrive.ai/terms-of-service" target="_blank" rel="noopener noreferrer"
+          className="text-bd-amber underline underline-offset-2">Terms of Service</a>{" "}
+        for BrainDrive Models. See our{" "}
+        <a href="https://www.braindrive.ai/privacy-policy" target="_blank" rel="noopener noreferrer"
+          className="text-bd-amber underline underline-offset-2">Privacy Policy</a>.
+      </p>
+      <button type="button" onClick={onAccept}
+        className="w-full rounded-lg bg-bd-amber px-3 py-2 text-sm font-semibold text-bd-bg-primary hover:bg-bd-amber-hover">
+        Agree and set up BrainDrive Models
+      </button>
+    </div>
+  );
 }
 
 function BrainDriveModelsPanel({
@@ -3110,14 +3138,18 @@ function ProviderSection({
                         </div>
                       )}
                       {isBrainDriveModels ? (
-                        <BrainDriveModelsPanel
-                          profile={profile}
-                          creditsController={brainDriveModelsCreditsController}
-                          onSaveCredential={onSaveCredential}
-                          emailCreditClaimAttempts={emailCreditClaimAttempts}
-                          getProviderIntentEpoch={getProviderIntentEpoch}
-                          onApplyClaimSettings={onApplyClaimSettings}
-                        />
+                        brainDriveModelsCreditsController.needsServiceAgreement ? (
+                          <ModelsAgreement onAccept={brainDriveModelsCreditsController.acceptServiceTerms} />
+                        ) : (
+                          <BrainDriveModelsPanel
+                            profile={profile}
+                            creditsController={brainDriveModelsCreditsController}
+                            onSaveCredential={onSaveCredential}
+                            emailCreditClaimAttempts={emailCreditClaimAttempts}
+                            getProviderIntentEpoch={getProviderIntentEpoch}
+                            onApplyClaimSettings={onApplyClaimSettings}
+                          />
+                        )
                       ) : (
                         <>
                           {isOllama && (

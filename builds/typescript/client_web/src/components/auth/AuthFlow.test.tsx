@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import SignupPage from "./SignupPage";
 import AuthFlow from "./AuthFlow";
 
 const fetchBootstrapStatusMock = vi.fn();
@@ -52,6 +54,7 @@ describe("AuthFlow", () => {
     );
 
     expect(await screen.findByText("Welcome back to your BrainDrive.")).toBeInTheDocument();
+    expect(screen.getByText("Read the MIT License")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create account" })).not.toBeInTheDocument();
   });
 
@@ -159,7 +162,7 @@ describe("AuthFlow", () => {
     expect(screen.getByRole("button", { name: "Create account" })).toBeInTheDocument();
   });
 
-  it("requires Terms acceptance and the production bootstrap token, and submits only credentials", async () => {
+  it("requires the production bootstrap token but no service agreement for local signup", async () => {
     const user = userEvent.setup();
     fetchBootstrapStatusMock.mockResolvedValue({
       account_initialized: false,
@@ -175,23 +178,14 @@ describe("AuthFlow", () => {
     await user.type(await screen.findByLabelText("Username"), "owner");
     await user.type(screen.getByLabelText("Password"), "password123");
     await user.type(screen.getByLabelText("Confirm password"), "password123");
-    const terms = screen.getByRole("checkbox", { name: /I agree to the BrainDrive Terms/i });
     const createAccount = screen.getByRole("button", { name: "Create account" });
-    expect(screen.getByRole("link", { name: "BrainDrive Terms" })).toHaveAttribute(
-      "href", "https://www.braindrive.ai/terms-of-service"
-    );
-    expect(terms).not.toBeChecked();
-    await user.click(terms);
-    expect(createAccount).toBeDisabled();
-
-    const bootstrapToken = screen.getByLabelText("Bootstrap token");
-    await user.click(terms);
-    await user.type(bootstrapToken, "test-bootstrap-token");
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.queryByText(/BrainDrive Terms|No data leaves/i)).not.toBeInTheDocument();
+    expect(screen.getByText("Your BrainDrive is yours.")).toBeInTheDocument();
     expect(createAccount).toBeDisabled();
     await user.keyboard("{Enter}");
     expect(signupMock).not.toHaveBeenCalled();
-
-    await user.click(terms);
+    await user.type(screen.getByLabelText("Bootstrap token"), "test-bootstrap-token");
     expect(createAccount).toBeEnabled();
     await user.click(createAccount);
 
@@ -200,5 +194,37 @@ describe("AuthFlow", () => {
       password: "password123",
       bootstrapToken: "test-bootstrap-token",
     });
+  });
+
+  it("lets a local owner read the complete bundled license without accepting it", async () => {
+    const user = userEvent.setup();
+    fetchBootstrapStatusMock.mockResolvedValue({ account_initialized: false, mode: "local" });
+    render(<MemoryRouter><AuthFlow mode="local" onAuthenticated={() => {}} /></MemoryRouter>);
+    const summary = await screen.findByText("Read the MIT License");
+    await user.click(summary);
+    const license = summary.closest("details")?.querySelector("pre");
+    expect(license).toBeVisible();
+    expect(license?.textContent?.replace(/\r\n/g, "\n")).toBe(
+      readFileSync("../../../LICENSE", "utf8").replace(/\r\n/g, "\n")
+    );
+    await user.type(screen.getByLabelText("Username"), "owner");
+    await user.type(screen.getByLabelText("Password"), "password123");
+    await user.type(screen.getByLabelText("Confirm password"), "password123");
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+    expect(signupMock).toHaveBeenCalledWith({ identifier: "owner", password: "password123" });
+  });
+
+  it("still requires agreement for managed registration", async () => {
+    const user = userEvent.setup();
+    render(<SignupPage mode="managed" onSignup={signupMock} onNavigateToLogin={vi.fn()} />);
+    await user.type(await screen.findByLabelText("Email"), "owner@example.test");
+    await user.type(screen.getByLabelText("Password"), "password123");
+    await user.type(screen.getByLabelText("Confirm password"), "password123");
+    expect(screen.queryByText("Your BrainDrive is yours.")).not.toBeInTheDocument();
+    const submit = screen.getByRole("button", { name: "Create account" });
+    expect(submit).toBeDisabled();
+    await user.click(screen.getByRole("checkbox", { name: /I agree to the BrainDrive Terms/i }));
+    await user.click(submit);
+    expect(signupMock).toHaveBeenCalledWith({ email: "owner@example.test", password: "password123" });
   });
 });

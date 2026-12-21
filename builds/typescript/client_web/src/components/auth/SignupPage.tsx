@@ -1,4 +1,5 @@
 import { useState } from "react";
+import SoftwareLicense from "./SoftwareLicense";
 
 type SignupPageProps = {
   mode: "local" | "managed";
@@ -32,7 +33,7 @@ export default function SignupPage({
     confirmPassword.length > 0 && password !== confirmPassword;
 
   const isValid =
-    acceptedTerms &&
+    (mode === "local" || acceptedTerms) &&
     (mode === "local"
       ? username.trim().length > 0 &&
         (!requiresBootstrapToken || bootstrapToken.trim().length > 0) &&
@@ -191,28 +192,39 @@ export default function SignupPage({
             )}
           </div>
 
-          <div className="flex items-start gap-2 text-sm text-bd-text-secondary">
-            <input
-              id="signup-terms"
-              type="checkbox"
-              checked={acceptedTerms}
-              onChange={(event) => setAcceptedTerms(event.target.checked)}
-              aria-labelledby="signup-terms-label"
-              required
-              className="mt-0.5 size-4 shrink-0 accent-bd-amber focus-visible:outline-2 focus-visible:outline-bd-amber"
-            />
-            <span id="signup-terms-label">
-              <label htmlFor="signup-terms" className="cursor-pointer">I agree to the</label>{" "}
-              <a
-                href="https://www.braindrive.ai/terms-of-service"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-bd-amber underline underline-offset-2"
-              >
-                BrainDrive Terms
-              </a>.
-            </span>
-          </div>
+          {mode === "local" ? (
+            <aside className="space-y-1.5 rounded-lg border border-bd-border bg-bd-bg-secondary px-4 py-3 text-sm text-bd-text-secondary">
+              <p className="font-semibold text-bd-text-heading">Your BrainDrive is yours.</p>
+              <p>
+                Your login stays on this computer. You choose which services to connect.
+                You’re responsible for keeping your password safe and backing up your data.
+              </p>
+              <SoftwareLicense />
+            </aside>
+          ) : (
+            <div className="flex items-start gap-2 text-sm text-bd-text-secondary">
+              <input
+                id="signup-terms"
+                type="checkbox"
+                checked={acceptedTerms}
+                onChange={(event) => setAcceptedTerms(event.target.checked)}
+                aria-labelledby="signup-terms-label"
+                required
+                className="mt-0.5 size-4 shrink-0 accent-bd-amber focus-visible:outline-2 focus-visible:outline-bd-amber"
+              />
+              <span id="signup-terms-label">
+                <label htmlFor="signup-terms" className="cursor-pointer">I agree to the</label>{" "}
+                <a
+                  href="https://www.braindrive.ai/terms-of-service"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-bd-amber underline underline-offset-2"
+                >
+                  BrainDrive Terms
+                </a>.
+              </span>
+            </div>
+          )}
 
           <button
             type="submit"
@@ -233,13 +245,6 @@ export default function SignupPage({
             Sign in
           </button>
         </p>
-
-        {mode === "local" && (
-          <p className="mt-4 text-center text-xs text-bd-text-muted">
-            Your credentials are stored locally on your computer. No data
-            leaves your machine.
-          </p>
-        )}
       </div>
     </div>
   );
