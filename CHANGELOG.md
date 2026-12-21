@@ -1,3 +1,16 @@
+## [26.12.21] - 2026-12-21
+
+BrainDrive Beta.
+
+### Changed
+
+- Updated MCP, TypeScript runtime, and web dependencies.
+
+### Fixed
+
+- Expert welcome screens show the opening question once after **Let's get started**. The question stays in the chat after the first answer and after reload.
+- Newly saved Experts show their opening question immediately, including guided drafts edited by hand.
+
 ## [26.12.20] - 2026-12-20
 
 BrainDrive Beta.

@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { isRootAgentProjectId } from "@/lib/rootAgent";
 import type { ExpertWelcome } from "@/types/ui";
 
@@ -17,7 +16,6 @@ type EmptyStateProps = {
 };
 
 export default function EmptyState({ projectId, expertWelcome, onSuggestionClick, onStartInterview }: EmptyStateProps) {
-  const [interviewStarted, setInterviewStarted] = useState(false);
   const isYourAgent = isRootAgentProjectId(projectId);
   const openingQuestion = expertWelcome?.opening_question;
 
@@ -26,18 +24,7 @@ export default function EmptyState({ projectId, expertWelcome, onSuggestionClick
       onSuggestionClick?.("Let's get started");
       return;
     }
-    setInterviewStarted(true);
     onStartInterview?.();
-  }
-
-  if (interviewStarted && openingQuestion && !isYourAgent) {
-    return (
-      <div className="h-full overflow-y-auto px-4 pb-[calc(var(--mobile-composer-height,0px)+1.5rem)] pt-6 sm:px-6 md:pb-6">
-        <p className="mx-auto w-full max-w-[780px] break-words py-4 text-[15px] leading-7 text-bd-text-primary">
-          {openingQuestion}
-        </p>
-      </div>
-    );
   }
 
   return (
@@ -74,20 +61,11 @@ export default function EmptyState({ projectId, expertWelcome, onSuggestionClick
             </button>
           ))}
         </div>
-      ) : (
-        <>
-          {openingQuestion && (
-            <p className="mt-6 max-w-[400px] break-words text-center text-base font-medium text-bd-text-primary">
-              {openingQuestion}
-            </p>
-          )}
-          {(!openingQuestion || onStartInterview) && (
-            <button type="button" onClick={start}
-              className="mt-8 rounded-xl bg-bd-amber px-6 py-3 text-sm font-medium text-bd-bg-primary transition-colors hover:bg-bd-amber-hover">
-              Let's get started
-            </button>
-          )}
-        </>
+      ) : (!openingQuestion || onStartInterview) && (
+        <button type="button" onClick={start}
+          className="mt-8 rounded-xl bg-bd-amber px-6 py-3 text-sm font-medium text-bd-bg-primary transition-colors hover:bg-bd-amber-hover">
+          Let's get started
+        </button>
       )}
     </div>
   );

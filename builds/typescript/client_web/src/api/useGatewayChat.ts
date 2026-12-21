@@ -80,6 +80,7 @@ type UseGatewayChatOptions = {
 
 type AppendOptions = {
   metadata?: Record<string, unknown>;
+  openingQuestion?: string;
   retryFailureId?: string;
   echoUserMessage?: boolean;
 };
@@ -320,6 +321,7 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
         id: nextMessageId(),
         role: "user",
         content: trimmed,
+        localCommand: true,
       };
 
       setError(null);
@@ -369,7 +371,8 @@ export function useGatewayChat(options: UseGatewayChatOptions = {}): {
     const userMessage: Message = {
       id: nextMessageId(),
       role: "user",
-      content: trimmed
+      content: trimmed,
+      ...(options?.openingQuestion ? { openingQuestion: options.openingQuestion } : {}),
     };
     let replyMessageId = nextMessageId();
 

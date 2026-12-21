@@ -12,7 +12,8 @@ it("preserves page ownership across conversation writes and reopening old transc
     const message = { id: "original-message", role: "user" as const, content: "Keep this exact text.\n",
       timestamp: "2026-11-30T00:00:00.000Z" };
     store.createConversation("old-conversation", message);
-    store.createConversation("new-conversation", message, "fitness");
+    const messageWithOpener = { ...message, expert_opening_question: "What would you like to change?" };
+    store.createConversation("new-conversation", messageWithOpener, "fitness");
     expect(store.getConversationPage("missing-conversation")).toBeNull();
     expect(store.getConversationPage("old-conversation")).toBeUndefined();
     store.rememberConversationPage("old-conversation", "career");
@@ -28,7 +29,10 @@ it("preserves page ownership across conversation writes and reopening old transc
     expect(reopened.getConversationPage("new-conversation")).toBe("fitness");
     expect(reopened.getConversationPage("old-conversation")).toBe("career");
     expect(reopened.getConversation("old-conversation")?.messages).toEqual([message]);
-    expect(reopened.getConversation("new-conversation")?.messages[0]).toEqual(message);
+    expect(reopened.getConversation("new-conversation")?.messages).toEqual([
+      messageWithOpener,
+      { ...message, id: "second-message", role: "assistant" },
+    ]);
     expect(reopened.getConversation("new-conversation")?.reviews).toEqual([review]);
     expect(reopened.getConversation("old-conversation")?.reviews).toBeUndefined();
     const conversation = new GatewayConversationService(reopened);

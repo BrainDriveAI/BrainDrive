@@ -770,17 +770,13 @@ export function ExpertReviewCard({ label, children, tone = "review", ref }: {
   </section>;
 }
 
-export function ExpertSavedNotice({ onOpenSettings, openingQuestion, onStartInterview, ref }: {
-  onOpenSettings: () => void; openingQuestion?: string; onStartInterview?: () => void; ref?: Ref<HTMLElement>;
+export function ExpertSavedNotice({ onOpenSettings, showReplyHint, ref }: {
+  onOpenSettings: () => void; showReplyHint: boolean; ref?: Ref<HTMLElement>;
 }) {
   return <ExpertReviewCard label="From BrainDrive" tone="plain" ref={ref}>
     <h2 className="font-heading text-base text-bd-text-heading">Your Expert is saved.</h2>
-    <p>{openingQuestion ?? "Send a message to try it out, or open Expert Settings to make changes."}</p>
-    <div className="flex flex-wrap gap-2">
-      {openingQuestion && onStartInterview &&
-        <button type="button" className={primary} onClick={onStartInterview}>Let's get started</button>}
-      <button type="button" className={button} onClick={onOpenSettings}>Open Expert Settings</button>
-    </div>
+    {showReplyHint && <p>Send a message to try it out, or open Expert Settings to make changes.</p>}
+    <button type="button" className={button} onClick={onOpenSettings}>Open Expert Settings</button>
   </ExpertReviewCard>;
 }
 

@@ -40,6 +40,8 @@ Provider adapter requests are created only after the Gateway has authenticated t
 
 The web message request may also include a strict, optional `metadata.interface_context` describing whether the owner is in Your Agent or a page, which screen is open, and (when applicable) the page or document name, path, and edit state. The Gateway validates and forwards this as client context to help orient the Agent Loop. It is informational UI state, not authenticated identity, authorization, or proof of project isolation; only the Gateway-derived `auth_context` controls authorization.
 
+The Gateway uses the optional `metadata.expert_opening` flag to record the displayed Expert question alongside the owner's first answer. The Gateway adapter removes the display flag when building the Agent Loop request. The Expert's package supplies the question through [scoped Expert context](gateway.md#current-contract-shape).
+
 ## Verification boundary
 
 Safe Tier A checks are the adapter/config/resolver/provider-activation tests and runtime build. They use unit, mock, or in-process evidence, not live provider compatibility evidence. Any live provider call is Tier C: it needs explicit owner authority, a selected independent profile, sanitized evidence, and bounded resource use. Do not use a BrainDrive Models credential to claim OpenRouter or Ollama evidence, or vice versa.

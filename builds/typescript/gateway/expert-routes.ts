@@ -9,6 +9,7 @@ import { ExpertPortabilityError, inspectExpertFiles, redactExpertReviewFiles } f
 import type { FileRestore } from "../memory/history.js";
 import { ToolExecutionFailure } from "../tool-error.js";
 import { buildExpertCreationPackage, describeExpertDraft, type GatewayExpertService } from "./experts.js";
+import type { GatewayConversationService } from "./conversations.js";
 import { ExpertPageFileError, type GatewayProjectService } from "./projects.js";
 import type { createModelSettingsHistory } from "./model-settings-history.js";
 
@@ -272,7 +273,9 @@ export function expertFileRestoreTool(
 
 export async function registerExpertRoutes(
   app: FastifyInstance,
-  { experts, projects }: { experts: GatewayExpertService; projects: GatewayProjectService },
+  { experts, projects, conversations }: {
+    experts: GatewayExpertService; projects: GatewayProjectService; conversations: GatewayConversationService;
+  },
 ): Promise<void> {
   app.addHook("preHandler", async (request) => {
     authorize(request.authContext, "administration");
@@ -316,9 +319,13 @@ export async function registerExpertRoutes(
       throw new ExpertPackageError("Review the draft before saving it.");
     }
     const localDate = formatCalendarDate(new Date(), request.headers[CLIENT_TIME_ZONE_HEADER]);
+    const conversationId = details.review_token ? (await projects.getProject(id))?.conversation_id : null;
+    const draftConversation = conversationId ? {
+      id: conversationId, countOwnerTurns: () => conversations.countOwnerTurns(conversationId),
+    } : undefined;
     return reply.code(201).send(await experts.create(id, details.name, details.description, details.instructions,
       details.work, details.skills, details.templates, details.review_token ? { token: details.review_token } : undefined,
-      details.references, localDate, details.opening_question));
+      details.references, localDate, details.opening_question, draftConversation));
   });
 
   app.post("/pages/:id/install-review", archiveOptions, async (request) => {

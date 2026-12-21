@@ -24,7 +24,7 @@ import { resolveStarterPackDir } from "../memory/init.js";
 import { resolveMemoryPath } from "../memory/paths.js";
 import { PAGE_JOURNAL_ANCHOR, readPageJournal, restoreJournalAnchor } from "../memory/page-journal.js";
 import { refreshYourPages } from "../memory/your-pages.js";
-import { GatewayProjectService, type GatewayProject } from "./projects.js";
+import { GatewayProjectService, type ExpertDraftConversation, type GatewayProject } from "./projects.js";
 
 const transactionFolder = "preferences/expert-transactions";
 // Exact file-content digests of previously shipped or staged packages.
@@ -475,6 +475,7 @@ export class GatewayExpertService {
     review?: { approval: "guided" } | { token: string }, references?: readonly ExpertTemplateDraft[],
     localDate = formatCalendarDate(),
     openingQuestion?: string,
+    draftConversation?: ExpertDraftConversation,
   ) {
     return this.change(async () => {
       await this.requireBlankPage(pageId);
@@ -492,7 +493,7 @@ export class GatewayExpertService {
         }
         return [file, content];
       });
-      return this.finish(pageId, await this.availableName(name), expert.files, "owner_created", undefined, workFiles);
+      return this.finish(pageId, await this.availableName(name), expert.files, "owner_created", undefined, workFiles, draftConversation);
     });
   }
 
@@ -790,6 +791,7 @@ export class GatewayExpertService {
     acquisitionSource: InstallRecord["acquisition_source"],
     instanceId: string = randomUUID(),
     pageFiles: PageFiles = blankPageFiles,
+    draftConversation?: ExpertDraftConversation,
   ): Promise<GatewayProject> {
     const expert = validateExpertFiles(files);
     const instancePath = resolveMemoryPath(this.memoryRoot, `plugins/${instanceId}`);
@@ -824,7 +826,7 @@ export class GatewayExpertService {
       for (const [fileName, content] of pageFiles) {
         await writeMemoryFileAtomically(path.join(pagePath, fileName), content);
       }
-      completed = await this.projects.completeExpertPage(pageId, instanceId, pageName);
+      completed = await this.projects.completeExpertPage(pageId, instanceId, pageName, draftConversation);
     } catch (error) {
       await this.removeUncommittedInstall(pageId, instanceId);
       await rm(transactionPath, { force: true });

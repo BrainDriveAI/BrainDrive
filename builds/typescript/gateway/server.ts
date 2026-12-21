@@ -941,12 +941,19 @@ export async function buildServer(rootDir = process.cwd()) {
       return;
     }
     const scopedExpertId = activePage?.expert_instance_id ? activePage.id : undefined;
+    const expertSnapshot = scopedExpertId ? experts.chatContext(scopedExpertId).catch(() => undefined) : undefined;
+    const draftSave = activePage?.expert_draft_save;
+    const openingQuestion = body.metadata?.expert_opening === true && !body.retry_failure_id && scopedExpertId &&
+      (isNew || (draftSave?.conversation_id === conversationId
+        ? conversations.countOwnerTurns(conversationId) === draftSave.owner_turns
+        : conversations.awaitsFirstExpertAnswer(conversationId, scopedExpertId)))
+      ? (await expertSnapshot)?.openingQuestion : undefined;
     const retry = body.retry_failure_id
       ? conversations.takeRetry(conversationId, body.retry_failure_id, body.content, scopedExpertId)
       : null;
     const currentUserMessage = body.retry_failure_id
       ? retry?.message
-      : conversations.persistUserMessage(conversationId, body, pageId, isNew);
+      : conversations.persistUserMessage(conversationId, body, pageId, isNew, openingQuestion);
     if (!currentUserMessage) {
       reply.code(409).send({ error: "This message is no longer available to retry. Reopen the conversation to see its current state." });
       return;
@@ -956,20 +963,16 @@ export async function buildServer(rootDir = process.cwd()) {
     }
     const isExpertTurn = activePage?.expert_instance_id !== undefined;
     const isStarterTurn = activePage?.expert_instance_id === null;
-    let expertContext: Awaited<ReturnType<GatewayExpertService["chatContext"]>> | undefined;
+    const expertContext = await expertSnapshot;
     const pageSave = scopedExpertId
       ? new PagePlanSave(runtimeConfig.memory_root, scopedExpertId, currentUserMessage.id,
           (failure) => conversations.recordFailure(conversationId, failure),
           (failureId) => conversations.clearFailure(conversationId, failureId),
           retry?.failure)
       : undefined;
-    if (scopedExpertId) {
-      try {
-        expertContext = await experts.chatContext(scopedExpertId);
-      } catch {
-        reply.code(409).send({ error: "This Expert's package is damaged. Open Page Settings to review it." });
-        return;
-      }
+    if (scopedExpertId && !expertContext) {
+      reply.code(409).send({ error: "This Expert's package is damaged. Open Page Settings to review it." });
+      return;
     }
     let expertContextResultBudget: number | undefined;
     const contextTool = scopedExpertId && expertContext
@@ -4008,7 +4011,7 @@ export async function buildServer(rootDir = process.cwd()) {
     scope.addHook("onRoute", (route) => {
       route.handler = withMemoryWork(route.handler);
     });
-    await registerExpertRoutes(scope, { experts, projects });
+    await registerExpertRoutes(scope, { experts, projects, conversations });
   }, { prefix: "/experts" });
 
   app.get("/projects", async () => experts.listProjectsWithWelcome());

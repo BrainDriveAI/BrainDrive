@@ -15,12 +15,14 @@ import { ToolExecutor } from "../engine/tool-executor.js";
 import { commitMemoryChange, ensureGitReady, historyForPath } from "../git.js";
 import { EXPERT_WELCOME_EXTENSION, newExpertFiles, readExpertArchive, writeExpertArchive } from "../memory/expert-package.js";
 import { DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
+import { MarkdownConversationStore } from "../memory/conversation-store-markdown.js";
 import { initializeMemoryLayout } from "../memory/init.js";
 import { exportMigrationArchive, importMigrationArchive } from "../memory/migration.js";
 import { PAGE_JOURNAL_ANCHOR } from "../memory/page-journal.js";
 import { readYourPages, refreshYourPages } from "../memory/your-pages.js";
 import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { createExpertBuilderContextTool } from "../memory-tools/expert-builder-context.js";
+import { GatewayConversationService } from "./conversations.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
 import { GatewayProjectService, projectFileRevision } from "./projects.js";
@@ -137,7 +139,7 @@ describe("Phase 1 Expert package workflow", () => {
       request.authContext = { permissions: { administration: true, memory_access: true } } as AuthContext;
     });
     try {
-      await registerExpertRoutes(app, { experts, projects });
+      await registerExpertRoutes(app, { experts, projects, conversations: new GatewayConversationService(new MarkdownConversationStore(memoryRoot)) });
       const response = await app.inject({ method: "GET", url: `/pages/${page.id}/settings` });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toMatchObject({ manifest });
@@ -681,7 +683,9 @@ describe("Phase 1 Expert package workflow", () => {
       request.authContext = { permissions: { administration: true, memory_access: true } } as AuthContext;
     });
     try {
-      await app.register(registerExpertRoutes, { prefix: "/experts", experts, projects });
+      await app.register(registerExpertRoutes, {
+        prefix: "/experts", experts, projects, conversations: new GatewayConversationService(new MarkdownConversationStore(memoryRoot)),
+      });
       const response = await app.inject({
         method: "POST", url: `/experts/pages/${page.id}/copy-reference`,
         payload: { path: work, content: "First finding" },
