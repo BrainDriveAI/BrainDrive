@@ -214,10 +214,6 @@ export default function SignupPage({
               </p>
               <LicenseText id="local-license" hidden={!showLicense} />
               <p>
-                Our goal is to make it as easy as possible to use your BrainDrive successfully and securely.
-                Ultimately, you are responsible for what happens with your BrainDrive.
-              </p>
-              <p>
                 If you’re new to open-source software, welcome!{" "}
                 <a
                   href="https://community.braindrive.ai/t/what-it-means-to-own-your-braindrive/391"
