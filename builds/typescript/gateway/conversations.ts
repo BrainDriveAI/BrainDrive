@@ -32,12 +32,14 @@ export class GatewayConversationService {
     }
   }
 
-  persistUserMessage(conversationId: string, request: ClientMessageRequest, pageId: string, isNew: boolean): ConversationMessage {
+  persistUserMessage(conversationId: string, request: ClientMessageRequest, pageId: string, isNew: boolean,
+    openingQuestion?: string): ConversationMessage {
     const message: ConversationMessage = {
       id: crypto.randomUUID(),
       role: "user",
       content: request.content,
       timestamp: new Date().toISOString(),
+      ...(openingQuestion ? { expert_opening_question: openingQuestion } : {}),
     };
 
     if (isNew) {
@@ -57,6 +59,22 @@ export class GatewayConversationService {
       message_id: message.id,
     });
     return message;
+  }
+
+  countOwnerTurns(conversationId: string): number {
+    return this.store.getConversation(conversationId)?.messages.filter(({ role }) => role === "user").length ?? 0;
+  }
+
+  awaitsFirstExpertAnswer(conversationId: string, pageId: string): boolean {
+    const messages = this.store.getConversation(conversationId)?.messages ?? [];
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index]!;
+      if (message.role === "user") return false;
+      if (message.role !== "tool" || parseStoredToolCall(message.content)?.name !== "expert_save_draft") continue;
+      const result = tryParseJson(message.content) as { status?: string; output?: { saved?: boolean; page_id?: string } } | null;
+      if (result?.status === "ok" && result.output?.saved === true && result.output.page_id === pageId) return true;
+    }
+    return false;
   }
 
   takeRetry(conversationId: string, failureId: string, content: string, expertPageId?: string) {
