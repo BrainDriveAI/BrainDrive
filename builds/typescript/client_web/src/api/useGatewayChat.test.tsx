@@ -628,7 +628,7 @@ describe("useGatewayChat", () => {
 
     expect(sendMessageMock).not.toHaveBeenCalled();
     expect(result.current.messages).toEqual([
-      { id: "message-1", role: "user", content: "/skills" },
+      { id: "message-1", role: "user", content: "/skills", localCommand: true },
       {
         id: "message-2",
         role: "assistant",

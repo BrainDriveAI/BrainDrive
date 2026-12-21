@@ -6,7 +6,7 @@ export type PageWorkSave = {
 export type Message = {
   id: string;
   content: string;
-} & ({ role: "user" | "assistant" } | {
+} & ({ role: "user"; openingQuestion?: string; localCommand?: true } | { role: "assistant" } | {
   role: "notice";
   label?: string;
   presentation?: "expert-saved" | "review" | "context-notice";
@@ -14,6 +14,7 @@ export type Message = {
 });
 
 export type ExpertWelcome = { title: string; description: string; opening_question?: string };
+export type ExpertDraftSave = { conversation_id: string; owner_turns: number };
 
 export interface Project {
   id: string;
@@ -22,6 +23,7 @@ export interface Project {
   conversationId: string | null;
   expertInstanceId?: string | null;
   expertWelcome?: ExpertWelcome;
+  expertDraftSave?: ExpertDraftSave;
 }
 
 export interface ProjectFile {

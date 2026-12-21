@@ -11,6 +11,7 @@ const messageRequestSchema = z.object({
     .object({
       client: z.string().min(1).optional(),
       project: z.string().min(1).optional(),
+      expert_opening: z.literal(true).optional(),
       expert_skill_action: z.object({
         page_id: z.uuid(),
         name: z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u).optional(),
@@ -69,7 +70,7 @@ export class OpenAICompatibleGatewayAdapter implements GatewayAdapter {
   }
 
   buildEngineRequest(input: GatewayEngineRequestInput) {
-    const { expert_skill_action: _ownerAction, ...clientContext } = input.clientMetadata ?? {};
+    const { expert_skill_action: _ownerAction, expert_opening: _opening, ...clientContext } = input.clientMetadata ?? {};
     return {
       messages: input.messages,
       metadata: {

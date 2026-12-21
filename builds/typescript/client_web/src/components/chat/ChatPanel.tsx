@@ -11,7 +11,7 @@ import ExpertCreationForm, { type ExpertCreationOptions } from "@/components/exp
 import { isRootAgentProjectId } from "@/lib/rootAgent";
 import { expertSkillAction } from "@/lib/expert-skill-command";
 import { projectDisplayLabel } from "@/components/layout/sidebar-labels";
-import type { ExpertWelcome, Message } from "@/types/ui";
+import type { ExpertDraftSave, ExpertWelcome, Message } from "@/types/ui";
 
 import Composer from "./Composer";
 import ConnectionBanner from "./ConnectionBanner";
@@ -44,6 +44,7 @@ type ChatPanelProps = {
   activeProjectId?: string | null;
   activeProjectName?: string | null;
   expertWelcome?: ExpertWelcome;
+  expertDraftSave?: ExpertDraftSave;
   draftKey?: string | null;
   isEmpty?: boolean;
   onConversationComplete?: (conversationId: string) => void;
@@ -96,7 +97,9 @@ function mapConversationMessages(conversation: ConversationDetail): Message[] {
     if (message.role === "user") {
       expertSavedThisTurn = false;
       turnId = id;
-      return [...notices, { id, role: message.role, content: message.content }];
+      return [...notices, { id, role: message.role, content: message.content,
+        ...(message.expert_opening_question ? { openingQuestion: message.expert_opening_question } : {}),
+      }];
     }
     if (notices.some((notice) => notice.role === "notice" && notice.presentation === "expert-saved")) {
       expertSavedThisTurn = true;
@@ -120,6 +123,20 @@ function mapConversationMessages(conversation: ConversationDetail): Message[] {
 
 function focusReviewHeading(heading: HTMLHeadingElement | null): void {
   heading?.focus();
+}
+
+function isOwnerTurn(message: Message): boolean {
+  return message.role === "user" && !message.localCommand;
+}
+
+function insertExpertSave(messages: Message[], builderTurns: number): Message[] {
+  const firstAnswer = messages.filter(isOwnerTurn)[builderTurns];
+  const index = firstAnswer ? messages.indexOf(firstAnswer) : messages.length;
+  return [
+    ...messages.slice(0, index),
+    { id: "manual-expert-save", role: "notice", presentation: "expert-saved", content: "Your Expert is saved." },
+    ...messages.slice(index),
+  ];
 }
 
 function reviewLabel(toolName: string): string {
@@ -173,6 +190,7 @@ export default function ChatPanel({
   activeProjectId,
   activeProjectName,
   expertWelcome,
+  expertDraftSave,
   draftKey = null,
   isEmpty = false,
   onConversationComplete,
@@ -192,6 +210,7 @@ export default function ChatPanel({
   onSendMessage,
   onOpenSettings
 }: ChatPanelProps) {
+  const [interviewPage, setInterviewPage] = useState<string | null>(null);
   const [mobileComposerHeight, setMobileComposerHeight] = useState(0);
   const [connectionStatus, setConnectionStatus] = useState<
     "connected" | "disconnected" | "reconnecting"
@@ -212,6 +231,7 @@ export default function ChatPanel({
   const pendingExpertSaveReveals = useRef(new Set<string>());
   const desktopInput = useRef<HTMLTextAreaElement | null>(null);
   const mobileInput = useRef<HTMLTextAreaElement | null>(null);
+  const focusedExpertSave = useRef<string | null>(null);
 
   const {
     messages,
@@ -362,11 +382,30 @@ export default function ChatPanel({
   const otherApprovals = pendingApprovals.filter((approval) =>
     approval.toolName !== "expert_save_draft" || (!creation && !expertAlreadySaved));
   const restoringCreation = Boolean(activeConversationId && !lastUserMessage && !historyError && history?.id !== activeConversationId);
-  const showBottomComposer = showComposer && !creation;
-  const shouldShowEmptyState = isEmpty && messages.length === 0 && !isLoading && !hostContent && !manualExpertSaved && !creation;
-  const chatMessages: Message[] = manualExpertSaved
-    ? [{ id: "manual-expert-save", role: "notice", presentation: "expert-saved", content: "Your Expert is saved." }, ...messages]
-    : messages;
+  const builderTurns = expertDraftSave?.conversation_id === activeConversationId
+    ? expertDraftSave.owner_turns : undefined;
+  const restoringDraftHistory = builderTurns !== undefined && messages.length === 0 && !historyError &&
+    (history?.id !== activeConversationId || Boolean(historyMessages?.length));
+  const showBottomComposer = showComposer && !creation && !restoringDraftHistory;
+  const chatMessages = !restoringDraftHistory && (builderTurns !== undefined || manualExpertSaved)
+    ? insertExpertSave(messages, builderTurns ?? 0) : messages;
+  const savedNotice = chatMessages.filter((message) => message.role === "notice" && message.presentation === "expert-saved").at(-1);
+  const awaitingFirstAnswer = savedNotice && !chatMessages.slice(chatMessages.indexOf(savedNotice) + 1).some(isOwnerTurn);
+  const showWelcome = isEmpty && messages.length === 0 && !isLoading && !hostContent && !manualExpertSaved && !creation;
+  const openingQuestion = awaitingFirstAnswer || (showWelcome && activeProjectId && interviewPage === activeProjectId)
+    ? expertWelcome?.opening_question : undefined;
+  const shouldRevealSavedExpert = Boolean(expertPageSaved && activeProjectId && pendingExpertSaveReveals.current.has(activeProjectId));
+  const savedFocusKey = savedNotice && activeProjectId && (shouldRevealSavedExpert || manualExpertSaved)
+    ? `${activeProjectId}:${savedNotice.id}` : null;
+
+  useEffect(() => {
+    const composer = desktopInput.current;
+    if (savedFocusKey && awaitingFirstAnswer && shouldShowConversation && showBottomComposer &&
+        focusedExpertSave.current !== savedFocusKey && composer?.getClientRects().length) {
+      focusedExpertSave.current = savedFocusKey;
+      composer.focus({ preventScroll: true });
+    }
+  }, [savedFocusKey, awaitingFirstAnswer, shouldShowConversation, showBottomComposer]);
 
   function resetErrorPresentation() {
     setHistoryError(null);
@@ -401,7 +440,12 @@ export default function ChatPanel({
       : undefined;
     const metadata = creationContext ? { ...messageMetadata, expert_creation: creationContext }
       : action ? { ...messageMetadata, expert_skill_action: action } : messageMetadata;
-    append(message, { metadata });
+    if (openingQuestion) {
+      append(message, { metadata: { ...metadata, expert_opening: true }, openingQuestion });
+      setInterviewPage(null);
+    } else {
+      append(message, { metadata });
+    }
     return true;
   }
 
@@ -492,12 +536,15 @@ export default function ChatPanel({
 
       <div style={{ flex: '1 1 0%', minHeight: 0, position: 'relative' }}>
         <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
-          {shouldShowConversation ? (shouldShowEmptyState ? (
+          {shouldShowConversation ? (showWelcome && !openingQuestion ? (
             emptyContent ?? <EmptyState
               key={activeProjectId ?? "your-agent"}
               projectId={activeProjectId}
               expertWelcome={expertWelcome}
-              onStartInterview={showBottomComposer ? focusComposer : undefined}
+              onStartInterview={showBottomComposer ? () => {
+                setInterviewPage(activeProjectId ?? null);
+                focusComposer();
+              } : undefined}
               onSuggestionClick={(suggestion) => {
                 if (onSendMessage?.() === false) return;
                 append(suggestion, { metadata: messageMetadata });
@@ -518,15 +565,17 @@ export default function ChatPanel({
                 streaming: isLoading,
               } : undefined}
               onOpenExpertSettings={onOpenExpertSettings}
-              openingQuestion={expertWelcome?.opening_question}
-              onStartInterview={showBottomComposer ? focusComposer : undefined}
-              revealExpertSave={expertPageSaved && activeProjectId && pendingExpertSaveReveals.current.has(activeProjectId)
+              openingQuestion={openingQuestion}
+              revealExpertSave={shouldRevealSavedExpert && activeProjectId
                 ? () => pendingExpertSaveReveals.current.delete(activeProjectId) : undefined}
             >
               {creation ? (
                 <ExpertCreationForm key={activeProjectId} {...creation}
                   onEditedDraftSaved={creation.onEditedDraftSaved && (() => {
-                    if (creation.pageId) stop(creation.pageId);
+                    if (creation.pageId) {
+                      pendingExpertSaveReveals.current.add(creation.pageId);
+                      stop(creation.pageId);
+                    }
                     creation.onEditedDraftSaved?.();
                   })}
                   messages={messages} restoring={restoringCreation} working={isLoading} recovery={errorMessage}
