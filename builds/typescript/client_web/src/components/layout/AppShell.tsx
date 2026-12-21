@@ -606,6 +606,7 @@ export default function AppShell({
               activeProjectId={selectedProjectId}
               activeProjectName={selectedProject?.name ?? null}
               expertWelcome={selectedProject?.expertWelcome}
+              expertDraftSave={selectedProject?.expertDraftSave}
               draftKey={chatDraftKey}
               isEmpty={activeConversationId === null}
               onConversationComplete={handleConversationComplete}
@@ -619,7 +620,6 @@ export default function AppShell({
                 pageId: selectedProject.id,
                 onDraftDirtyChange: setHasUnsavedDocumentChanges,
                 onEditedDraftSaved: () => {
-                  setManuallySavedExperts((pages) => new Set([...pages, selectedProject.id]));
                   refreshProjects();
                   void refreshSelectedProjectFiles().catch(() => {});
                 },

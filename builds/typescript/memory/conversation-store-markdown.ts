@@ -349,6 +349,7 @@ function renderMessageBlock(message: ConversationMessage): string {
       role: message.role,
       timestamp: message.timestamp,
       content: message.content,
+      ...(message.expert_opening_question ? { expert_opening_question: message.expert_opening_question } : {}),
     }),
     "```",
   ].join("\n");
@@ -467,6 +468,7 @@ function parseConversationMessage(payload: unknown): ConversationMessage {
   const role = record.role;
   const content = record.content;
   const timestamp = record.timestamp;
+  const openingQuestion = record.expert_opening_question;
 
   if (typeof id !== "string") {
     throw new Error("Invalid conversation message id");
@@ -489,6 +491,8 @@ function parseConversationMessage(payload: unknown): ConversationMessage {
     role,
     content,
     timestamp,
+    ...(role === "user" && typeof openingQuestion === "string" && openingQuestion.length <= 240 && openingQuestion.trim()
+      ? { expert_opening_question: openingQuestion } : {}),
   };
 }
 
