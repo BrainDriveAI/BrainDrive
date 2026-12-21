@@ -120,6 +120,8 @@ export type ConversationMessage = {
   role: MessageRole;
   content: string;
   timestamp: string;
+  /** Authored Expert prompt displayed before this owner message in the host. */
+  expert_opening_question?: string;
 };
 
 export type ConversationRecord = {
