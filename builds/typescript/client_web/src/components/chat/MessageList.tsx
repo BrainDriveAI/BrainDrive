@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown } from "lucide-react";
 
 import type { Message, PageWorkSave } from "@/types/ui";
@@ -22,12 +22,19 @@ type MessageListProps = {
   };
   onOpenExpertSettings?: () => void;
   openingQuestion?: string;
-  onStartInterview?: () => void;
   revealExpertSave?: () => boolean;
   children?: ReactNode;
 };
 
 type SavedWorkGroup = { id: string; turnId: string; saves: PageWorkSave[] };
+
+function ExpertOpening({ question }: { question: string }) {
+  return (
+    <article aria-label="Expert opening question" className="py-4">
+      <p className="whitespace-pre-wrap break-words text-[15px] leading-7 text-bd-text-primary">{question}</p>
+    </article>
+  );
+}
 
 function groupPageWorkSaves(messages: Message[]): (Message | SavedWorkGroup)[] {
   const items: (Message | SavedWorkGroup)[] = [];
@@ -90,7 +97,6 @@ export default function MessageList({
   conversationScroll,
   onOpenExpertSettings,
   openingQuestion,
-  onStartInterview,
   revealExpertSave,
   children
 }: MessageListProps) {
@@ -104,9 +110,8 @@ export default function MessageList({
   const restoredConversationRef = useRef<string | null>(null);
   const { id: scrollConversationId, positions, ready, streaming } = conversationScroll ?? {};
   const expertSave = messages.filter((message) => message.role === "notice" && message.presentation === "expert-saved").at(-1);
-  const savedIndex = expertSave ? messages.indexOf(expertSave) : -1;
   const expertSaveId = expertSave?.id;
-  const awaitingFirstAnswer = savedIndex >= 0 && !messages.slice(savedIndex + 1).some(({ role }) => role === "user");
+  const hasOpening = Boolean(openingQuestion || messages.some((message) => message.role === "user" && message.openingQuestion));
 
   const updateScrollIndicators = useCallback((container: HTMLDivElement) => {
     const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
@@ -210,8 +215,7 @@ export default function MessageList({
             }
             if (message.presentation === "expert-saved" && onOpenExpertSettings) {
               return <ExpertSavedNotice key={message.id} onOpenSettings={onOpenExpertSettings}
-                openingQuestion={message.id === expertSaveId && awaitingFirstAnswer ? openingQuestion : undefined}
-                onStartInterview={onStartInterview}
+                showReplyHint={!hasOpening}
                 ref={message.id === expertSaveId ? expertSavedRef : undefined} />;
             }
             if (message.presentation) {
@@ -237,18 +241,22 @@ export default function MessageList({
           }
 
           return (
-            <article key={message.id} className="py-4">
-              <div className="flex justify-end">
-                <div className="ml-auto w-fit max-w-[80%] rounded-[24px] bg-bd-bg-tertiary px-5 py-4 text-right">
-                  <div className="whitespace-pre-wrap text-[15px] leading-7 text-bd-text-primary">
-                    {message.content}
+            <Fragment key={message.id}>
+              {message.openingQuestion && <ExpertOpening question={message.openingQuestion} />}
+              <article className="py-4">
+                <div className="flex justify-end">
+                  <div className="ml-auto w-fit max-w-[80%] rounded-[24px] bg-bd-bg-tertiary px-5 py-4 text-right">
+                    <div className="whitespace-pre-wrap text-[15px] leading-7 text-bd-text-primary">
+                      {message.content}
+                    </div>
                   </div>
                 </div>
-              </div>
-            </article>
+              </article>
+            </Fragment>
           );
         })}
 
+        {openingQuestion && <ExpertOpening question={openingQuestion} />}
         {isTyping && <TypingIndicator statusText={typingStatus} />}
 
         {children}

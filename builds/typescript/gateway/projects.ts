@@ -4,7 +4,7 @@ import { cp, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "
 import { existsSync } from "node:fs";
 
 import { historyForPath, readFileAtCommit, withWorkFileLock, WorkFileConflictError } from "../git.js";
-import { writeMemoryFileAtomically } from "../memory/expert-setup.js";
+import { expertDraftSaveSchema, writeMemoryFileAtomically, type ExpertDraftSave } from "../memory/expert-setup.js";
 import { scaffoldProjectFiles } from "../memory/init.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../memory/paths.js";
 import { applyFileRestore, prepareFileRestore, type FileRestore } from "../memory/history.js";
@@ -20,6 +20,11 @@ import {
   isRootAgentProjectId,
 } from "../memory/root-agent.js";
 
+export type ExpertDraftConversation = {
+  id: string;
+  countOwnerTurns: () => number;
+};
+
 export type GatewayProject = {
   id: string;
   name: string;
@@ -27,6 +32,7 @@ export type GatewayProject = {
   conversation_id: string | null;
   default_skill_ids: string[];
   expert_instance_id?: string | null;
+  expert_draft_save?: ExpertDraftSave;
 };
 
 export class ExpertPageFileError extends Error {
@@ -133,7 +139,9 @@ export class GatewayProjectService {
     });
   }
 
-  async completeExpertPage(pageId: string, instanceId: string, reviewedName: string): Promise<GatewayProject> {
+  async completeExpertPage(
+    pageId: string, instanceId: string, reviewedName: string, draftConversation?: ExpertDraftConversation,
+  ): Promise<GatewayProject> {
     return this.changeProjects(async () => {
       const projects = await this.readProjects();
       const index = projects.findIndex((project) => project.id === pageId);
@@ -144,7 +152,17 @@ export class GatewayProjectService {
       if (projects.some((project) => isActivePage(project) && project.id !== pageId && project.name.toLowerCase() === reviewedName.toLowerCase())) {
         throw new Error("That page name is now in use. Review the Expert again.");
       }
-      const completed = { ...page, name: reviewedName, expert_instance_id: instanceId };
+      if (draftConversation && page.conversation_id !== draftConversation.id) {
+        throw new ExpertPageFileError(409, "The draft conversation changed. Reopen the draft and try again.");
+      }
+      const draftSave = draftConversation && {
+        conversation_id: draftConversation.id,
+        owner_turns: draftConversation.countOwnerTurns(),
+      };
+      const completed = {
+        ...page, name: reviewedName, expert_instance_id: instanceId,
+        ...(draftSave ? { expert_draft_save: draftSave } : {}),
+      };
       projects[index] = completed;
       await this.writeProjects(projects);
       await refreshYourPages(this.memoryRoot);
@@ -710,6 +728,7 @@ function parseProjectRecord(value: unknown): GatewayProject | null {
   const icon = record.icon;
   const conversationId = record.conversation_id;
   const defaultSkillIds = record.default_skill_ids;
+  const draftSave = expertDraftSaveSchema.safeParse(record.expert_draft_save);
 
   if (typeof id !== "string" || id.trim().length === 0) {
     return null;
@@ -740,6 +759,7 @@ function parseProjectRecord(value: unknown): GatewayProject | null {
       /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(record.expert_instance_id))
       ? { expert_instance_id: record.expert_instance_id }
       : {}),
+    ...(draftSave.success ? { expert_draft_save: draftSave.data } : {}),
     default_skill_ids: Array.isArray(defaultSkillIds)
       ? dedupeStrings(defaultSkillIds.filter((entry): entry is string => typeof entry === "string"))
       : [],
