@@ -70,7 +70,7 @@ describe("AuthFlow", () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByText("Setup Your Login")).toBeInTheDocument();
+    expect(await screen.findByText("Set up your login")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create account" })).toBeInTheDocument();
   });
 
@@ -92,9 +92,9 @@ describe("AuthFlow", () => {
 
       expect(await screen.findByRole("alert")).toHaveTextContent(startupError);
       expect(screen.queryByText("Welcome back to your BrainDrive.")).not.toBeInTheDocument();
-      expect(screen.queryByText("Setup Your Login")).not.toBeInTheDocument();
+      expect(screen.queryByText("Set up your login")).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Retry" }));
-      expect(await screen.findByText("Setup Your Login")).toBeInTheDocument();
+      expect(await screen.findByText("Set up your login")).toBeInTheDocument();
       expect(invokeMock).toHaveBeenNthCalledWith(3, "restart_runtime");
       expect(fetchBootstrapStatusMock).toHaveBeenCalledTimes(2);
     } finally {
@@ -158,7 +158,7 @@ describe("AuthFlow", () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByText("Setup Your Login")).toBeInTheDocument();
+    expect(await screen.findByText("Set up your login")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create account" })).toBeInTheDocument();
   });
 
@@ -179,7 +179,10 @@ describe("AuthFlow", () => {
     await user.type(screen.getByLabelText("Password"), "password123");
     await user.type(screen.getByLabelText("Confirm password"), "password123");
     const createAccount = screen.getByRole("button", { name: "Create account" });
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    const ownership = screen.getByRole("checkbox", { name: "I understand that I own and am responsible for my BrainDrive." });
+    expect(ownership).toBeRequired();
+    expect(ownership).not.toBeChecked();
+    await user.click(ownership);
     expect(screen.queryByText(/BrainDrive Terms|No data leaves/i)).not.toBeInTheDocument();
     expect(screen.getByText("Your BrainDrive is yours.")).toBeInTheDocument();
     expect(createAccount).toBeDisabled();
@@ -196,13 +199,18 @@ describe("AuthFlow", () => {
     });
   });
 
-  it("lets a local owner read the complete bundled license without accepting it", async () => {
+  it("requires only the local ownership acknowledgment, with an optional offline license and forum guide", async () => {
     const user = userEvent.setup();
     fetchBootstrapStatusMock.mockResolvedValue({ account_initialized: false, mode: "local" });
     render(<MemoryRouter><AuthFlow mode="local" onAuthenticated={() => {}} /></MemoryRouter>);
-    const summary = await screen.findByText("Read the MIT License");
-    await user.click(summary);
-    const license = summary.closest("details")?.querySelector("pre");
+    const toggle = await screen.findByRole("button", { name: "Read the MIT License" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const guide = screen.getByRole("link", { name: "Start here" });
+    expect(guide).toHaveAttribute("href", "https://community.braindrive.ai/t/what-it-means-to-own-your-braindrive/391");
+    expect(guide).toHaveAttribute("target", "_blank");
+    expect(guide).toHaveAttribute("rel", "noopener noreferrer");
+    await user.click(toggle);
+    const license = document.getElementById(toggle.getAttribute("aria-controls")!);
     expect(license).toBeVisible();
     expect(license?.textContent?.replace(/\r\n/g, "\n")).toBe(
       readFileSync("../../../LICENSE", "utf8").replace(/\r\n/g, "\n")
@@ -210,7 +218,19 @@ describe("AuthFlow", () => {
     await user.type(screen.getByLabelText("Username"), "owner");
     await user.type(screen.getByLabelText("Password"), "password123");
     await user.type(screen.getByLabelText("Confirm password"), "password123");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
+    const submit = screen.getByRole("button", { name: "Create account" });
+    const ownership = screen.getByRole("checkbox", { name: /I understand that I own/ });
+    expect(submit).toBeDisabled();
+    await user.keyboard("{Enter}");
+    expect(signupMock).not.toHaveBeenCalled();
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(ownership);
+    expect(submit).toBeEnabled();
+    await user.click(ownership);
+    expect(submit).toBeDisabled();
+    await user.click(ownership);
+    await user.click(submit);
     expect(signupMock).toHaveBeenCalledWith({ identifier: "owner", password: "password123" });
   });
 
@@ -221,6 +241,7 @@ describe("AuthFlow", () => {
     await user.type(screen.getByLabelText("Password"), "password123");
     await user.type(screen.getByLabelText("Confirm password"), "password123");
     expect(screen.queryByText("Your BrainDrive is yours.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Start here" })).not.toBeInTheDocument();
     const submit = screen.getByRole("button", { name: "Create account" });
     expect(submit).toBeDisabled();
     await user.click(screen.getByRole("checkbox", { name: /I agree to the BrainDrive Terms/i }));
