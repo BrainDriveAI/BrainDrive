@@ -209,7 +209,7 @@ describe("AuthFlow", () => {
     expect(guide).toHaveAttribute("href", "https://community.braindrive.ai/t/what-it-means-to-own-your-braindrive/391");
     const notice = screen.getByRole("region", { name: "Your BrainDrive is yours." });
     expect(notice).toHaveTextContent("BrainDrive is free, MIT-licensed software you own and control.");
-    expect(notice).not.toContainElement(guide);
+    expect(notice).toContainElement(guide);
     expect(screen.getByText(/New to open source software/)).toContainElement(guide);
     expect(guide).toHaveAttribute("target", "_blank");
     expect(guide).toHaveAttribute("rel", "noopener noreferrer");

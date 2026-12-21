@@ -191,41 +191,39 @@ export default function SignupPage({
           </div>
 
           {mode === "local" ? (
-            <>
-              <section
-                aria-labelledby="ownership-title"
-                className="space-y-2.5 rounded-xl border border-bd-border bg-bd-bg-secondary px-4 py-4 text-[15px] leading-[1.4] text-bd-text-primary"
-              >
-                <h2 id="ownership-title" className="font-heading text-base font-semibold text-bd-text-heading">
-                  Your BrainDrive is yours.
-                </h2>
-                <p>
-                  BrainDrive is free,{" "}
-                  <button
-                    type="button"
-                    aria-label="Read the MIT License"
-                    aria-expanded={showLicense}
-                    aria-controls="local-license"
-                    onClick={() => setShowLicense(!showLicense)}
-                    className="cursor-pointer text-bd-amber underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-bd-amber"
-                  >
-                    MIT-licensed
-                  </button>
-                  {" "}software you own and control.
-                </p>
-                <LicenseText id="local-license" hidden={!showLicense} />
-                <label className="flex cursor-pointer items-start gap-3 border-t border-bd-border pt-3 text-bd-text-heading">
-                  <input
-                    type="checkbox"
-                    checked={acknowledgedOwnership}
-                    onChange={(event) => setAcknowledgedOwnership(event.target.checked)}
-                    required
-                    className="mt-0.5 size-4 shrink-0 cursor-pointer accent-bd-amber focus-visible:outline-2 focus-visible:outline-bd-amber"
-                  />
-                  <span className="text-balance">I understand that I own and am responsible for my BrainDrive.</span>
-                </label>
-              </section>
-              <p className="text-center text-sm text-bd-text-secondary">
+            <section
+              aria-labelledby="ownership-title"
+              className="space-y-2.5 rounded-xl border border-bd-border bg-bd-bg-secondary px-4 py-4 text-[15px] leading-[1.4] text-bd-text-primary"
+            >
+              <h2 id="ownership-title" className="font-heading text-base font-semibold text-bd-text-heading">
+                Your BrainDrive is yours.
+              </h2>
+              <p>
+                BrainDrive is free,{" "}
+                <button
+                  type="button"
+                  aria-label="Read the MIT License"
+                  aria-expanded={showLicense}
+                  aria-controls="local-license"
+                  onClick={() => setShowLicense(!showLicense)}
+                  className="cursor-pointer text-bd-amber underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-bd-amber"
+                >
+                  MIT-licensed
+                </button>
+                {" "}software you own and control.
+              </p>
+              <LicenseText id="local-license" hidden={!showLicense} />
+              <label className="flex cursor-pointer items-start gap-3 border-t border-bd-border pt-3 text-bd-text-heading">
+                <input
+                  type="checkbox"
+                  checked={acknowledgedOwnership}
+                  onChange={(event) => setAcknowledgedOwnership(event.target.checked)}
+                  required
+                  className="mt-0.5 size-4 shrink-0 cursor-pointer accent-bd-amber focus-visible:outline-2 focus-visible:outline-bd-amber"
+                />
+                <span className="text-balance">I understand that I own and am responsible for my BrainDrive.</span>
+              </label>
+              <p className="pl-7 text-sm text-bd-text-secondary">
                 New to open source software?{" "}
                 <a
                   href="https://community.braindrive.ai/t/what-it-means-to-own-your-braindrive/391"
@@ -236,7 +234,7 @@ export default function SignupPage({
                   Start here
                 </a>.
               </p>
-            </>
+            </section>
           ) : (
             <div className="flex items-start gap-2 text-sm text-bd-text-secondary">
               <input
