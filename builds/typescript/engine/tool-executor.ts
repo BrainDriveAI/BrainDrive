@@ -57,7 +57,9 @@ export class ToolExecutor {
   private discoveryTool(): ToolDefinition {
     return {
       name: DISCOVERY_TOOL,
-      description: "Find a tool by name or purpose with query, then load one matching tool using name. The loaded tool is available on the next call.",
+      description: this.alwaysSend?.size === 1
+        ? "Only discovery is loaded at the start of each turn. First load the reader for current instructions using name, then call it. Use query to search when you don't know a tool's exact name. Loading a tool does not run it."
+        : "Find a tool by name or purpose with query, then load one matching tool using name. The loaded tool is available on the next call.",
       readOnly: true,
       requiresApproval: false,
       inputSchema: {
@@ -83,15 +85,37 @@ export class ToolExecutor {
           throw new ToolExecutionFailure("invalid_input", "Provide a short tool search query.");
         }
         const words = input.query.toLowerCase().trim().split(/\s+/u);
-        const matches = [...this.registry.values()].filter((tool) => {
+        const deferred = [...this.registry.values()].filter((tool) => !this.isLoaded(tool.name));
+        const matches = deferred.filter((tool) => {
           const text = `${tool.name} ${tool.description}`.toLowerCase();
-          return !this.isLoaded(tool.name) && words.every((word) => text.includes(word));
+          return words.every((word) => text.includes(word));
         });
-        return { matches: await Promise.all(matches.slice(0, 8).map(async (tool) => ({
-          name: tool.name,
-          description: tool.description.slice(0, 240),
-          authorization: await permitted(tool) ? "available" : "not_permitted",
-        }))) };
+        if (!matches.length && deferred.length) {
+          // A catalog search cannot tell whether the requested data exists.
+          return {
+            matches: [],
+            hint: "Search covers tool names and descriptions only. Load a suitable tool by exact name to look up current data.",
+            alternatives: await Promise.all(deferred.slice(0, 24).map(async (tool) => ({
+              name: tool.name,
+              authorization: await permitted(tool) ? "available" : "not_permitted",
+            }))),
+          };
+        }
+        const results = await Promise.all(matches.slice(0, 8).map(async (tool) => {
+          const allowed = await permitted(tool);
+          return {
+            name: tool.name,
+            description: tool.description.slice(0, 240),
+            authorization: allowed ? "available" : "not_permitted",
+            ...(allowed ? { load: { name: tool.name } } : {}),
+          };
+        }));
+        return {
+          matches: results,
+          ...(results.some((result) => result.load) ? {
+            hint: "Search has not loaded any tools. Call tool_discover with the chosen match's load object, then call the loaded tool.",
+          } : {}),
+        };
       },
     };
   }

@@ -773,7 +773,7 @@ describe("Phase 1 Expert package workflow", () => {
       return experts.install(pageId, archive, "forum", review.review_token);
     };
     const installed = await install(page.id, "planner", ["weekly-review", "choose-priorities"]);
-    await install(otherPage.id, "other-planner", ["monthly-review"]);
+    await install(otherPage.id, "other-planner", ["monthly-review", "weekly-review"]);
 
     const tool = createExpertSkillTool(() => experts.settings(page.id));
     const auth = { permissions: { tool_access: true, memory_access: true } } as AuthContext;
@@ -788,9 +788,18 @@ describe("Phase 1 Expert package workflow", () => {
     } });
     const settings = await experts.settings(page.id);
     const availableSkills = settings.skills.filter(({ path }) => path !== settings.instructions_path).map(({ name }) => name);
-    for (const name of ["monthly-review", "planner", "missing-skill"]) {
+    for (const name of ["Weekly Review.", "weekly_review", "Weekly   Review", "Weekly — Review"]) {
+      expect(await resolve(name)).toEqual(await resolve("weekly-review"));
+    }
+    for (const name of ["monthly-review", "planner", "missing-skill", "weekly", "weekly-review-extra", "weekly/review", "!!!"]) {
       expect(await resolve(name)).toEqual({ status: "ok", output: { status: "unavailable", name, available_skills: availableSkills } });
     }
+    // An old chat can still mention this name after the owner removes it.
+    const current = await experts.editorSettings(page.id);
+    await experts.removeSkill(page.id, "weekly-review", current.package_revision);
+    expect(await resolve("Weekly Review")).toMatchObject({ status: "ok", output: {
+      status: "unavailable", available_skills: ["choose-priorities"],
+    } });
     expect(executor.listTools({ ...auth, permissions: { ...auth.permissions, memory_access: false } })).toEqual([]);
     expect(await executor.execute(auth, { ...context, paaAuthContext: undefined }, tool.name, { name: "weekly-review" }))
       .toMatchObject({ status: "error", output: { code: "auth_unavailable" } });
@@ -1123,7 +1132,8 @@ describe("Phase 1 Expert package workflow", () => {
       let resultBudget = 0;
       const tool = createExpertContextTool(id, snapshot, (compact) => experts.sharedGuidance(compact),
         { resultBudget: () => resultBudget, readPageWorkSection: (heading) => experts.pageWorkGuidance(heading) });
-      const executor = new ToolExecutor([tool], { alwaysSend: [tool.name] });
+      const resolver = createExpertSkillTool(() => experts.settings(id));
+      const executor = new ToolExecutor([tool, resolver], { alwaysSend: [tool.name, resolver.name] });
       const beforeTool = estimateMessagesTokens(messages) + estimateContextOverhead(executor.listTools(auth));
       const reservedForToolCall = 768;
       resultBudget = promptBudget - beforeTool - reservedForToolCall;
@@ -1205,9 +1215,33 @@ describe("Phase 1 Expert package workflow", () => {
     await writeFile(journalFile, template + "\n## 2026-12-06 - Malformed entry\n");
     expect(await executor.execute(auth, context, tool.name, { include: ["recent_journal"] }))
       .toMatchObject({ status: "ok", output: { files: [{ kind: "recent_journal", path: journalPath, journal_status: "needs_repair" }] } });
-    expect(await executor.execute(auth, context, "tool_discover", { query: "expert_skill" }))
-      .toMatchObject({ status: "ok", output: { matches: [{ name: extra.name, authorization: "available" }] } });
-    expect(await executor.execute(auth, context, "tool_discover", { name: extra.name }))
+    expect(await executor.execute(auth, { ...context, paaAuthContext: revoked }, "tool_discover", { name: extra.name }))
+      .toMatchObject({ status: "denied", output: { code: "not_permitted" } });
+    expect(executor.getTool(extra.name)).toBeUndefined();
+    const restricted = { ...auth, permissions: { ...auth.permissions, memory_access: false } };
+    const denied = await executor.execute(restricted, { ...context, auth: restricted }, "tool_discover", { query: "not a tool name" });
+    expect(denied).toMatchObject({ status: "ok", output: {
+      matches: [], alternatives: [{ name: extra.name, authorization: "not_permitted" }],
+    } });
+    const miss = await executor.execute(auth, context, "tool_discover", { query: "not a tool name" });
+    expect(miss).toMatchObject({ status: "ok", output: {
+      matches: [], alternatives: [{ name: extra.name, authorization: "available" }],
+    } });
+    expect(executor.getTool(extra.name)).toBeUndefined();
+    const query = { query: "expert_skill" };
+    const blocked = await executor.execute(restricted, { ...context, auth: restricted }, "tool_discover", query);
+    expect(blocked).toMatchObject({ status: "ok", output: { matches: [{ name: extra.name, authorization: "not_permitted" }] } });
+    expect(blocked.output).not.toHaveProperty("matches.0.load");
+    const search = await executor.execute(auth, context, "tool_discover", query);
+    expect(search).toMatchObject({ status: "ok", output: {
+      matches: [{ name: extra.name, authorization: "available", load: { name: extra.name } }],
+    } });
+    expect(executor.getTool(extra.name)).toBeUndefined();
+    const { load } = (search.output as { matches: [{ load: { name: string } }] }).matches[0];
+    expect(await executor.execute(auth, { ...context, paaAuthContext: revoked }, "tool_discover", load))
+      .toMatchObject({ status: "denied" });
+    expect(executor.getTool(extra.name)).toBeUndefined();
+    expect(await executor.execute(auth, context, "tool_discover", load))
       .toEqual({ status: "ok", output: { name: extra.name, status: "loaded" } });
     expect(executor.listTools(auth).map(({ name }) => name)).toEqual([tool.name, extra.name, "tool_discover"]);
   });

@@ -11,7 +11,7 @@ import { ExpertPortabilityError, inspectExpertFiles, redactExpertReviewFiles, re
 import { prepareExpertExport, type ExpertExportOptions } from "../memory/expert-export.js";
 import {
   ExpertPackageError, ExpertPackageLimitError, InvalidExpertDeclarationError, MissingExpertDeclarationError,
-  expertResourcePaths, expertTemplatePath, newExpertFiles, newExpertSkillFiles,
+  expertNameId, expertResourcePaths, expertTemplatePath, newExpertFiles, newExpertSkillFiles,
   readExpertArchive, readExpertDirectory, readExpertMetadata, readExpertTemplate,
   updateExpertWelcome, validateExpertFiles, writeExpertArchive,
   type ExpertFile, type ExpertPackage, type ExpertPackageDocument, type ExpertSkillDraft, type ExpertWelcome,
@@ -191,8 +191,7 @@ function requireUuid(value: string): void {
 }
 
 function slug(name: string): string {
-  const id = name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/gu, "-")
-    .slice(0, 64).replace(/^-+|-+$/gu, "");
+  const id = expertNameId(name, 64);
   if (!id) {
     throw new ExpertPackageError("Give your Expert a name with a letter or number.");
   }

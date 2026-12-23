@@ -32,7 +32,7 @@ beforeEach(async () => {
   await writeFile(path.join(root, "config.json"), JSON.stringify({
     memory_root: memory, auth_mode: "local", provider_adapter: "openai-compatible",
     tool_sources: ["builtin/page-work-tools"],
-    default_always_send_tools: ["memory_save_first_plan", "memory_update_page_work", "memory_append_page_journal"],
+    default_always_send_tools: JSON.parse(await readFile(path.join(runtimeRoot, "config.json"), "utf8")).default_always_send_tools,
   }));
   await writeFile(path.join(root, "adapters", "openai-compatible.json"), JSON.stringify({
     provider_id: "fixture", base_url: "https://fixture.test/v1", model: "scripted",
@@ -199,6 +199,204 @@ function errorEvent(body: string): { conversation_id: string; failure: Conversat
   expect(event).not.toBeNull();
   return JSON.parse(event![1]!);
 }
+
+describe("Owner-selected tool visibility", () => {
+  async function choose(names: string[]) {
+    const file = path.join(root, "owner-memory", "preferences", "default.json");
+    const previous = JSON.parse(await readFile(file, "utf8"));
+    await writeFile(file, JSON.stringify({ ...previous, always_send_tools: names }));
+  }
+
+  function names(provider: ReturnType<typeof modelSequence>, index = 0) {
+    const body = JSON.parse(String(provider.mock.calls[index]?.[1]?.body));
+    return body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort();
+  }
+
+  it("uses the shipped Expert defaults until the owner replaces them, including with an empty list", async () => {
+    const provider = modelSequence(...Array.from({ length: 3 }, () => modelResponse({ content: "OK" })));
+    const first = await chat();
+    const id = first.headers["x-conversation-id"] as string;
+    expect(names(provider)).toEqual(expect.arrayContaining([
+      "memory_read_expert_context", "memory_resolve_expert_skill", "memory_recall_conversation", "tool_discover",
+    ]));
+    await choose(["memory_resolve_expert_skill"]);
+    expect((await chat(id)).body).toContain("event: done");
+    expect(names(provider, 1)).toEqual(["memory_resolve_expert_skill", "tool_discover"]);
+    await choose([]);
+    expect((await chat(id)).body).toContain("event: done");
+    expect(names(provider, 2)).toEqual(["tool_discover"]);
+    const discovery = (index: number) => {
+      const body = JSON.parse(String(provider.mock.calls[index]?.[1]?.body));
+      return body.tools.find((tool: { function: { name: string } }) => tool.function.name === "tool_discover").function.description;
+    };
+    expect(discovery(1)).toEqual(discovery(0));
+    expect(discovery(0)).not.toContain("Only discovery");
+    expect(discovery(2)).toContain("Only discovery");
+    expect(discovery(2)).toContain("current instructions");
+  });
+
+  it("identifies the deferred page reader without exposing it or directing the model to a generic file read", async () => {
+    const reader = "memory_read_expert_context";
+    const provider = modelSequence(
+      modelWrite("load", "tool_discover", { name: reader }),
+      modelWrite("read", reader, { include: ["root"] }),
+      modelResponse({ content: "Checked." }),
+      modelResponse({ content: "Checked again." }),
+      modelResponse({ content: "Done." }),
+    );
+    const request = (index: number) => JSON.parse(String(provider.mock.calls[index]?.[1]?.body));
+    await choose([]);
+    const first = await chat();
+    const id = first.headers["x-conversation-id"] as string;
+    expect(first.body).toContain("event: done");
+    expect(names(provider)).toEqual(["tool_discover"]);
+    expect(names(provider, 1)).toEqual([reader, "tool_discover"]);
+    const result = JSON.parse(request(2).messages.at(-1).content);
+    expect(result.output.primary_instructions.content).toBeTruthy();
+
+    await choose(["memory_recall_conversation"]);
+    await chat(id);
+    expect(names(provider, 3)).toEqual(["memory_recall_conversation", "tool_discover"]);
+    for (const index of [0, 3]) {
+      const messages = request(index).messages;
+      expect(messages[0].content).toContain(JSON.stringify({ name: reader }));
+      expect(messages[0].content).not.toContain("Use memory_read for root");
+      expect(messages.at(-1).content).toBe(initialRequest);
+    }
+
+    await choose([reader]);
+    await chat(id);
+    expect(names(provider, 4)).toEqual([reader, "tool_discover"]);
+    expect(request(4).messages[0].content).not.toContain(JSON.stringify({ name: reader }));
+  });
+
+  it("respects a custom installation default and keeps an owner override across restart", async () => {
+    await app.close();
+    const configFile = path.join(root, "config.json");
+    const config = JSON.parse(await readFile(configFile, "utf8"));
+    await writeFile(configFile, JSON.stringify({ ...config, default_always_send_tools: ["memory_read_expert_context"] }));
+    app = (await buildServer(root)).app;
+    const provider = modelSequence(modelResponse({ content: "OK" }), modelResponse({ content: "OK" }));
+    await chat();
+    expect(names(provider)).toEqual(["memory_read_expert_context", "tool_discover"]);
+    await choose([]);
+    await app.close();
+    app = (await buildServer(root)).app;
+    await chat();
+    expect(names(provider, 1)).toEqual(["tool_discover"]);
+  });
+
+  it("discovers and uses a deferred resolver without changing the next turn's tools", async () => {
+    await choose(["memory_update_page_work"]);
+    const resolver = "memory_resolve_expert_skill";
+    const provider = modelSequence(
+      modelWrite("search", "tool_discover", { query: resolver }),
+      modelWrite("load", "tool_discover", { name: resolver }),
+      modelWrite("lookup", resolver, { name: "Unknown task" }),
+      modelResponse({ content: "Checked." }), modelResponse({ content: "OK" }),
+    );
+    const first = await chat();
+    expect(first.body).toContain("event: done");
+    const selected = ["memory_update_page_work", "tool_discover"];
+    expect(names(provider)).toEqual(selected);
+    expect(names(provider, 1)).toEqual(selected);
+    expect(names(provider, 2)).toEqual([...selected, resolver].sort());
+    const body = JSON.parse(String(provider.mock.calls[3]?.[1]?.body));
+    expect(JSON.parse(body.messages.at(-1).content)).toMatchObject({ status: "ok", output: { status: "unavailable" } });
+    await chat(first.headers["x-conversation-id"] as string);
+    expect(names(provider, 4)).toEqual(selected);
+    const prefs = await readFile(path.join(root, "owner-memory", "preferences", "default.json"), "utf8");
+    expect(JSON.parse(prefs).always_send_tools).toEqual(["memory_update_page_work"]);
+  });
+});
+
+describe("Expert Settings changes in an existing conversation", () => {
+  const url = () => `/experts/pages/${pageId}`;
+  async function readTurn(callId: string, content: string, conversationId?: string) {
+    const provider = modelSequence(
+      modelWrite(callId, "memory_read_expert_context", { include: ["root"] }),
+      modelResponse({ content: "Checked." }),
+    );
+    const result = await app.inject({
+      method: "POST", url: "/message",
+      headers: { ...headers, ...(conversationId ? { "x-conversation-id": conversationId } : {}) },
+      payload: { content, metadata: { project: pageId } },
+    });
+    expect(result.body).toContain("event: done");
+    const request = (index: number) => JSON.parse(String(provider.mock.calls[index]?.[1]?.body)) as {
+      messages: { content: string; tool_call_id?: string }[];
+      tools: { function: { name: string } }[];
+    };
+    const initial = request(0).messages;
+    expect(request(0).tools.map(({ function: tool }) => tool.name)).toEqual(expect.arrayContaining([
+      "memory_read_expert_context", "memory_resolve_expert_skill",
+    ]));
+    expect(initial.at(-1)?.content).toBe(content);
+    expect(initial[0]?.content).toContain("call memory_read_expert_context first");
+    expect(initial[0]?.content).not.toMatch(/BAKERY|hours-check/);
+    const tool = request(1).messages.find((message) => message.tool_call_id === callId);
+    const output = JSON.parse(tool!.content).output;
+    return { id: result.headers["x-conversation-id"] as string, output };
+  }
+
+  beforeEach(async () => {
+    const page = await app.inject({ method: "POST", url: "/experts/pages", headers });
+    pageId = page.json().id;
+    const draft = { name: "Bakery", description: "Plan bakery work.", instructions: "Use project code BAKERY-10." };
+    const review = await app.inject({ method: "POST", url: url() + "/create-review", headers, payload: draft });
+    const created = await app.inject({
+      method: "POST", url: url() + "/create", headers, payload: { ...draft, review_token: review.json().review_token },
+    });
+    expect(created.statusCode).toBe(201);
+  });
+
+  it("reads the saved instructions after restart and stops before dispatch if the file is lost", async () => {
+    const { id, output } = await readTurn("initial", "What is the code?");
+    expect(output.primary_instructions.content).toContain("BAKERY-10");
+    const settings = (await app.inject({ method: "GET", url: url() + "/settings", headers })).json();
+    const file = { path: settings.instructions_path, content: output.primary_instructions.content.replace("BAKERY-10", "BAKERY-20") };
+    const review = await app.inject({
+      method: "POST", url: url() + "/instruction-review", headers,
+      payload: { ...file, instructions_revision: settings.instructions_revision },
+    });
+    expect(review.statusCode).toBe(200);
+    const pending = await readTurn("pending", "Check the code.", id);
+    expect(pending.output.primary_instructions.content).toContain("BAKERY-10");
+    const saved = await app.inject({
+      method: "PUT", url: url() + "/file", headers, payload: { ...file, review_token: review.json().review_token },
+    });
+    expect(saved.statusCode).toBeLessThan(300);
+    await app.close();
+    app = (await buildServer(root)).app;
+    const refreshed = await readTurn("edited", "What's the code now?", id);
+    expect(refreshed.id).toBe(id);
+    expect(refreshed.output.primary_instructions.content).toBe(file.content);
+    await rm(path.join(root, "owner-memory", output.primary_instructions.path));
+    const provider = modelSequence();
+    const damaged = await chat(id);
+    expect(damaged.statusCode).toBe(409);
+    expect(damaged.json().error).toContain("Page Settings");
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it("shows a skill added between turns without an instruction edit or an explicit refresh", async () => {
+    const { id, output } = await readTurn("before", "Help me plan a sign.");
+    expect(output.skills).toEqual([]);
+    const settings = await app.inject({ method: "GET", url: url() + "/settings", headers });
+    const saved = await app.inject({
+      method: "POST", url: url() + "/skills", headers,
+      payload: { name: "Hours Check", description: "Verify hours.", instructions: "Check the closing time.",
+        package_revision: settings.json().package_revision },
+    });
+    expect(saved.statusCode).toBeLessThan(300);
+    const refreshed = await readTurn("added", "Run Hours Check. We open at 8 AM.", id);
+    expect(refreshed.id).toBe(id);
+    expect(refreshed.output.primary_instructions).toEqual(output.primary_instructions);
+    expect(refreshed.output.skills).toEqual([{
+      name: "hours-check", description: "Verify hours.", path: output.package_root + "/skills/hours-check/SKILL.md",
+    }]);
+  });
+});
 
 describe("Expert corrections", () => {
   const correct = (content: string) => app.inject({
