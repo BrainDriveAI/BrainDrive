@@ -235,6 +235,41 @@ describe("Owner-selected tool visibility", () => {
     expect(discovery(2)).toContain("current instructions");
   });
 
+  it("identifies the deferred page reader without exposing it or directing the model to a generic file read", async () => {
+    const reader = "memory_read_expert_context";
+    const provider = modelSequence(
+      modelWrite("load", "tool_discover", { name: reader }),
+      modelWrite("read", reader, { include: ["root"] }),
+      modelResponse({ content: "Checked." }),
+      modelResponse({ content: "Checked again." }),
+      modelResponse({ content: "Done." }),
+    );
+    const request = (index: number) => JSON.parse(String(provider.mock.calls[index]?.[1]?.body));
+    await choose([]);
+    const first = await chat();
+    const id = first.headers["x-conversation-id"] as string;
+    expect(first.body).toContain("event: done");
+    expect(names(provider)).toEqual(["tool_discover"]);
+    expect(names(provider, 1)).toEqual([reader, "tool_discover"]);
+    const result = JSON.parse(request(2).messages.at(-1).content);
+    expect(result.output.primary_instructions.content).toBeTruthy();
+
+    await choose(["memory_recall_conversation"]);
+    await chat(id);
+    expect(names(provider, 3)).toEqual(["memory_recall_conversation", "tool_discover"]);
+    for (const index of [0, 3]) {
+      const messages = request(index).messages;
+      expect(messages[0].content).toContain(JSON.stringify({ name: reader }));
+      expect(messages[0].content).not.toContain("Use memory_read for root");
+      expect(messages.at(-1).content).toBe(initialRequest);
+    }
+
+    await choose([reader]);
+    await chat(id);
+    expect(names(provider, 4)).toEqual([reader, "tool_discover"]);
+    expect(request(4).messages[0].content).not.toContain(JSON.stringify({ name: reader }));
+  });
+
   it("respects a custom installation default and keeps an owner override across restart", async () => {
     await app.close();
     const configFile = path.join(root, "config.json");

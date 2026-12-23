@@ -1005,7 +1005,8 @@ export async function buildServer(rootDir = process.cwd()) {
     const conversationSkillIds = conversations.getConversationSkills(conversationId) ?? [];
     const projectSkillIds = projectId ? (await projects.getProjectSkills(projectId)) ?? [] : [];
     const localDate = formatCalendarDate(new Date(currentUserMessage.timestamp), request.headers[CLIENT_TIME_ZONE_HEADER]);
-    const bootstrapPrompt = buildBootstrapPrompt(localDate);
+    const deferredReader = contextTool && !turnExecutor.getTool(contextTool.name) ? contextTool.name : undefined;
+    const bootstrapPrompt = buildBootstrapPrompt(localDate, deferredReader);
     const skillIds = isExpertTurn ? [] : [...projectSkillIds, ...conversationSkillIds];
     const promptWithSkills = await skills.composePromptWithSkills("", skillIds);
 
