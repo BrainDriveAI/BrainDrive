@@ -201,6 +201,116 @@ function errorEvent(body: string): { conversation_id: string; failure: Conversat
 }
 
 describe("Expert plan save recovery", () => {
+  async function startCorrection() {
+    modelSequence(modelWrite("first", "memory_save_first_plan", firstPlan()), modelResponse({ content: "Saved." }));
+    const saved = await chat();
+    expect(saved.body).toContain("event: done");
+    return saved.headers["x-conversation-id"] as string;
+  }
+
+  function edit(document: "goals" | "plan", miss = false) {
+    const goals = document === "goals";
+    return modelWrite(document + (miss ? "-miss" : "-retry"), "memory_update_page_work", {
+      path: `documents/${pageId}/${document}.md`,
+      find: miss ? "An outdated passage." : goals ? "Walk a 5K." : proposedPlan,
+      replace: goals ? "Walk a 10K." : "Walk every Friday.",
+      change: "Correct the walking schedule.", reason: "The owner revised the plan.",
+    });
+  }
+
+  const correction = "Correction: the event is a 10K on Friday.";
+  function appendCorrection() {
+    return modelWrite("note", "memory_append_page_journal", {
+      page_name: "Fitness", entry: correction, extend_entry_contains: null, show_change_notice: true,
+    });
+  }
+
+  it.each(["goals", "plan"] as const)("recovers both missed edits after a Journal append, retrying %s first", async (first) => {
+    const id = await startCorrection();
+    const original = (await planFiles())[2]!.split(" - Starting snapshot")[1]!;
+    modelSequence(edit("goals", true), edit("plan", true), appendCorrection(),
+      edit(first), edit(first === "plan" ? "goals" : "plan"), modelResponse({ content: "Done." }));
+    const result = await chat(id);
+    expect(result.body).toContain("Edit 1 to Your Goals could not be applied");
+    expect(result.body).toContain("Edit 1 to Your Plan could not be applied");
+    expect(result.body).not.toContain("Your page files changed");
+    expect(result.body).toContain("event: done");
+    const [goals, plan, journal] = await planFiles();
+    expect(goals).toContain("Walk a 10K.");
+    expect(plan).toContain("Walk every Friday.");
+    expect(journal!.split(correction)).toHaveLength(2);
+    expect(journal!.split(" - Starting snapshot")).toEqual([expect.any(String), original]);
+    expect((await conversation(id)).turn_failures).toBeUndefined();
+  });
+
+  it("retains only unfinished work across restart and does not replay the Journal correction", async () => {
+    const id = await startCorrection();
+    modelSequence(edit("goals", true), edit("plan", true), appendCorrection(), edit("plan"),
+      modelResponse({ content: "Finished." }));
+    const partial = await chat(id);
+    const { failure } = errorEvent(partial.body);
+    expect(failure).toMatchObject({ retryable: true, message: expect.stringContaining("Your Goals"),
+      page_save: { draft: "Walk a 10K." } });
+    expect(failure.message).toContain("Journal");
+    const [, plan, journal] = await planFiles();
+    expect(plan).toContain("Walk every Friday.");
+    expect(journal).toContain(correction);
+    await app.close();
+    app = (await buildServer(root)).app;
+    expect((await conversation(id)).turn_failures).toContainEqual(failure);
+    modelSequence(appendCorrection(), edit("plan"), edit("goals"), modelResponse({ content: "Done." }));
+    const retry = await chat(id, failure);
+    expect(retry.body).toContain("event: done");
+    expect((await conversation(id)).turn_failures).toBeUndefined();
+    const files = await planFiles();
+    expect(files[0]).toContain("Walk a 10K.");
+    expect(files[1]).toBe(plan);
+    expect(files[2]!.split(correction)).toHaveLength(2);
+    expect((await chat(id, failure)).statusCode).toBe(409);
+    expect(await planFiles()).toEqual(files);
+  });
+
+  it("keeps a rejected edit pending when a first-plan call only finds the old snapshot", async () => {
+    const id = await startCorrection();
+    const before = await planFiles();
+    modelSequence(edit("plan", true), modelWrite("existing", "memory_save_first_plan", firstPlan()),
+      modelResponse({ content: "Already saved." }));
+    const { failure } = errorEvent((await chat(id)).body);
+    expect(failure.page_save?.draft).toBe("Walk every Friday.");
+    expect(await planFiles()).toEqual(before);
+  });
+
+  it("bounds repeated Goals failures and keeps the saved Journal out of the retry", async () => {
+    const id = await startCorrection();
+    const fetch = modelSequence(edit("goals", true), appendCorrection(), modelWrite("goals-miss-again",
+      "memory_update_page_work", { path: `documents/${pageId}/goals.md`, find: "No match.", replace: "Walk a 10K.",
+        change: "Change the goal.", reason: "Correct the event." }));
+    const { failure } = errorEvent((await chat(id)).body);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(failure.message).toContain("still unsaved");
+    expect(failure.retryable).toBe(true);
+    expect(failure.page_save?.pending).toEqual({ goals: "Walk a 10K." });
+    expect((await planFiles())[2]!.split(correction)).toHaveLength(2);
+  });
+
+  it.each([2, 3])("preserves an independent change before provider call %i around a Journal append", async (at) => {
+    const id = await startCorrection();
+    const file = path.join(root, "owner-memory", "documents", pageId, "goals.md");
+    const before = await planFiles();
+    const steps = [edit("plan", true), appendCorrection(), edit("plan"), modelResponse({ content: "Done." })];
+    let calls = 0;
+    vi.stubGlobal("fetch", async () => {
+      if (++calls === at) await writeFile(file, before[0] + "\nOwner edit.\n");
+      return steps.shift()!;
+    });
+    const result = await chat(id);
+    expect(errorEvent(result.body).failure).toMatchObject({ retryable: false, message: expect.stringContaining("changed") });
+    const [goals, plan, journal] = await planFiles();
+    expect(goals).toContain("Owner edit.");
+    expect(plan).toBe(before[1]);
+    expect(journal!.includes(correction)).toBe(at === 3);
+  });
+
   it("allows one corrected write to save the plan and starting snapshot", async () => {
     const fetch = modelSequence(
       modelWrite("invalid", "memory_save_first_plan", firstPlan("stale text")),

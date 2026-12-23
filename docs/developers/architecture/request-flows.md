@@ -49,7 +49,7 @@ For the PAA v1 boundary, the gateway also asks the Auth service to authorize eac
 ### Persistence
 
 - User, assistant, and tool messages are written through `GatewayConversationService` and the configured markdown conversation repository. The repository also stores a review’s tool identity and terminal outcome as conversation metadata for the client’s history view. Review metadata stays outside the messages sent to the model.
-- The first-plan and plan-update tools on the current Expert page share a limit of two consecutive rejected save attempts per turn. The model receives the first tool failure and can correct the edit. The Gateway preserves an unresolved save with the original turn for the client to show again after a restart.
+- The first-plan and Plan update tools share a limit of two consecutive rejected attempts per turn. Goals edits have their own two-attempt limit. A missed passage in each file leaves one opportunity to correct each edit. A Journal append does not reset these limits. The Gateway preserves the outstanding edits with the original turn so the client can show them after a restart.
 - The Gateway determines the [local calendar date](../integrations/gateway.md) from the recorded user message and the client's time zone. The Agent Loop passes that date to in-process tools with the turn context, so an approval delay can advance the saved-at timestamp while the Journal keeps the reporting date.
 - Project association, prompt-audit artifacts, and audit logs can write under the configured memory root when their features are active.
 - Memory tools may write/delete owner memory and create Git commits. Their declarations and auth context determine approval and permission behavior.
