@@ -374,7 +374,8 @@ describe("Phase 1 Expert package workflow", () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const guidance = await experts.starterGuidance();
-    expect(guidance).toMatch(/opening_question.*independent answers.*question marks/i);
+    expect(guidance).toMatch(/opening_question.*main outcome.*first input/i);
+    expect(guidance).toMatch(/opening_question.*independent answers.*question mark/i);
     expect(guidance).toMatch(/opening_question.*wait for the owner’s reply/i);
     const blank = await projects.createBlankExpertPage();
     expect(expertDraftTool(experts, blank.id).inputSchema).toMatchObject({
