@@ -972,6 +972,23 @@ describe("Phase 1 Expert package workflow", () => {
     expect((await historyForPath(memoryRoot, starter))[0]?.message).toBe("Record previous Starter");
   });
 
+  it("delivers Finance balance and correction checks to new pages while retaining reviewed owner instructions", async () => {
+    const bundled = (await loadBundledExperts(path.resolve(".")))!;
+    await experts.provisionBundled(bundled, true);
+    const { page_id: id } = (await readExpertSetup(memoryRoot))!.defaults.finance;
+    const { file } = await experts.chatContext(id);
+    expect(file.content).toContain("A paycheck deposit increases savings");
+    expect(file.content).toContain("Check every active section of both Goals and Plan");
+    expect(file.content).toContain("Read both saved files again");
+
+    const settings = await experts.editorSettings(id);
+    const custom = { ...file, content: file.content + "\nUse the owner's preferred currency.\n" };
+    const { review_token } = await experts.reviewInstructionEdit(id, settings.instructions_revision, custom);
+    await experts.saveFile(id, custom.path, custom.content, review_token);
+    await experts.provisionBundled(bundled, false);
+    expect((await experts.chatContext(id)).file).toEqual(custom);
+  });
+
   it("adds bundled welcomes to existing pages while preserving the owner's files and welcome choices", async () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundles, true);
