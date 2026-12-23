@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { ConversationTurnFailure, ToolContext, ToolDefinition, ToolExecutionResult } from "../contracts.js";
-import { isPagePlanSave, pagePlanDraft, pageWorkPath, readPagePlanRevision } from "../memory-tools/file-ops/page-work.js";
+import { isPagePlanSave, pagePlanDraft, pageWorkPath, readPagePlanRevision } from "./file-ops/page-work.js";
 import { ToolExecutionFailure, toToolFailure } from "../tool-error.js";
 
 type PageSaveCheckpoint = NonNullable<ConversationTurnFailure["page_save"]>;

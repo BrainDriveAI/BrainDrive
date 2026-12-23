@@ -86,7 +86,7 @@ Do not store BrainDrive Models keys in memory documents, provider preferences by
 
 Conversation failure metadata preserves the provider connection reason for recovery after reopening a chat. When BrainDrive cannot determine a safe context size, the owner can choose another model in **AI Models** and retry the saved message.
 
-Expert plan saves record a checkpoint in the conversation before writing. It fingerprints Goals, Plan and Journal. The Memory tool verifies that fingerprint under the page write lock. When a Journal append or one of two pending edits succeeds, the checkpoint advances using only the bytes committed by that operation. An independent edit still requires owner review. If a write reaches disk before its checkpoint can advance, recovery also stops for review.
+A per-turn Memory session tracks Expert page saves. It records a checkpoint in the conversation before writing and uses that same state to reject repeated Journal appends and already completed edits before approval. It fingerprints Goals, Plan and Journal. The Memory tool verifies that fingerprint under the page write lock. When a Journal append or one of two pending edits succeeds, the checkpoint advances using only the bytes committed by that operation. An independent edit still requires owner review. If a write reaches disk before its checkpoint can advance, recovery also stops for review.
 
 The checkpoint can retain separate Goals and Plan drafts and a record of a completed Journal append. Older checkpoints without separate drafts remain readable as pending Plan saves. Recovery keeps the existing Goals filename and leaves the starting Journal snapshot intact.
 

@@ -84,7 +84,6 @@ import { initializeMasterKey, loadMasterKey } from "../secrets/key-provider.js";
 import { resolveSecretsPaths } from "../secrets/paths.js";
 import { deleteVaultSecret, getVaultSecret, upsertVaultSecret } from "../secrets/vault.js";
 import { GatewayConversationService } from "./conversations.js";
-import { PagePlanSave } from "./page-plan-save.js";
 import {
   BRAINDRIVE_MODELS_PROVIDER_ID,
   BrainDriveModelsProvisioningError,
@@ -106,7 +105,7 @@ import { ToolExecutionFailure } from "../tool-error.js";
 import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
 import { createExpertBuilderContextTool } from "../memory-tools/expert-builder-context.js";
 import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
-import { createChatMemoryGuard } from "../memory-tools/chat-policy.js";
+import { createChatMemorySession } from "../memory-tools/chat-policy.js";
 import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { GatewaySkillService } from "./skills.js";
 import { prepareContextWindow, type PreparedContextWindow } from "./context-window.js";
@@ -544,7 +543,6 @@ export async function buildServer(rootDir = process.cwd()) {
         })
       : null;
   const authService = createLocalPaaAuthService(() => authState, runtimeConfig.memory_root);
-  const chatMemoryGuard = createChatMemoryGuard(runtimeConfig.memory_root);
   const listBuilderExperts = async () => {
     const { projects: current } = await projects.listProjects();
     return current.filter((page) => page.expert_instance_id).map((page) => page.name);
@@ -964,12 +962,6 @@ export async function buildServer(rootDir = process.cwd()) {
     const isExpertTurn = activePage?.expert_instance_id !== undefined;
     const isStarterTurn = activePage?.expert_instance_id === null;
     const expertContext = await expertSnapshot;
-    const pageSave = scopedExpertId
-      ? new PagePlanSave(runtimeConfig.memory_root, scopedExpertId, currentUserMessage.id,
-          (failure) => conversations.recordFailure(conversationId, failure),
-          (failureId) => conversations.clearFailure(conversationId, failureId),
-          retry?.failure)
-      : undefined;
     if (scopedExpertId && !expertContext) {
       reply.code(409).send({ error: "This Expert's package is damaged. Open Page Settings to review it." });
       return;
@@ -1001,10 +993,14 @@ export async function buildServer(rootDir = process.cwd()) {
     const alwaysSend = contextTool
       ? [contextTool.name, skillResolver.name, recallTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
       : undefined;
-    const turnExecutor = new ToolExecutor(
-      pageSave ? chatTools.map((tool) => pageSave.wrap(tool)) : chatTools,
-      { authService, requireDurableAudit: true, alwaysSend },
-    );
+    const memorySession = createChatMemorySession(runtimeConfig.memory_root, chatTools, scopedExpertId ? {
+      pageId: scopedExpertId,
+      userMessageId: currentUserMessage.id,
+      persist: (failure) => conversations.recordFailure(conversationId, failure),
+      clear: (failureId) => conversations.clearFailure(conversationId, failureId),
+      retry: retry?.failure,
+    } : undefined);
+    const turnExecutor = new ToolExecutor(memorySession.tools, { authService, requireDurableAudit: true, alwaysSend });
     const starterFile = resolveMemoryPath(runtimeConfig.memory_root, EXPERT_STARTER_PATH);
     const starterInstructions = isStarterTurn ? await experts.starterGuidance() : "";
     const conversationSkillIds = conversations.getConversationSkills(conversationId) ?? [];
@@ -1213,9 +1209,9 @@ export async function buildServer(rootDir = process.cwd()) {
     };
 
     try {
-      if (pageSave && !await pageSave.reconcileRetry()) {
+      if (!await memorySession.reconcileRetry()) {
         traceStatus = "error";
-        writePageSaveFailure();
+        writeMemoryFailure();
         return reply;
       }
       if (!modelAdapter) throw providerSetupError;
@@ -1250,8 +1246,7 @@ export async function buildServer(rootDir = process.cwd()) {
           signal: streamClosed.signal,
           approvalMode: isStarterTurn ? "ask-on-write" : livePreferences.approval_mode,
           safetyIterationLimit: runtimeConfig.safety_iteration_limit,
-          toolExecutionGuard: (name, input) => chatMemoryGuard(name, input)
-            ?? pageSave?.guard(turnExecutor.getTool(name), input),
+          toolExecutionGuard: memorySession.guard,
           authService,
           ...(promptAuditRecorder
             ? {
@@ -1286,9 +1281,9 @@ export async function buildServer(rootDir = process.cwd()) {
           }
         }
 
-        if (pageSave?.failure && (event.type === "done" || event.type === "error")) {
+        if (memorySession.failure && (event.type === "done" || event.type === "error")) {
           traceStatus = "error";
-          writePageSaveFailure();
+          writeMemoryFailure();
           continue;
         }
 
@@ -1382,7 +1377,7 @@ export async function buildServer(rootDir = process.cwd()) {
         conversation_id: conversationId,
         message: error instanceof Error ? error.message : "Unknown error",
       });
-      if (pageSave?.failure) writePageSaveFailure();
+      if (memorySession.failure) writeMemoryFailure();
       else if (!reply.raw.destroyed) reply.raw.write(formatSseEvent(classifyProviderError(error)));
     } finally {
       await promptAuditRecorder?.append("prompt_audit.trace_completed", {
@@ -1393,8 +1388,8 @@ export async function buildServer(rootDir = process.cwd()) {
 
     return reply;
 
-    function writePageSaveFailure(): void {
-      const failure = pageSave?.failure;
+    function writeMemoryFailure(): void {
+      const failure = memorySession.failure;
       if (failure && !reply.raw.destroyed) {
         reply.raw.write(formatSseEvent({
           type: "error", code: failure.code, message: failure.message, reason: failure.reason,

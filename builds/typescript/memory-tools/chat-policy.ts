@@ -1,7 +1,8 @@
 import { lstatSync } from "node:fs";
 import path from "node:path";
 
-import type { ToolExecutionResult } from "../contracts.js";
+import { PagePlanSave } from "./page-plan-save.js";
+import type { ConversationTurnFailure, ToolDefinition, ToolExecutionResult } from "../contracts.js";
 import { resolveMemoryPath, toMemoryRelativePath } from "../memory/paths.js";
 
 const fileMutations = new Set(["memory_write", "memory_edit", "memory_delete"]);
@@ -35,5 +36,27 @@ export function createChatMemoryGuard(memoryRoot: string) {
     } catch {
       return denied;
     }
+  };
+}
+
+type PageRecovery = {
+  pageId: string;
+  userMessageId: string;
+  persist: (failure: ConversationTurnFailure) => void;
+  clear: (id: string) => void;
+  retry?: ConversationTurnFailure;
+};
+
+// Bind the same per-turn checkpoint to the pre-approval guard and the authorized writes.
+export function createChatMemorySession(memoryRoot: string, tools: ToolDefinition[], page?: PageRecovery) {
+  const protect = createChatMemoryGuard(memoryRoot);
+  const save = page && new PagePlanSave(memoryRoot, page.pageId, page.userMessageId, page.persist, page.clear, page.retry);
+  const byName = new Map(tools.map((tool) => [tool.name, tool]));
+  return {
+    tools: save ? tools.map((tool) => save.wrap(tool)) : tools,
+    guard: (name: string, input: Record<string, unknown>) =>
+      protect(name, input) ?? save?.guard(byName.get(name), input) ?? null,
+    reconcileRetry: () => save?.reconcileRetry() ?? true,
+    get failure() { return save?.failure; },
   };
 }
