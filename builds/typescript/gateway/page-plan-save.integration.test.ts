@@ -225,6 +225,14 @@ describe("Owner-selected tool visibility", () => {
     await choose([]);
     expect((await chat(id)).body).toContain("event: done");
     expect(names(provider, 2)).toEqual(["tool_discover"]);
+    const discovery = (index: number) => {
+      const body = JSON.parse(String(provider.mock.calls[index]?.[1]?.body));
+      return body.tools.find((tool: { function: { name: string } }) => tool.function.name === "tool_discover").function.description;
+    };
+    expect(discovery(1)).toEqual(discovery(0));
+    expect(discovery(0)).not.toContain("Only discovery");
+    expect(discovery(2)).toContain("Only discovery");
+    expect(discovery(2)).toContain("current instructions");
   });
 
   it("respects a custom installation default and keeps an owner override across restart", async () => {

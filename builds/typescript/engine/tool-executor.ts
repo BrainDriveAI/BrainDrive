@@ -57,7 +57,9 @@ export class ToolExecutor {
   private discoveryTool(): ToolDefinition {
     return {
       name: DISCOVERY_TOOL,
-      description: "Find a tool by name or purpose with query, then load one matching tool using name. The loaded tool is available on the next call.",
+      description: this.alwaysSend?.size === 1
+        ? "Only discovery is loaded at the start of each turn. First load the reader for current instructions using name, then call it. Use query to search when you don't know a tool's exact name. Loading a tool does not run it."
+        : "Find a tool by name or purpose with query, then load one matching tool using name. The loaded tool is available on the next call.",
       readOnly: true,
       requiresApproval: false,
       inputSchema: {
