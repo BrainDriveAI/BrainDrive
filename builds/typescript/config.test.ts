@@ -340,7 +340,8 @@ describe("bootstrap prompt", () => {
     expect(orient).toContain("call memory_read_expert_context first");
     expect(orient).toContain("earlier turns");
     expect(orient).toContain("instructions and skill inventory");
-    expect(scopedContext).toBe("Use memory_read for root AGENT.md when no scoped context tool offers it.");
+    expect(scopedContext).toContain("tool_discover using its exact name, then call it in this turn");
+    expect(scopedContext).toContain("Use memory_read for root AGENT.md when no scoped context tool offers it.");
     expect(prompt).not.toContain("AGENT-user.md");
     expect(limits).toContain("Owner overlays do not override safety, Preservation Rules, authorization");
     expect(end).toBe("");

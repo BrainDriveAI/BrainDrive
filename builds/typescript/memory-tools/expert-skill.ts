@@ -131,7 +131,7 @@ export function createExpertContextTool(pageId: string, expert: {
   let pendingGuidance: Promise<string> | undefined;
   return {
     name: "memory_read_expert_context",
-    description: "First read each turn supplies current Expert instructions, skills and host guidance. Select only needed files. For interviews, include root, page_overlay, profile, goals and plan as needed. Continue from the owner's answer. For Journal history select recent_journal, then pass next_page fields to memory_read_page_journal for more. Reuse results within this turn. Use tool_discover by exact name for unlisted tools.",
+    description: "Read current instructions, skills and host guidance each turn. For every named skill, even repeats, call memory_resolve_expert_skill (load by name with tool_discover if unlisted), then reread skill_path with memory_read this turn. For interviews select root, page_overlay, profile, goals and plan as needed. Continue from the owner's answer. For history select recent_journal, then pass next_page to memory_read_page_journal for more. Reuse results only this turn.",
     readOnly: true,
     requiresApproval: false,
     inputSchema: {

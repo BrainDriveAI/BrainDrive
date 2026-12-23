@@ -1212,6 +1212,9 @@ describe("Phase 1 Expert package workflow", () => {
     await writeFile(journalFile, template + "\n## 2026-12-06 - Malformed entry\n");
     expect(await executor.execute(auth, context, tool.name, { include: ["recent_journal"] }))
       .toMatchObject({ status: "ok", output: { files: [{ kind: "recent_journal", path: journalPath, journal_status: "needs_repair" }] } });
+    expect(await executor.execute(auth, { ...context, paaAuthContext: revoked }, "tool_discover", { name: extra.name }))
+      .toMatchObject({ status: "denied", output: { code: "not_permitted" } });
+    expect(executor.getTool(extra.name)).toBeUndefined();
     expect(await executor.execute(auth, context, "tool_discover", { query: "expert_skill" }))
       .toMatchObject({ status: "ok", output: { matches: [{ name: extra.name, authorization: "available" }] } });
     expect(await executor.execute(auth, context, "tool_discover", { name: extra.name }))

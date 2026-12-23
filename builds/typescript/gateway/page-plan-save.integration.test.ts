@@ -32,7 +32,7 @@ beforeEach(async () => {
   await writeFile(path.join(root, "config.json"), JSON.stringify({
     memory_root: memory, auth_mode: "local", provider_adapter: "openai-compatible",
     tool_sources: ["builtin/page-work-tools"],
-    default_always_send_tools: ["memory_save_first_plan", "memory_update_page_work", "memory_append_page_journal"],
+    default_always_send_tools: JSON.parse(await readFile(path.join(runtimeRoot, "config.json"), "utf8")).default_always_send_tools,
   }));
   await writeFile(path.join(root, "adapters", "openai-compatible.json"), JSON.stringify({
     provider_id: "fixture", base_url: "https://fixture.test/v1", model: "scripted",
@@ -199,6 +199,73 @@ function errorEvent(body: string): { conversation_id: string; failure: Conversat
   expect(event).not.toBeNull();
   return JSON.parse(event![1]!);
 }
+
+describe("Owner-selected tool visibility", () => {
+  async function choose(names: string[]) {
+    const file = path.join(root, "owner-memory", "preferences", "default.json");
+    const previous = JSON.parse(await readFile(file, "utf8"));
+    await writeFile(file, JSON.stringify({ ...previous, always_send_tools: names }));
+  }
+
+  function names(provider: ReturnType<typeof modelSequence>, index = 0) {
+    const body = JSON.parse(String(provider.mock.calls[index]?.[1]?.body));
+    return body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort();
+  }
+
+  it("uses the shipped Expert defaults until the owner replaces them, including with an empty list", async () => {
+    const provider = modelSequence(...Array.from({ length: 3 }, () => modelResponse({ content: "OK" })));
+    const first = await chat();
+    const id = first.headers["x-conversation-id"] as string;
+    expect(names(provider)).toEqual(expect.arrayContaining([
+      "memory_read_expert_context", "memory_resolve_expert_skill", "memory_recall_conversation", "tool_discover",
+    ]));
+    await choose(["memory_resolve_expert_skill"]);
+    expect((await chat(id)).body).toContain("event: done");
+    expect(names(provider, 1)).toEqual(["memory_resolve_expert_skill", "tool_discover"]);
+    await choose([]);
+    expect((await chat(id)).body).toContain("event: done");
+    expect(names(provider, 2)).toEqual(["tool_discover"]);
+  });
+
+  it("respects a custom installation default and keeps an owner override across restart", async () => {
+    await app.close();
+    const configFile = path.join(root, "config.json");
+    const config = JSON.parse(await readFile(configFile, "utf8"));
+    await writeFile(configFile, JSON.stringify({ ...config, default_always_send_tools: ["memory_read_expert_context"] }));
+    app = (await buildServer(root)).app;
+    const provider = modelSequence(modelResponse({ content: "OK" }), modelResponse({ content: "OK" }));
+    await chat();
+    expect(names(provider)).toEqual(["memory_read_expert_context", "tool_discover"]);
+    await choose([]);
+    await app.close();
+    app = (await buildServer(root)).app;
+    await chat();
+    expect(names(provider, 1)).toEqual(["tool_discover"]);
+  });
+
+  it("discovers and uses a deferred resolver without changing the next turn's tools", async () => {
+    await choose(["memory_update_page_work"]);
+    const resolver = "memory_resolve_expert_skill";
+    const provider = modelSequence(
+      modelWrite("search", "tool_discover", { query: resolver }),
+      modelWrite("load", "tool_discover", { name: resolver }),
+      modelWrite("lookup", resolver, { name: "Unknown task" }),
+      modelResponse({ content: "Checked." }), modelResponse({ content: "OK" }),
+    );
+    const first = await chat();
+    expect(first.body).toContain("event: done");
+    const selected = ["memory_update_page_work", "tool_discover"];
+    expect(names(provider)).toEqual(selected);
+    expect(names(provider, 1)).toEqual(selected);
+    expect(names(provider, 2)).toEqual([...selected, resolver].sort());
+    const body = JSON.parse(String(provider.mock.calls[3]?.[1]?.body));
+    expect(JSON.parse(body.messages.at(-1).content)).toMatchObject({ status: "ok", output: { status: "unavailable" } });
+    await chat(first.headers["x-conversation-id"] as string);
+    expect(names(provider, 4)).toEqual(selected);
+    const prefs = await readFile(path.join(root, "owner-memory", "preferences", "default.json"), "utf8");
+    expect(JSON.parse(prefs).always_send_tools).toEqual(["memory_update_page_work"]);
+  });
+});
 
 describe("Expert Settings changes in an existing conversation", () => {
   const url = () => `/experts/pages/${pageId}`;

@@ -990,9 +990,8 @@ export async function buildServer(rootDir = process.cwd()) {
           expertFileRestoreTool(projects, scopedExpertId, pageId === ROOT_AGENT_CANONICAL_ID ? modelSettingsHistory : undefined),
         ];
     const livePreferences = await loadLivePreferences();
-    const alwaysSend = contextTool
-      ? [contextTool.name, skillResolver.name, recallTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
-      : undefined;
+    const alwaysSend = livePreferences.always_send_tools
+      ?? (contextTool ? runtimeConfig.default_always_send_tools ?? [] : undefined);
     const memorySession = createChatMemorySession(runtimeConfig.memory_root, chatTools, scopedExpertId ? {
       pageId: scopedExpertId,
       userMessageId: currentUserMessage.id,

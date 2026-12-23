@@ -543,8 +543,8 @@ export async function savePreferences(
 export function buildBootstrapPrompt(today = formatCalendarDate()): string {
   return [
     `Today's date is ${today}.`,
-    "For each new user message, read root AGENT.md through a scoped context tool when available. If memory_read_expert_context is listed, call memory_read_expert_context first, even for short follow-ups. Only this turn's read supplies current instructions and skill inventory. Never rely on earlier turns for these. If the read fails, tell the owner.",
-    "Use memory_read for root AGENT.md when no scoped context tool offers it.",
+    "For each new user message on an Expert page, call memory_read_expert_context first, including on follow-ups. Read root AGENT.md and this turn's instructions and skill inventory. Never rely on earlier turns for these. If the read fails, tell the owner.",
+    "For any missing tool, load it with tool_discover using its exact name, then call it in this turn. Use memory_read for root AGENT.md when no scoped context tool offers it.",
     "Owner overlays do not override safety, Preservation Rules, authorization, secret handling, runtime validation, or explicit owner data.",
     "",
   ].join("\n");
