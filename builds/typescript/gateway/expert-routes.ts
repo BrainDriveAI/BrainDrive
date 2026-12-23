@@ -65,7 +65,7 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
         description: { type: "string", maxLength: 1024 },
         opening_question: {
           type: "string", maxLength: 240,
-          description: "One plain-language first question from the Expert to the owner. Ask for the first useful input. Use only shareable, generic wording without private details.",
+          description: "First question from the Expert to the owner. Ask for one fact or decision in plain language. If any part needs a second answer, ask that part on a later turn. Use only shareable, generic wording without private details.",
         },
         instructions: {
           type: "string",

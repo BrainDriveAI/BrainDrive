@@ -370,12 +370,27 @@ describe("Phase 1 Expert package workflow", () => {
     expect(archive.files.find((file) => file.path === archive.instructions_path)?.content).toContain(draft.instructions);
   });
 
+  it("asks the draft author to count independent answers before proposing an opener", async () => {
+    const bundled = (await loadBundledExperts(path.resolve(".")))!;
+    await experts.provisionBundled(bundled, false);
+    const guidance = await experts.starterGuidance();
+    expect(guidance).toMatch(/opening_question.*independent answers.*question marks/i);
+    expect(guidance).toMatch(/opening_question.*wait for the owner’s reply/i);
+    const blank = await projects.createBlankExpertPage();
+    expect(expertDraftTool(experts, blank.id).inputSchema).toMatchObject({
+      properties: {
+        opening_question: { description: expect.stringMatching(/one fact or decision.*second answer/i) },
+      },
+    });
+  });
+
   it("reviews, saves and exports a utility Expert with only its main skill", async () => {
     const blank = await projects.createBlankExpertPage();
     const tool = expertDraftTool(experts, blank.id);
     const draft = {
       name: "Desk Reset", description: "Make a short desk cleanup checklist.",
       instructions: "Ask which work surface to clean, then return three steps.",
+      opening_question: "Which surface should we start with, the desk or the side table?",
       skills: [],
       first_task: {
         message: "My desk has test-example pens and books.",
@@ -384,6 +399,8 @@ describe("Phase 1 Expert package workflow", () => {
     };
     const summary = JSON.parse(await tool.approvalSummary!(draft));
     expect(summary.first_task).toEqual(draft.first_task);
+    expect(summary.opening_question).toBe(draft.opening_question);
+    expect(summary.editable.opening_question).toBe(draft.opening_question);
     expect(summary.files).toContainEqual(expect.objectContaining({ content: expect.stringContaining(draft.instructions) }));
     const auth = { permissions: { administration: true, memory_access: true } } as AuthContext;
     await expect(tool.execute({ memoryRoot, auth, correlationId: "utility-save" }, draft))
@@ -393,6 +410,8 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await readFile(path.join(memoryRoot, "documents", blank.id, "journal.md"), "utf8")).not.toContain("First save");
     const { archive } = await experts.reviewExport(blank.id);
     const exported = await readExpertArchive(archive);
+    expect((await experts.chatContext(blank.id)).openingQuestion).toBe(draft.opening_question);
+    expect(exported.metadata.welcome?.opening_question).toBe(draft.opening_question);
     expect(exported.files.map(({ path }) => path)).toEqual(["LICENSE", "plugin.json", "skills/desk-reset/SKILL.md"]);
     expect(exported.files.every(({ content }) => !content.includes("test-example pens"))).toBe(true);
     expect(exported.files.find(({ path }) => path === exported.instructions_path)?.content).toContain(draft.instructions);
