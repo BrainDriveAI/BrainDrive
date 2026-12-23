@@ -131,7 +131,7 @@ export function createExpertContextTool(pageId: string, expert: {
   let pendingGuidance: Promise<string> | undefined;
   return {
     name: "memory_read_expert_context",
-    description: "Load the Expert's instructions, skill inventory, and BrainDrive host guidance on the first context read of your turn. Request only the current files needed to answer. To start or resume an interview, select root, page_overlay, profile, goals, and plan as needed. Use the owner's answer to the opening question and continue from what they shared. For follow-up with Journal history, select recent_journal for a bounded read of the latest entries. Use memory_read_page_journal with the returned next_page fields when you need more. Reuse current results and follow the host guidance for tools and owner files. Use tool_discover by exact name for a tool that is not listed.",
+    description: "First read each turn supplies current Expert instructions, skills and host guidance. Select only needed files. For interviews, include root, page_overlay, profile, goals and plan as needed. Continue from the owner's answer. For Journal history select recent_journal, then pass next_page fields to memory_read_page_journal for more. Reuse results within this turn. Use tool_discover by exact name for unlisted tools.",
     readOnly: true,
     requiresApproval: false,
     inputSchema: {
@@ -139,7 +139,7 @@ export function createExpertContextTool(pageId: string, expert: {
       properties: {
         include: { type: "array", items: { type: "string", enum: contextFiles }, maxItems: contextFiles.length },
         ...(options ? { page_work_section: { type: "string", maxLength: 160,
-          description: "Read one exact page-work guidance heading listed in the compact host guidance. Use an empty include list if no other files are needed." } } : {}),
+          description: "Read one exact heading from compact page-work guidance. For guidance alone use include: []." } } : {}),
       },
       required: ["include"],
       additionalProperties: false,
@@ -215,7 +215,7 @@ export function createExpertContextTool(pageId: string, expert: {
 export function createExpertSkillTool(loadExpert: () => Promise<InstalledExpert | null>): ToolDefinition {
   return {
     name: "memory_resolve_expert_skill",
-    description: "When the owner asks to run a skill by name, always resolve it here, even if earlier turns did not list it. Skills can change between messages. Read the returned skill_path with memory_read before answering. On an unavailable result, available_skills is the complete list of names to report in your reply.",
+    description: "Resolve every named skill request, including repeats and follow-ups. The owner can add, change or remove skills between messages. For each available result, use memory_read on skill_path in this turn before replying. Never reuse an earlier turn's skill file. On an unavailable result, available_skills is the complete list of names to report in your reply.",
     readOnly: true,
     requiresApproval: false,
     inputSchema: {
