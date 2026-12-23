@@ -131,7 +131,7 @@ export function createExpertContextTool(pageId: string, expert: {
   let pendingGuidance: Promise<string> | undefined;
   return {
     name: "memory_read_expert_context",
-    description: "Read current instructions, skills and host guidance each turn. For every named skill, even repeats, call memory_resolve_expert_skill (load by name with tool_discover if unlisted), then reread skill_path with memory_read this turn. For interviews select root, page_overlay, profile, goals and plan as needed. Continue from the owner's answer. For history select recent_journal, then pass next_page to memory_read_page_journal for more. Reuse results only this turn.",
+    description: "Read current instructions, skills and host guidance each turn. Only when asked to run a skill by name, use memory_resolve_expert_skill (load via tool_discover if unlisted), then memory_read on skill_path, even on repeats. For interviews select root, page_overlay, profile, goals and plan as needed. Continue from the owner's answer. For history select recent_journal, then pass next_page to memory_read_page_journal for more. Reuse results only this turn.",
     readOnly: true,
     requiresApproval: false,
     inputSchema: {
@@ -215,7 +215,7 @@ export function createExpertContextTool(pageId: string, expert: {
 export function createExpertSkillTool(loadExpert: () => Promise<InstalledExpert | null>): ToolDefinition {
   return {
     name: "memory_resolve_expert_skill",
-    description: "Resolve every named skill request, including repeats and follow-ups. The owner can add, change or remove skills between messages. For each available result, use memory_read on skill_path in this turn before replying. Never reuse an earlier turn's skill file. On an unavailable result, available_skills is the complete list of names to report in your reply.",
+    description: "Resolve requests to run a named skill, including repeats. For ordinary questions follow the Expert instructions without this lookup. For each available result, use memory_read on skill_path in this turn before replying. Never reuse an earlier turn's skill file. On an unavailable result, available_skills is the complete list of names to report in your reply.",
     readOnly: true,
     requiresApproval: false,
     inputSchema: {
