@@ -200,6 +200,94 @@ function errorEvent(body: string): { conversation_id: string; failure: Conversat
   return JSON.parse(event![1]!);
 }
 
+describe("Expert Settings changes in an existing conversation", () => {
+  const url = () => `/experts/pages/${pageId}`;
+  async function readTurn(callId: string, content: string, conversationId?: string) {
+    const provider = modelSequence(
+      modelWrite(callId, "memory_read_expert_context", { include: ["root"] }),
+      modelResponse({ content: "Checked." }),
+    );
+    const result = await app.inject({
+      method: "POST", url: "/message",
+      headers: { ...headers, ...(conversationId ? { "x-conversation-id": conversationId } : {}) },
+      payload: { content, metadata: { project: pageId } },
+    });
+    expect(result.body).toContain("event: done");
+    const request = (index: number) => JSON.parse(String(provider.mock.calls[index]?.[1]?.body)) as {
+      messages: { content: string; tool_call_id?: string }[];
+      tools: { function: { name: string } }[];
+    };
+    const initial = request(0).messages;
+    expect(request(0).tools.map(({ function: tool }) => tool.name)).toEqual(expect.arrayContaining([
+      "memory_read_expert_context", "memory_resolve_expert_skill",
+    ]));
+    expect(initial.at(-1)?.content).toBe(content);
+    expect(initial[0]?.content).toContain("call memory_read_expert_context first");
+    expect(initial[0]?.content).not.toMatch(/BAKERY|hours-check/);
+    const tool = request(1).messages.find((message) => message.tool_call_id === callId);
+    const output = JSON.parse(tool!.content).output;
+    return { id: result.headers["x-conversation-id"] as string, output };
+  }
+
+  beforeEach(async () => {
+    const page = await app.inject({ method: "POST", url: "/experts/pages", headers });
+    pageId = page.json().id;
+    const draft = { name: "Bakery", description: "Plan bakery work.", instructions: "Use project code BAKERY-10." };
+    const review = await app.inject({ method: "POST", url: url() + "/create-review", headers, payload: draft });
+    const created = await app.inject({
+      method: "POST", url: url() + "/create", headers, payload: { ...draft, review_token: review.json().review_token },
+    });
+    expect(created.statusCode).toBe(201);
+  });
+
+  it("reads the saved instructions after restart and stops before dispatch if the file is lost", async () => {
+    const { id, output } = await readTurn("initial", "What is the code?");
+    expect(output.primary_instructions.content).toContain("BAKERY-10");
+    const settings = (await app.inject({ method: "GET", url: url() + "/settings", headers })).json();
+    const file = { path: settings.instructions_path, content: output.primary_instructions.content.replace("BAKERY-10", "BAKERY-20") };
+    const review = await app.inject({
+      method: "POST", url: url() + "/instruction-review", headers,
+      payload: { ...file, instructions_revision: settings.instructions_revision },
+    });
+    expect(review.statusCode).toBe(200);
+    const pending = await readTurn("pending", "Check the code.", id);
+    expect(pending.output.primary_instructions.content).toContain("BAKERY-10");
+    const saved = await app.inject({
+      method: "PUT", url: url() + "/file", headers, payload: { ...file, review_token: review.json().review_token },
+    });
+    expect(saved.statusCode).toBeLessThan(300);
+    await app.close();
+    app = (await buildServer(root)).app;
+    const refreshed = await readTurn("edited", "What's the code now?", id);
+    expect(refreshed.id).toBe(id);
+    expect(refreshed.output.primary_instructions.content).toBe(file.content);
+    await rm(path.join(root, "owner-memory", output.primary_instructions.path));
+    const provider = modelSequence();
+    const damaged = await chat(id);
+    expect(damaged.statusCode).toBe(409);
+    expect(damaged.json().error).toContain("Page Settings");
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it("shows a skill added between turns without an instruction edit or an explicit refresh", async () => {
+    const { id, output } = await readTurn("before", "Help me plan a sign.");
+    expect(output.skills).toEqual([]);
+    const settings = await app.inject({ method: "GET", url: url() + "/settings", headers });
+    const saved = await app.inject({
+      method: "POST", url: url() + "/skills", headers,
+      payload: { name: "Hours Check", description: "Verify hours.", instructions: "Check the closing time.",
+        package_revision: settings.json().package_revision },
+    });
+    expect(saved.statusCode).toBeLessThan(300);
+    const refreshed = await readTurn("added", "Run Hours Check. We open at 8 AM.", id);
+    expect(refreshed.id).toBe(id);
+    expect(refreshed.output.primary_instructions).toEqual(output.primary_instructions);
+    expect(refreshed.output.skills).toEqual([{
+      name: "hours-check", description: "Verify hours.", path: output.package_root + "/skills/hours-check/SKILL.md",
+    }]);
+  });
+});
+
 describe("Expert corrections", () => {
   const correct = (content: string) => app.inject({
     method: "POST", url: "/message", headers, payload: { content, metadata: { project: pageId } },

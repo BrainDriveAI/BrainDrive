@@ -336,8 +336,10 @@ describe("bootstrap prompt", () => {
     const [date, orient, scopedContext, limits, end] = prompt.split("\n");
 
     expect(date).toBe("Today's date is 2026-05-26.");
-    expect(orient).toContain("Before replying, read the root AGENT.md through a scoped context tool");
-    expect(orient).toContain("load the installed Expert's instructions");
+    expect(orient).toContain("each new user message");
+    expect(orient).toContain("call memory_read_expert_context first");
+    expect(orient).toContain("earlier turns");
+    expect(orient).toContain("instructions and skill inventory");
     expect(scopedContext).toBe("Use memory_read for root AGENT.md when no scoped context tool offers it.");
     expect(prompt).not.toContain("AGENT-user.md");
     expect(limits).toContain("Owner overlays do not override safety, Preservation Rules, authorization");

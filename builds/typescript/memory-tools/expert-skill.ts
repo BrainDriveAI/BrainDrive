@@ -215,7 +215,7 @@ export function createExpertContextTool(pageId: string, expert: {
 export function createExpertSkillTool(loadExpert: () => Promise<InstalledExpert | null>): ToolDefinition {
   return {
     name: "memory_resolve_expert_skill",
-    description: "Resolve a skill the owner explicitly requests by name for this Expert. On an unavailable result, available_skills is the complete list of names to report in your reply.",
+    description: "When the owner asks to run a skill by name, always resolve it here, even if earlier turns did not list it. Skills can change between messages. Read the returned skill_path with memory_read before answering. On an unavailable result, available_skills is the complete list of names to report in your reply.",
     readOnly: true,
     requiresApproval: false,
     inputSchema: {

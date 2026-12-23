@@ -773,7 +773,7 @@ describe("Phase 1 Expert package workflow", () => {
       return experts.install(pageId, archive, "forum", review.review_token);
     };
     const installed = await install(page.id, "planner", ["weekly-review", "choose-priorities"]);
-    await install(otherPage.id, "other-planner", ["monthly-review"]);
+    await install(otherPage.id, "other-planner", ["monthly-review", "weekly-review"]);
 
     const tool = createExpertSkillTool(() => experts.settings(page.id));
     const auth = { permissions: { tool_access: true, memory_access: true } } as AuthContext;
@@ -791,6 +791,12 @@ describe("Phase 1 Expert package workflow", () => {
     for (const name of ["monthly-review", "planner", "missing-skill"]) {
       expect(await resolve(name)).toEqual({ status: "ok", output: { status: "unavailable", name, available_skills: availableSkills } });
     }
+    // An old chat can still mention this name after the owner removes it.
+    const current = await experts.editorSettings(page.id);
+    await experts.removeSkill(page.id, "weekly-review", current.package_revision);
+    expect(await resolve("Weekly Review")).toMatchObject({ status: "ok", output: {
+      status: "unavailable", available_skills: ["choose-priorities"],
+    } });
     expect(executor.listTools({ ...auth, permissions: { ...auth.permissions, memory_access: false } })).toEqual([]);
     expect(await executor.execute(auth, { ...context, paaAuthContext: undefined }, tool.name, { name: "weekly-review" }))
       .toMatchObject({ status: "error", output: { code: "auth_unavailable" } });
@@ -1123,7 +1129,8 @@ describe("Phase 1 Expert package workflow", () => {
       let resultBudget = 0;
       const tool = createExpertContextTool(id, snapshot, (compact) => experts.sharedGuidance(compact),
         { resultBudget: () => resultBudget, readPageWorkSection: (heading) => experts.pageWorkGuidance(heading) });
-      const executor = new ToolExecutor([tool], { alwaysSend: [tool.name] });
+      const resolver = createExpertSkillTool(() => experts.settings(id));
+      const executor = new ToolExecutor([tool, resolver], { alwaysSend: [tool.name, resolver.name] });
       const beforeTool = estimateMessagesTokens(messages) + estimateContextOverhead(executor.listTools(auth));
       const reservedForToolCall = 768;
       resultBudget = promptBudget - beforeTool - reservedForToolCall;

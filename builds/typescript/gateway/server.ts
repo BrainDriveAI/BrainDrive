@@ -982,6 +982,7 @@ export async function buildServer(rootDir = process.cwd()) {
     const recallTool = createConversationRecallTool(conversationId, currentUserMessage.id,
       () => conversationRepository.getConversation(conversationId)?.messages ?? []);
     const skillSaveContext = expertContext;
+    const skillResolver = createExpertSkillTool(() => scopedExpertId ? experts.settings(scopedExpertId) : Promise.resolve(null));
     const chatTools = isStarterTurn
       ? [createExpertBuilderContextTool(listBuilderExperts, body.metadata?.expert_creation), expertDraftTool(experts, activePage.id)]
       : [
@@ -992,13 +993,13 @@ export async function buildServer(rootDir = process.cwd()) {
             ? createExpertSkillSaveTool(body.metadata?.expert_skill_action, scopedExpertId,
                 (draft) => experts.addChatSkill(scopedExpertId, draft, skillSaveContext.packageRevision))
             : []),
-          createExpertSkillTool(() => scopedExpertId ? experts.settings(scopedExpertId) : Promise.resolve(null)),
+          skillResolver,
           expertInstructionChangeTool(experts, scopedExpertId, expertContext),
           expertFileRestoreTool(projects, scopedExpertId, pageId === ROOT_AGENT_CANONICAL_ID ? modelSettingsHistory : undefined),
         ];
     const livePreferences = await loadLivePreferences();
     const alwaysSend = contextTool
-      ? [contextTool.name, recallTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
+      ? [contextTool.name, skillResolver.name, recallTool.name, ...(livePreferences.always_send_tools ?? runtimeConfig.default_always_send_tools ?? [])]
       : undefined;
     const turnExecutor = new ToolExecutor(
       pageSave ? chatTools.map((tool) => pageSave.wrap(tool)) : chatTools,
