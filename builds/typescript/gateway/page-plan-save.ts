@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { ConversationTurnFailure, ToolDefinition, ToolExecutionResult } from "../contracts.js";
+import type { ConversationTurnFailure, ToolContext, ToolDefinition, ToolExecutionResult } from "../contracts.js";
 import { isPagePlanSave, pagePlanDraft, pageWorkPath, readPagePlanRevision } from "../memory-tools/file-ops/page-work.js";
 import { ToolExecutionFailure, toToolFailure } from "../tool-error.js";
 
@@ -10,7 +10,8 @@ const changedFiles = "Your page files changed after the save started. Review You
 
 export class PagePlanSave {
   failure?: PageSaveFailure;
-  private rejected = 0;
+  private readonly rejected = { goals: 0, plan: 0 };
+  private journalSaved = false;
   private saved = false;
   private readonly retrying: boolean;
 
@@ -23,6 +24,7 @@ export class PagePlanSave {
     retry?: ConversationTurnFailure,
   ) {
     this.retrying = Boolean(retry?.page_save);
+    this.journalSaved = retry?.page_save?.journal_saved === true;
     if (retry?.page_save) this.failure = { ...retry, page_save: retry.page_save };
   }
 
@@ -41,47 +43,111 @@ export class PagePlanSave {
   }
 
   wrap(tool: ToolDefinition): ToolDefinition {
-    if (tool.name !== "memory_save_first_plan" && tool.name !== "memory_update_page_work") return tool;
+    const append = tool.name === "memory_append_page_journal";
+    if (!append && tool.name !== "memory_save_first_plan" && tool.name !== "memory_update_page_work") return tool;
 
     return {
       ...tool,
       execute: async (context, input) => {
-        if (!isPagePlanSave(tool.name, input, this.memoryRoot, this.pageId, Boolean(this.failure))) {
+        const previous = this.failure?.page_save;
+        if (append ? !previous : !isPagePlanSave(tool.name, input, this.memoryRoot, this.pageId, Boolean(previous))) {
           return tool.execute(context, input);
         }
 
         const revision = await readPagePlanRevision(this.memoryRoot, this.pageId);
-        const checkpoint = this.failure?.page_save ?? { page_id: this.pageId, revision };
+        const checkpoint: PageSaveCheckpoint = previous ?? { page_id: this.pageId, revision };
         if (checkpoint.revision !== revision) {
           this.record(checkpoint, changedFiles, false);
           throw new ToolExecutionFailure("execution_failed", changedFiles, false);
         }
 
-        const draft = pagePlanDraft(tool.name, input) ?? checkpoint.draft;
-        const pending = { ...checkpoint, ...(draft ? { draft } : {}) };
-        this.record(pending, "BrainDrive hasn’t confirmed the plan save. Retry save to check the current page files before writing again.", true);
-        try {
-          const result = await tool.execute({ ...context, pagePlanRevision: revision }, input);
-          if (this.failure) this.clear(this.failure.id);
-          this.failure = undefined;
-          this.rejected = 0;
-          this.saved = true;
+        const progress: NonNullable<ToolContext["pageSaveProgress"]> = { pageId: this.pageId };
+        const tracked = { ...context, pagePlanRevision: revision, pageSaveProgress: progress };
+        if (append) {
+          const result = await tool.execute(tracked, input);
+          if (progress.committedRevision) {
+            this.journalSaved = true;
+            this.recordRemaining({ ...checkpoint, revision: progress.committedRevision, journal_saved: true });
+          }
           return result;
+        }
+
+        const document = this.target(input);
+        const pending = { ...checkpoint.pending };
+        if (previous && !previous.pending) pending.plan = previous.draft ?? "";
+        pending[document] = pagePlanDraft(tool.name, input) ?? pending[document] ?? "";
+        const staged = this.withDraft(checkpoint, pending);
+        this.record(staged, "BrainDrive hasn’t confirmed the save. Retry save to check the current page files before writing again.", true);
+
+        let result: unknown;
+        try {
+          result = await tool.execute(tracked, input);
         } catch (error) {
           const failure = toToolFailure(error);
-          this.rejected += 1;
-          this.record(pending, this.unsavedMessage(failure.code), failure.recoverable);
-          if (failure.recoverable && this.rejected >= 2) {
+          this.rejected[document] += 1;
+          if (failure.code === "invalid_input" || failure.code === "not_found") {
+            this.recordRemaining(staged, failure.recoverable);
+          } else {
+            this.record(staged, "BrainDrive could not confirm the save. Review Your Files for any changes.", failure.recoverable);
+          }
+          if (failure.recoverable && this.rejected[document] >= 2) {
             throw new ToolExecutionFailure(failure.code, failure.message, false);
           }
           throw error;
         }
+
+        // Finding an existing snapshot confirms no new write. Keep the earlier draft.
+        if (previous && tool.name === "memory_save_first_plan" && result && typeof result === "object"
+          && "status" in result && result.status === "already_saved") {
+          this.recordRemaining(previous);
+          return result;
+        }
+        this.rejected[document] = 0;
+        this.saved = true;
+        delete pending[document];
+        if (pending.goals !== undefined || pending.plan !== undefined) {
+          this.recordRemaining(this.withDraft({ ...checkpoint, revision: progress.committedRevision ?? revision }, pending));
+        } else {
+          if (this.failure) this.clear(this.failure.id);
+          this.failure = undefined;
+        }
+        return result;
       },
     };
   }
 
+  private target(input: Record<string, unknown>) {
+    const path = pageWorkPath(input, this.memoryRoot);
+    return path === `documents/${this.pageId}/goals.md` || path === `documents/${this.pageId}/spec.md` ? "goals" : "plan";
+  }
+
+  private withDraft(checkpoint: PageSaveCheckpoint, pending: NonNullable<PageSaveCheckpoint["pending"]>): PageSaveCheckpoint {
+    const draft = [pending.goals, pending.plan].filter(Boolean).join("\n\n");
+    return { ...checkpoint, pending, draft: draft || undefined };
+  }
+
+  private recordRemaining(checkpoint: PageSaveCheckpoint, retryable = true): void {
+    const missing = [checkpoint.pending?.goals !== undefined && "Your Goals",
+      (!checkpoint.pending || checkpoint.pending.plan !== undefined) && "Your Plan"].filter(Boolean).join(" and ");
+    const saved = checkpoint.journal_saved ? "The Journal entry was saved. " : this.saved ? "Your earlier save succeeded. " : "";
+    this.record(checkpoint, `${saved}Changes to ${missing} are still unsaved. Retry save to finish the remaining edits.`, retryable);
+  }
+
   guard(tool: ToolDefinition | undefined, input: Record<string, unknown>): ToolExecutionResult | null {
-    if (!this.failure || !tool || tool.readOnly || isPagePlanSave(tool.name, input, this.memoryRoot, this.pageId, true)) return null;
+    if (!tool || tool.readOnly) return null;
+    const checkpoint = this.failure?.page_save;
+    const planWrite = isPagePlanSave(tool.name, input, this.memoryRoot, this.pageId, true);
+    if ((this.journalSaved && tool.name === "memory_append_page_journal")
+      || (this.retrying && planWrite && (!checkpoint || (checkpoint.pending && checkpoint.pending[this.target(input)] === undefined)))) {
+      return {
+        status: "error", recoverable: true,
+        output: {
+          code: "page_save_scope", recoverable: true,
+          message: "This write is not pending. Continue only the outstanding edits.",
+        },
+      };
+    }
+    if (!checkpoint || planWrite) return null;
     const relative = pageWorkPath(input, this.memoryRoot);
     if (!this.retrying && !relative?.startsWith(`documents/${this.pageId}/`)) return null;
 
@@ -108,14 +174,5 @@ export class PagePlanSave {
     };
     this.persist(failure);
     this.failure = failure;
-  }
-
-  private unsavedMessage(code: ToolExecutionFailure["code"]): string {
-    if (code !== "invalid_input" && code !== "not_found") {
-      return "BrainDrive could not confirm the plan save. Review Your Files for any changes.";
-    }
-    return this.saved
-      ? "Your earlier plan save succeeded. The latest changes are still unsaved."
-      : "The plan changes are still unsaved. Your answers are in this chat.";
   }
 }

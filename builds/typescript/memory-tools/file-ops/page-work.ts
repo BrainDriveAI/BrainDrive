@@ -139,8 +139,9 @@ export function isPagePlanSave(
   if (toolName !== "memory_update_page_work") return false;
 
   const target = pageWorkPath(input, memoryRoot);
-  if (target === `documents/${pageId}/plan.md`) return true;
-  const targetPage = /^documents\/([^/]+)\/(?:spec|plan)\.md$/u.exec(target ?? "")?.[1];
+  if (target === `documents/${pageId}/plan.md` || target === `documents/${pageId}/goals.md`
+    || target === `documents/${pageId}/spec.md`) return true;
+  const targetPage = /^documents\/([^/]+)\/(?:goals|spec|plan)\.md$/u.exec(target ?? "")?.[1];
   return pending && !firstPlanPayload.shape.page_id.safeParse(targetPage).success;
 }
 
@@ -167,11 +168,16 @@ export function pagePlanDraft(toolName: string, input: Record<string, unknown>):
 }
 
 export async function readPagePlanRevision(memoryRoot: string, pageId: string): Promise<string> {
+  return (await pageRevision(memoryRoot, pageId)).current;
+}
+
+async function pageRevision(memoryRoot: string, pageId: string, changes: Change[] = []) {
   const root = await realpath(memoryRoot);
   const folder = path.join(root, "documents", firstPlanPayload.shape.page_id.parse(pageId));
   const goals = await resolveExpertGoals(root, pageId);
   const goalsFiles = goals.status === "conflict" ? [LEGACY_GOALS_FILE, GOALS_FILE] : [goals.name];
-  const files = await Promise.all([...goalsFiles, "plan.md", "journal.md"].map(async (name) => {
+  const names = [...goalsFiles, "plan.md", "journal.md"];
+  const files = await Promise.all(names.map(async (name) => {
     const file = path.join(folder, name);
     const details = await lstat(file).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
@@ -184,15 +190,31 @@ export async function readPagePlanRevision(memoryRoot: string, pageId: string): 
     const bytes = await readExistingFile(file);
     return bytes && createHash("sha256").update(bytes).digest("hex");
   }));
-  // Keep pending recovery fingerprints valid for pages still using the legacy path.
-  const revision = goalsFiles[0] === LEGACY_GOALS_FILE && goalsFiles.length === 1 ? files : { goalsFiles, files };
-  return createHash("sha256").update(JSON.stringify(revision)).digest("hex");
+  function fingerprint(files: (string | null)[]) {
+    // Keep pending recovery fingerprints valid for pages still using the legacy path.
+    const revision = goalsFiles[0] === LEGACY_GOALS_FILE && goalsFiles.length === 1 ? files : { goalsFiles, files };
+    return createHash("sha256").update(JSON.stringify(revision)).digest("hex");
+  }
+
+  const current = fingerprint(files);
+  // Derive the next revision from the same snapshot. Never adopt an unrelated
+  // change by re-reading the whole page after the write.
+  for (const change of changes) {
+    const index = names.findIndex((name) => path.join(folder, name) === change.file);
+    const before = change.before && createHash("sha256").update(change.before).digest("hex");
+    if (index === -1 || files[index] !== before) throw new WorkFileConflictError("The page files changed. Review Your Files before retrying.");
+    files[index] = createHash("sha256").update(change.next).digest("hex");
+  }
+  return { current, next: changes.length ? fingerprint(files) : current };
 }
 
-async function checkPagePlanRevision(context: ToolContext, pageId: string): Promise<void> {
-  if (context.pagePlanRevision && await readPagePlanRevision(context.memoryRoot, pageId) !== context.pagePlanRevision) {
+async function checkPagePlanRevision(context: ToolContext, pageId: string, changes: Change[] = []) {
+  if (!context.pagePlanRevision) return;
+  const revision = await pageRevision(context.memoryRoot, pageId, changes);
+  if (revision.current !== context.pagePlanRevision) {
     throw new ToolExecutionFailure("execution_failed", "The page files changed. Review Your Files before retrying.", false);
   }
+  return revision.next;
 }
 
 async function saveFirstPlan(context: ToolContext, input: Record<string, unknown>) {
@@ -300,8 +322,6 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
         throw new ToolExecutionFailure("invalid_input", goals.status === "conflict" ? GOALS_FILE_CONFLICT : "Your Goals is unavailable.");
       }
       name = goals.name;
-    } else {
-      await checkPagePlanRevision(context, page.id);
     }
     const root = await realpath(memoryRoot);
     const relative = toMemoryRelativePath(memoryRoot, path.join(path.dirname(file), name));
@@ -333,7 +353,7 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     const correctExistingEntry = correction != null && preservesStartingSnapshots(currentJournal, correction);
     const journalNext = Buffer.from(correctExistingEntry ? correction : prependJournalEntry(currentJournal, entry));
     const journalRelative = path.posix.join(path.posix.dirname(relative), "journal.md");
-    await savePageChanges(memoryRoot, `Update ${relative} and record the change`, [
+    await saveTrackedChanges(context, page.id, `Update ${relative} and record the change`, [
       { file: target, relative, before, next },
       { file: journalFile, relative: journalRelative, before: "bytes" in journal ? journal.bytes : null, next: journalNext },
     ]);
@@ -465,7 +485,7 @@ async function appendPageJournal(context: ToolContext, input: Record<string, unk
     }
     if (next === journal.content) return { path: relative, status: "already_present" };
     const message = extend_entry_contains ? `Extend Journal entry in ${relative}` : `Add Journal entry to ${relative}`;
-    await savePageChanges(memoryRoot, message, [
+    await saveTrackedChanges(context, page.id, message, [
       { file: target, relative, before: journal.bytes, next: Buffer.from(next) },
     ]);
     await refreshYourPages(memoryRoot);
@@ -475,6 +495,16 @@ async function appendPageJournal(context: ToolContext, input: Record<string, unk
 }
 
 type Change = { file: string; relative: string; before: Buffer | null; next: Buffer };
+
+async function saveTrackedChanges(context: ToolContext, pageId: string, message: string, changes: Change[]) {
+  const { memoryRoot, pageSaveProgress } = context;
+  if (pageSaveProgress && pageSaveProgress.pageId !== pageId) {
+    throw new ToolExecutionFailure("invalid_input", "Finish the pending save on its original page.", false);
+  }
+  const next = await checkPagePlanRevision(context, pageId, changes);
+  await savePageChanges(memoryRoot, message, changes);
+  if (pageSaveProgress) pageSaveProgress.committedRevision = next;
+}
 
 async function savePageChanges(memoryRoot: string, message: string, changes: Change[]): Promise<void> {
   const written: Array<Change & { mode?: number }> = [];
