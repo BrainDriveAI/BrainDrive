@@ -49,6 +49,7 @@ Use these terms consistently in developer pages, issues, reviews, and AI-agent i
 - **gateway** or **API**: the Fastify server and route composition under `builds/typescript/gateway/`.
 - **engine**: model loop, streaming, approvals, and tool-call execution under `builds/typescript/engine/`.
 - **tools**: built-in memory operations plus registered MCP capabilities assembled by `builds/typescript/tools.ts`.
+- A **deferred tool** is available through [tool discovery](integrations/mcp-and-tools.md#discovery-and-execution). The model can request its definition for the current turn. The owner's `always_send_tools` preference controls which definitions appear at the start of each turn.
 - **auth** and **config**: authentication/authorization modules and runtime configuration. They are related, not interchangeable.
 - **file-backed memory**: user-owned files and git-aware history handled under `builds/typescript/memory/` and `memory-tools/`.
 - **secrets**: protected credential material under `builds/typescript/secrets/`; secrets are not part of ordinary memory backup semantics.

@@ -18,6 +18,8 @@ BrainDrive does not have one universal request flow. The route, authentication m
 6. `ToolExecutor` invokes an in-process or configured MCP-backed tool. MCP clients use Streamable HTTP and forward the derived request context to a declared server.
 7. The gateway records tool messages and assistant text in the conversation repository and formats client SSE events.
 
+When a tool is deferred, the model can search with `tool_discover`. For a permitted match, the model can send the returned `load` object to `tool_discover` to obtain the definition for this turn. Calling the tool is a separate step. Auth checks permission again at execution, so revoking access after discovery still takes effect. See [discovery and execution](../integrations/mcp-and-tools.md#discovery-and-execution).
+
 The selected adapter can report a model's context limit before the gateway constructs the budget. The stream distinguishes an unknown budget, a prompt that exceeds a known budget, and a provider connection failure.
 
 Create an Expert displays a turn failure in the interview where the next response would appear and shows the submitted request below it. The client can restore a recorded failure when the draft reopens. **Try Again** uses that request and its failure ID so the Gateway can retry the same turn without duplicating the owner's message.
