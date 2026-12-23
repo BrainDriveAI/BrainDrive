@@ -362,6 +362,49 @@ describe("Expert page work", () => {
     }
   });
 
+  it("preserves dated history during work edits and permits a separate exact correction to history", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-page-history-"));
+    const id = "10000000-0000-4000-8000-000000000001";
+    const folder = `documents/${id}`;
+    const file = `${folder}/goals.md`;
+    const journal = `${folder}/journal.md`;
+    const earlier = "- 2026-12-22: Agreed to two walks.";
+    const today = "- 2026-12-23: Agreed to three walks.";
+    const original = `# Your Goals\n\nWalk twice.\n\n## Changelog\n\n${earlier}\n\n## Notes\n\nKeep Friday free.\n`;
+    const history = `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n`;
+    const edit = fileOpsTools().find(({ name }) => name === "memory_update_page_work")!;
+    const change = { path: file, change: "Adjust walks.", reason: "The owner changed the schedule." };
+    const update = { ...change, find: "Walk twice.", replace: "Walk three times." };
+    try {
+      await mkdir(path.join(root, folder), { recursive: true });
+      await writeFile(path.join(root, "documents/projects.json"), JSON.stringify([{ id, name: "Walking", expert_instance_id: id }]));
+      await writeFile(path.join(root, file), original);
+      await writeFile(path.join(root, journal), history);
+      await ensureGitReady(root);
+      await commitMemoryChange(root, "Seed walking history");
+      await expect(edit.execute(toolContext(root), {
+        ...update, additional_edits: [{ find: earlier, replace: earlier }],
+      })).rejects.toThrow(/change its wording/u);
+      await expect(edit.execute(toolContext(root), {
+        ...update, additional_edits: [{ find: "two walks", replace: "three walks" }],
+      })).rejects.toThrow(/Keep earlier Changelog/u);
+      expect(await readFile(path.join(root, file), "utf8")).toBe(original);
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(history);
+
+      const appended = earlier + "\n" + today;
+      await edit.execute(toolContext(root), { ...update, additional_edits: [{ find: earlier, replace: appended }] });
+      const expected = original.replace(update.find, update.replace).replace(earlier, appended);
+      expect(await readFile(path.join(root, file), "utf8")).toBe(expected);
+      const corrected = "- 2026-12-21: Agreed to two walks.";
+      await edit.execute(toolContext(root), {
+        ...change, find: earlier, replace: corrected, change: "Correct the original date.", reason: "Owner clarified the date.",
+      });
+      expect(await readFile(path.join(root, file), "utf8")).toBe(expected.replace(earlier, corrected));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { scenario: "a balance correction on an existing page", balanceCorrection: true, spendingChange: false, fresh: false },
     { scenario: "a new spending decision on an existing page", balanceCorrection: false, spendingChange: true, fresh: false },

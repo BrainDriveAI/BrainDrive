@@ -190,7 +190,10 @@ export function createExpertContextTool(pageId: string, expert: {
           ...(!parsed.data.include.includes("instructions") ? { primary_instructions: primaryInstructions } : {}),
         } : {}),
       };
-      const resultBudget = options?.resultBudget();
+      const available = options?.resultBudget();
+      // Leave space for edits and a verification read in the same turn. Only
+      // bundled guidance is shortened. Requested work files remain complete.
+      const resultBudget = firstRead && available !== undefined ? Math.floor(available * 2 / 3) : available;
       if (firstRead && resultBudget !== undefined && estimateContextTokens(JSON.stringify(result)) > resultBudget) {
         result.host_guidance = await loadGuidance(true);
       }
