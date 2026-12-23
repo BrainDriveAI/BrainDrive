@@ -8,11 +8,13 @@ import { promisify } from "node:util";
 import Fastify from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createLocalPaaAuthService } from "../auth/policy.js";
 import { buildBootstrapPrompt } from "../config.js";
 import { estimateContextOverhead, estimateMessagesTokens } from "../context-budget.js";
 import type { AuthContext, GatewayMessage, PaaAuthContext } from "../contracts.js";
 import { ToolExecutor } from "../engine/tool-executor.js";
 import { commitMemoryChange, ensureGitReady, historyForPath } from "../git.js";
+import { configureAuditFileSink, disableAuditFileSink } from "../logger.js";
 import { EXPERT_WELCOME_EXTENSION, newExpertFiles, readExpertArchive, writeExpertArchive } from "../memory/expert-package.js";
 import { DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
 import { MarkdownConversationStore } from "../memory/conversation-store-markdown.js";
@@ -970,6 +972,81 @@ describe("Phase 1 Expert package workflow", () => {
     await experts.provisionBundled(bundled, false);
     expect(await experts.starterGuidance()).toBe(previous);
     expect((await historyForPath(memoryRoot, starter))[0]?.message).toBe("Record previous Starter");
+  });
+
+  it("delivers Finance balance and correction checks to new pages while retaining reviewed owner instructions", async () => {
+    const bundled = (await loadBundledExperts(path.resolve(".")))!;
+    await experts.provisionBundled(bundled, true);
+    const { page_id: id } = (await readExpertSetup(memoryRoot))!.defaults.finance;
+    const { file } = await experts.chatContext(id);
+    expect(file.content).toContain("A paycheck deposit increases savings");
+    expect(file.content).toContain("Check every active section of both Goals and Plan");
+    expect(file.content).toContain("Read both saved files again");
+
+    const settings = await experts.editorSettings(id);
+    const custom = { ...file, content: file.content + "\nUse the owner's preferred currency.\n" };
+    const { review_token } = await experts.reviewInstructionEdit(id, settings.instructions_revision, custom);
+    await experts.saveFile(id, custom.path, custom.content, review_token);
+    await experts.provisionBundled(bundled, false);
+    expect((await experts.chatContext(id)).file).toEqual(custom);
+  });
+
+  it("rereads corrected Finance milestones in the same turn without changing the starting snapshot", async ({ onTestFinished }) => {
+    configureAuditFileSink(memoryRoot);
+    onTestFinished(() => disableAuditFileSink());
+    const bundled = (await loadBundledExperts(path.resolve(".")))!;
+    await experts.provisionBundled(bundled, true);
+    const { page_id: id } = (await readExpertSetup(memoryRoot))!.defaults.finance;
+    const auth = { permissions: { memory_access: true } } as AuthContext;
+    const authService = createLocalPaaAuthService(() => ({
+      actor_id: "owner", actor_type: "owner", created_at: new Date().toISOString(),
+    }), memoryRoot);
+    const paaAuthContext = await authService.authenticate({ authentication_id: "fixture", correlation_id: "finance-correction" });
+    const context = { memoryRoot, auth, authService, paaAuthContext, correlationId: "finance-correction" };
+    const reader = createExpertContextTool(id, await experts.chatContext(id), () => experts.sharedGuidance());
+    const { pageWorkTools } = await import("../memory-tools/file-ops/page-work.js");
+    const tools = pageWorkTools();
+    const original = "$120 saved toward $600.";
+    const action = "Add $40 from pay to reach $160.";
+    const history = "## Changelog\n\n- Original goal was $600.";
+    const firstPlan = tools.find((tool) => tool.name === "memory_save_first_plan")!;
+    await firstPlan.execute(context, {
+      page_id: id, starting_point: original, first_action: action,
+      goals_edits: [{ find: "**Status:** Not started", replace: `**Status:** Active\n\n${original}` }],
+      plan_edits: [
+        { find: "**Status:** Not started", replace: `**Status:** Active\n\n${action}` },
+        { find: "## Destination", replace: "## Destination\n\nReach $600 in 12 deposits." },
+        { find: "## Evidence and checkpoint", replace: "## Evidence and checkpoint\n\nReview at $600." },
+        { find: "## Changelog", replace: history },
+      ],
+    });
+    const include = ["goals", "plan"];
+    await expect(reader.execute(context, { include })).resolves.toMatchObject({
+      files: [{ content: expect.stringContaining(original) }, { content: expect.stringContaining("Review at $600.") }],
+    });
+
+    const update = tools.find((tool) => tool.name === "memory_update_page_work")!;
+    const correction = { change: "Start at $160 toward $720.", reason: "Owner corrected both amounts." };
+    await update.execute(context, {
+      path: `documents/${id}/goals.md`, find: original, replace: correction.change, ...correction,
+    });
+    await update.execute(context, {
+      path: `documents/${id}/plan.md`, find: action, replace: "Add $40 from pay to reach $200.", ...correction,
+      additional_edits: [
+        { find: "Reach $600 in 12 deposits.", replace: "Reach $720 in 14 deposits." },
+        { find: "Review at $600.", replace: "Review at $720." },
+      ],
+    });
+    const result = await reader.execute(context, { include }) as { files: { content: string }[] };
+    expect(result.files[0]!.content).toContain(correction.change);
+    const plan = result.files[1]!.content;
+    expect(plan).toContain("Add $40 from pay to reach $200.");
+    expect(plan).toContain("Reach $720 in 14 deposits.");
+    expect(plan).toContain("Review at $720.");
+    expect(plan.split("## Changelog")[0]).not.toContain("$600");
+    expect(plan).toContain(history);
+    const journal = await readFile(path.join(memoryRoot, "documents", id, "journal.md"), "utf8");
+    expect(journal).toContain(`- Entry: ${original}\n- First action: ${action}`);
   });
 
   it("adds bundled welcomes to existing pages while preserving the owner's files and welcome choices", async () => {

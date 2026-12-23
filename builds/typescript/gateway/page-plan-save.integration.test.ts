@@ -200,6 +200,82 @@ function errorEvent(body: string): { conversation_id: string; failure: Conversat
   return JSON.parse(event![1]!);
 }
 
+describe("Expert corrections", () => {
+  const correct = (content: string) => app.inject({
+    method: "POST", url: "/message", headers, payload: { content, metadata: { project: pageId } },
+  });
+
+  it("keeps each same-day changelog entry when a correction replaces its dated line", async () => {
+    const page = `documents/${pageId}`;
+    const previous = "- 2026-12-23: Started an active plan for four walks.";
+    const added = "- 2026-12-23: Three walks fit the revised schedule.";
+    const original = `# Your Plan\r\n\r\nFour walks.\r\n\r\n## Changelog\r\n\r\n${previous}\r\n`;
+    const file = path.join(root, "owner-memory", page, "plan.md");
+    await writeFile(file, original);
+    const update = {
+      path: `${page}/plan.md`, find: "Four walks.", replace: "Three walks.",
+      change: "Adjusted weekly target.", reason: "One fewer free day.",
+      additional_edits: [{ find: previous, replace: added }],
+    };
+    modelSequence(modelWrite("change", "memory_update_page_work", update), modelResponse({ content: "Updated." }));
+    const result = await correct("Change the target to three walks and save it.");
+    expect(result.body).toContain("event: done");
+    expect(await readFile(file, "utf8")).toBe(original.replace("Four walks.", "Three walks.")
+      .replace(previous, previous + "\r\n" + added));
+  });
+
+  it("finishes a 32K Finance correction with two file checks and an intact starting snapshot", async () => {
+    const projects = await app.inject({ method: "GET", url: "/projects", headers });
+    pageId = projects.json().projects.find(({ name }: { name: string }) => name === "Finance").id;
+    const folder = path.join(root, "owner-memory", "documents", pageId);
+    // Two 4.5 KB documents and two verification reads exercise the continuation budget.
+    const notes = "Keep essential expenses covered before each Friday deposit.\n".repeat(77);
+    const original = "- 2026-12-23: Started at $120 toward $600.";
+    const correction = "- 2026-12-23: Start at $160 toward $720.";
+    const files = ["goals", "plan"];
+    for (const name of files) {
+      await writeFile(path.join(folder, name + ".md"),
+        `# Your ${name}\n\n**Status:** Active\n\n${notes}\nTarget $600.\n\n## Changelog\n\n${original}\n`);
+    }
+    const snapshot = "## 2026-12-23 - Starting snapshot\n\n- Entry: $120 toward $600.\n- First action: Add $40 from pay.\n";
+    const journal = path.join(folder, "journal.md");
+    await writeFile(journal, await readFile(journal, "utf8") + "\n" + snapshot);
+    const verify = (id: string) => modelWrite(id, "memory_read_expert_context", { include: [...files, "recent_journal"] });
+    const updates = files.map((name) => modelWrite(name, "memory_update_page_work", {
+      path: `documents/${pageId}/${name}.md`, find: "Target $600.", replace: "Target $720. First balance $200.",
+      additional_edits: [{ find: original, replace: correction }],
+      change: "Start at $160 toward $720.", reason: "Owner corrected the figures.",
+    }));
+    const provider = modelSequence(
+      modelWrite("start", "memory_read_expert_context", {
+        include: ["root", "instructions", "page_overlay", "profile", ...files, "recent_journal"],
+      }),
+      ...updates, verify("check"), verify("confirm"), modelResponse({ content: "First balance $200." }),
+    );
+    const result = await correct("Update Goals and Plan. I started at $160 toward $720. Check the first $40 deposit.");
+    expect(result.body).not.toContain("context_overflow");
+    expect(result.body).toContain("First balance $200.");
+    expect(result.body).toContain("event: done");
+    expect(provider).toHaveBeenCalledTimes(6);
+    const { messages } = JSON.parse(String(provider.mock.calls.at(-1)?.[1]?.body)) as {
+      messages: { tool_call_id?: string; content: string }[];
+    };
+    const [goals, plan, saved] = await planFiles();
+    for (const id of ["check", "confirm"]) {
+      const result = JSON.parse(messages.find((item) => item.tool_call_id === id)!.content);
+      expect(result.output.files).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: "goals", content: goals }),
+        expect.objectContaining({ kind: "plan", content: plan }),
+      ]));
+    }
+    for (const file of [goals, plan]) {
+      expect(file).toContain("Target $720. First balance $200.");
+      expect(file).toContain(original + "\n" + correction);
+    }
+    expect(saved).toContain(snapshot);
+  });
+});
+
 describe("Expert plan save recovery", () => {
   async function startCorrection() {
     modelSequence(modelWrite("first", "memory_save_first_plan", firstPlan()), modelResponse({ content: "Saved." }));

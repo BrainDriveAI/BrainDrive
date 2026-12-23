@@ -126,6 +126,54 @@ function applyExactEdits(text: string, edits: z.infer<typeof exactEdit>[], docum
   return next;
 }
 
+// The page templates keep dated history under a level-two Changelog heading.
+// An edit confined to that section can intentionally correct a historical fact.
+function pageChangelog(text: string) {
+  const heading = /^##[ \t]+Changelog[ \t]*$/imu.exec(text);
+  if (!heading) return;
+  const start = heading.index + heading[0].length;
+  const rest = text.slice(start);
+  const next = /^#{1,2}[ \t]+/mu.exec(rest);
+  const end = start + (next?.index ?? rest.length);
+  return { start, end, body: text.slice(start, end) };
+}
+
+const datedLine = /^[-*] \d{4}-\d{2}-\d{2}\b[^\r\n]*$/u;
+
+function applyPageUpdate(text: string, edits: z.infer<typeof exactEdit>[], title: string) {
+  const log = pageChangelog(text);
+  if (!log) return applyExactEdits(text, edits, title);
+  const changesWork = edits.some(({ find }) => {
+    const index = text.indexOf(find);
+    return index < log.start || index + find.length > log.end;
+  });
+  if (!changesWork) return applyExactEdits(text, edits, title);
+
+  // A model may target yesterday's or today's entry as the anchor for a new
+  // line. Keep the original line verbatim, even when both dates are the same.
+  const newline = log.body.startsWith("\r\n") ? "\r\n" : "\n";
+  const lines = log.body.split(/\r?\n/u);
+  const next = applyExactEdits(text, edits.map((edit) => {
+    const { find, replace } = edit;
+    if (find === replace || !datedLine.test(find) || !datedLine.test(replace) || !lines.includes(find)) return edit;
+    return { find, replace: find + newline + replace };
+  }), title);
+
+  // Reject ambiguous destructive edits before either the file or Journal is written.
+  const after = pageChangelog(next)?.body.split(/\r?\n/u) ?? [];
+  let cursor = 0;
+  for (const line of lines) {
+    if (!datedLine.test(line)) continue;
+    const index = after.indexOf(line, cursor);
+    if (index < 0) {
+      throw new ToolExecutionFailure("invalid_input",
+        "Keep earlier Changelog entries intact when updating current work. Add a dated line or correct history separately.");
+    }
+    cursor = index + 1;
+  }
+  return next;
+}
+
 function isBlankPageWork(content: string): boolean {
   return /^(?:# Your (?:Goals|Plan))?\s*$/u.test(content) || /^\*\*Status:\*\* Not started\r?$/miu.test(content);
 }
@@ -332,7 +380,7 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     const before = await readExistingFile(target);
     if (!before) throw new ToolExecutionFailure("not_found", "That page file is unavailable.");
     const title = PAGE_WORK_FILES[name];
-    const next = Buffer.from(applyExactEdits(before.toString("utf8"), [{ find, replace }, ...additional_edits], title));
+    const next = Buffer.from(applyPageUpdate(before.toString("utf8"), [{ find, replace }, ...additional_edits], title));
     const journalFile = path.join(path.dirname(target), "journal.md");
     const journal = await readPageJournal(journalFile);
     if (journal.status === "unreadable" || journal.status === "needs_repair") {
@@ -677,7 +725,7 @@ export function pageWorkTools(): ToolDefinition[] {
           replace: { type: "string" },
           additional_edits: {
             type: "array", maxItems: maxAdditionalEdits,
-            description: "Other disjoint edits to the same file in the same save, such as existing status, date and changelog fields. Match the text from before any edits.",
+            description: "Disjoint edits to the same original file. Append dated Changelog entries. A dated line replacing another during a work update is added after it.",
             items: {
               type: "object", properties: { find: { type: "string" }, replace: { type: "string" } },
               required: ["find", "replace"], additionalProperties: false,
