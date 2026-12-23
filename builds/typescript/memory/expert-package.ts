@@ -18,6 +18,12 @@ const ENTRY_LIMIT = 200;
 export const EXPERT_ARCHIVE_LIMIT = 6 * 1024 * 1024;
 export const EXPERT_WELCOME_EXTENSION = "ai.braindrive.welcome";
 
+// Settings accepts display names, while installed packages store identifiers.
+export function expertNameId(name: string, limit?: number): string {
+  return name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/gu, "-")
+    .slice(0, limit).replace(/^-+|-+$/gu, "");
+}
+
 const skillName = z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 const expertWelcomeSchema = z.object({
   title: z.string().trim().min(1).max(120),

@@ -788,7 +788,10 @@ describe("Phase 1 Expert package workflow", () => {
     } });
     const settings = await experts.settings(page.id);
     const availableSkills = settings.skills.filter(({ path }) => path !== settings.instructions_path).map(({ name }) => name);
-    for (const name of ["monthly-review", "planner", "missing-skill"]) {
+    for (const name of ["Weekly Review.", "weekly_review", "Weekly   Review", "Weekly — Review"]) {
+      expect(await resolve(name)).toEqual(await resolve("weekly-review"));
+    }
+    for (const name of ["monthly-review", "planner", "missing-skill", "weekly", "weekly-review-extra", "weekly/review", "!!!"]) {
       expect(await resolve(name)).toEqual({ status: "ok", output: { status: "unavailable", name, available_skills: availableSkills } });
     }
     // An old chat can still mention this name after the owner removes it.
@@ -1214,6 +1217,16 @@ describe("Phase 1 Expert package workflow", () => {
       .toMatchObject({ status: "ok", output: { files: [{ kind: "recent_journal", path: journalPath, journal_status: "needs_repair" }] } });
     expect(await executor.execute(auth, { ...context, paaAuthContext: revoked }, "tool_discover", { name: extra.name }))
       .toMatchObject({ status: "denied", output: { code: "not_permitted" } });
+    expect(executor.getTool(extra.name)).toBeUndefined();
+    const restricted = { ...auth, permissions: { ...auth.permissions, memory_access: false } };
+    const denied = await executor.execute(restricted, { ...context, auth: restricted }, "tool_discover", { query: "not a tool name" });
+    expect(denied).toMatchObject({ status: "ok", output: {
+      matches: [], alternatives: [{ name: extra.name, authorization: "not_permitted" }],
+    } });
+    const miss = await executor.execute(auth, context, "tool_discover", { query: "not a tool name" });
+    expect(miss).toMatchObject({ status: "ok", output: {
+      matches: [], alternatives: [{ name: extra.name, authorization: "available" }],
+    } });
     expect(executor.getTool(extra.name)).toBeUndefined();
     expect(await executor.execute(auth, context, "tool_discover", { query: "expert_skill" }))
       .toMatchObject({ status: "ok", output: { matches: [{ name: extra.name, authorization: "available" }] } });

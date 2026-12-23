@@ -7,7 +7,7 @@ import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import { estimateContextTokens } from "../context-budget.js";
 import type { ToolDefinition } from "../contracts.js";
 import { GOALS_FILE_CONFLICT, LEGACY_GOALS_FILE, resolveExpertGoals } from "../memory/your-pages.js";
-import { newExpertSkillFiles, type ExpertFile, type ExpertPackage } from "../memory/expert-package.js";
+import { expertNameId, newExpertSkillFiles, type ExpertFile, type ExpertPackage } from "../memory/expert-package.js";
 import { ExpertPortabilityError, inspectExpertFiles } from "../memory/expert-portability.js";
 import { ToolExecutionFailure } from "../tool-error.js";
 import { readActivePageJournal } from "./file-ops/page-work.js";
@@ -215,7 +215,7 @@ export function createExpertContextTool(pageId: string, expert: {
 export function createExpertSkillTool(loadExpert: () => Promise<InstalledExpert | null>): ToolDefinition {
   return {
     name: "memory_resolve_expert_skill",
-    description: "Resolve requests to run a named skill, including repeats. For ordinary questions follow the Expert instructions without this lookup. For each available result, use memory_read on skill_path in this turn before replying. Never reuse an earlier turn's skill file. On an unavailable result, available_skills is the complete list of names to report in your reply.",
+    description: "Resolve a named skill, including repeats. Pass only its name, without the request or arguments. Skip ordinary questions. For each available result, use memory_read on skill_path in this turn before replying. Never reuse an earlier turn's skill file. On an unavailable result, available_skills is the complete list of names to report in your reply.",
     readOnly: true,
     requiresApproval: false,
     inputSchema: {
@@ -227,7 +227,8 @@ export function createExpertSkillTool(loadExpert: () => Promise<InstalledExpert 
     execute: async (context, input) => {
       authorize(context.auth, "memory_access");
       const name = requestedName.parse(input.name);
-      const normalized = name.toLowerCase().replace(/\s+/gu, "-");
+      // Never interpret paths as names or truncate a longer query to an existing ID.
+      const normalized = /[\\/]/u.test(name) ? "" : expertNameId(name);
       const expert = await loadExpert();
       if (!expert) return { status: "unavailable", name, available_skills: [] };
       const skills = expert.skills.filter((skill) => skill.path !== expert.instructions_path);

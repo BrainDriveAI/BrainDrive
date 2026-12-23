@@ -85,10 +85,22 @@ export class ToolExecutor {
           throw new ToolExecutionFailure("invalid_input", "Provide a short tool search query.");
         }
         const words = input.query.toLowerCase().trim().split(/\s+/u);
-        const matches = [...this.registry.values()].filter((tool) => {
+        const deferred = [...this.registry.values()].filter((tool) => !this.isLoaded(tool.name));
+        const matches = deferred.filter((tool) => {
           const text = `${tool.name} ${tool.description}`.toLowerCase();
-          return !this.isLoaded(tool.name) && words.every((word) => text.includes(word));
+          return words.every((word) => text.includes(word));
         });
+        if (!matches.length && deferred.length) {
+          // A catalog search cannot tell whether the requested data exists.
+          return {
+            matches: [],
+            hint: "Search covers tool names and descriptions only. Load a suitable tool by exact name to look up current data.",
+            alternatives: await Promise.all(deferred.slice(0, 24).map(async (tool) => ({
+              name: tool.name,
+              authorization: await permitted(tool) ? "available" : "not_permitted",
+            }))),
+          };
+        }
         return { matches: await Promise.all(matches.slice(0, 8).map(async (tool) => ({
           name: tool.name,
           description: tool.description.slice(0, 240),
