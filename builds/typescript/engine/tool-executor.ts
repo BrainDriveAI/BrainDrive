@@ -101,11 +101,21 @@ export class ToolExecutor {
             }))),
           };
         }
-        return { matches: await Promise.all(matches.slice(0, 8).map(async (tool) => ({
-          name: tool.name,
-          description: tool.description.slice(0, 240),
-          authorization: await permitted(tool) ? "available" : "not_permitted",
-        }))) };
+        const results = await Promise.all(matches.slice(0, 8).map(async (tool) => {
+          const allowed = await permitted(tool);
+          return {
+            name: tool.name,
+            description: tool.description.slice(0, 240),
+            authorization: allowed ? "available" : "not_permitted",
+            ...(allowed ? { load: { name: tool.name } } : {}),
+          };
+        }));
+        return {
+          matches: results,
+          ...(results.some((result) => result.load) ? {
+            hint: "Search has not loaded any tools. Call tool_discover with the chosen match's load object, then call the loaded tool.",
+          } : {}),
+        };
       },
     };
   }

@@ -1228,9 +1228,20 @@ describe("Phase 1 Expert package workflow", () => {
       matches: [], alternatives: [{ name: extra.name, authorization: "available" }],
     } });
     expect(executor.getTool(extra.name)).toBeUndefined();
-    expect(await executor.execute(auth, context, "tool_discover", { query: "expert_skill" }))
-      .toMatchObject({ status: "ok", output: { matches: [{ name: extra.name, authorization: "available" }] } });
-    expect(await executor.execute(auth, context, "tool_discover", { name: extra.name }))
+    const query = { query: "expert_skill" };
+    const blocked = await executor.execute(restricted, { ...context, auth: restricted }, "tool_discover", query);
+    expect(blocked).toMatchObject({ status: "ok", output: { matches: [{ name: extra.name, authorization: "not_permitted" }] } });
+    expect(blocked.output).not.toHaveProperty("matches.0.load");
+    const search = await executor.execute(auth, context, "tool_discover", query);
+    expect(search).toMatchObject({ status: "ok", output: {
+      matches: [{ name: extra.name, authorization: "available", load: { name: extra.name } }],
+    } });
+    expect(executor.getTool(extra.name)).toBeUndefined();
+    const { load } = (search.output as { matches: [{ load: { name: string } }] }).matches[0];
+    expect(await executor.execute(auth, { ...context, paaAuthContext: revoked }, "tool_discover", load))
+      .toMatchObject({ status: "denied" });
+    expect(executor.getTool(extra.name)).toBeUndefined();
+    expect(await executor.execute(auth, context, "tool_discover", load))
       .toEqual({ status: "ok", output: { name: extra.name, status: "loaded" } });
     expect(executor.listTools(auth).map(({ name }) => name)).toEqual([tool.name, extra.name, "tool_discover"]);
   });
