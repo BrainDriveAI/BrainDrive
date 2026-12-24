@@ -117,12 +117,18 @@ function replyTo(messages, tools) {
   }
   if (prompt === "Please draft my Expert now." && messages.some((message) =>
     message.role === "user" && message.content === balconyPrompt)) {
-    const callId = "fixture-balcony-draft";
-    if (messages.slice(lastUser + 1).some((message) => message.tool_call_id === callId)) {
+    const turn = messages.slice(lastUser + 1);
+    const missing = turn.find((message) => message.tool_call_id === "fixture-balcony-missing-opener");
+    if (turn.some((message) => message.tool_call_id === "fixture-balcony-draft")) {
       return { role: "assistant", content: "Your balcony draft was reviewed." };
     }
-    return toolCall(callId, "expert_save_draft", {
+    // Omit the opener once. Only correct the draft when the tool explains what is missing.
+    if (missing && !JSON.parse(missing.content).output?.message?.includes("opening_question")) {
+      return { role: "assistant", content: "The missing question was not identified." };
+    }
+    return toolCall(missing ? "fixture-balcony-draft" : "fixture-balcony-missing-opener", "expert_save_draft", {
       name: "Balcony Herbs",
+      ...(missing ? { opening_question: "Which herbs would you like to grow?" } : {}),
       description: "Plan two herb pots for a small balcony.",
       instructions: "Help the owner choose herbs for two pots within the $35 budget. Use the reported hours of direct sun.",
       skills: [],

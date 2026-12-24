@@ -25,8 +25,9 @@ const documentDrafts = z.array(z.object({
 }).strict()).max(8).optional();
 const workLine = z.string().trim().min(1).max(2000).regex(/^[^\x00-\x1f\x7f]+$/u);
 const skillDraft = createRequest.extend({ instructions: z.string().trim().min(1).max(12000) }).strict();
+const openingQuestion = z.string().trim().max(240).regex(/^[^\x00-\x1f\x7f]*$/u);
 const draftRequest = createRequest.extend({
-  opening_question: z.string().trim().max(240).regex(/^[^\x00-\x1f\x7f]*$/u).optional(),
+  opening_question: openingQuestion.min(1),
   skills: z.array(skillDraft),
   templates: documentDrafts,
   references: documentDrafts,
@@ -64,8 +65,8 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
         name: { type: "string", maxLength: 120 },
         description: { type: "string", maxLength: 1024 },
         opening_question: {
-          type: "string", maxLength: 240,
-          description: "Ask for one fact or decision in plain language. Default to the main outcome alone unless the owner chose a different first input. Remove any part that needs a second answer. Use only shareable, generic wording without private details.",
+          type: "string", minLength: 1, maxLength: 240,
+          description: "Ask for one fact or decision specific to the Expert’s job. Name the task in plain language. Start with the main outcome unless the owner chose a different first input. Remove any part that needs a second answer. Omit private details.",
         },
         instructions: {
           type: "string",
@@ -126,12 +127,18 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
           additionalProperties: false,
         },
       },
-      required: ["name", "description", "instructions", "skills"],
+      required: ["name", "description", "instructions", "opening_question", "skills"],
       additionalProperties: false,
     },
     approvalSummary: async (input) => {
       const parsed = draftRequest.safeParse(input);
-      if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Include the Expert’s name, description, instructions, and a list of any extra skills.");
+      if (!parsed.success) {
+        if (parsed.error.issues.some((issue) => issue.path[0] === "opening_question")) {
+          throw new ToolExecutionFailure("invalid_input",
+            "Resubmit the complete draft with opening_question. Ask for one input specific to the Expert’s job in a single line of 1–240 characters.");
+        }
+        throw new ToolExecutionFailure("invalid_input", "Include the Expert’s name, description, instructions, and a list of any extra skills.");
+      }
       const draft = parsed.data;
       try {
         await experts.requireBlankPage(pageId);
@@ -304,7 +311,10 @@ export async function registerExpertRoutes(
 
   app.post("/pages", async (_request, reply) => reply.code(201).send(await projects.createBlankExpertPage()));
 
-  const manualDraft = draftRequest.extend({ skills: z.array(skillDraft).optional() });
+  const manualDraft = draftRequest.extend({
+    opening_question: openingQuestion.optional(),
+    skills: z.array(skillDraft).optional(),
+  });
   app.post("/pages/:id/create-review", async (request) => {
     const { id } = pageParams.parse(request.params);
     const draft = manualDraft.parse(request.body);
