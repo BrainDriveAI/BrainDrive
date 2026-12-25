@@ -363,6 +363,7 @@ export class GatewayExpertService {
         "89a0ef054c656a33002caadace3dde07b3e2dcc67dd66934b950dfafc613a9cc",
         "4a05df08e5405132de2716558ce20585a69811c96973d93bf800357db6e665d6",
         "7fd54dd5157ecec6eb68a1f22b4f55cb12db67f840e631d4f022241def7e810c",
+        "dfc39bddfd79f6a50552800097f64b54c298795059e0c4d31832240ef05027e7",
       ]);
       const setup = await provisionDefaultExperts(this.memoryRoot, {
         fresh,

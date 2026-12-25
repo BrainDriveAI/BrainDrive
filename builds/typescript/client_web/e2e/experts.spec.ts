@@ -293,6 +293,11 @@ test("starts the Create interview from the first typed request", async ({ page, 
   await expect(creator.getByRole("textbox", { name: "Your answer" })).toBeVisible();
   await creator.getByText("Previous answers", { exact: true }).click();
   await expect(creator.getByText(request, { exact: true })).toBeVisible();
+  await creator.getByRole("textbox", { name: "Your answer" }).fill("Draft it now.");
+  await creator.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(creator.getByText("Choose Draft Expert to review your plan.", { exact: true })).toBeVisible();
+  await expect(creator.getByRole("button", { name: "Save Expert" })).toHaveCount(0);
+  await expect(creator.getByRole("button", { name: "Draft Expert", exact: true })).toBeEnabled();
 });
 
 test("keeps unfinished Create an Expert interviews on their own pages", async ({ page, isMobile }) => {

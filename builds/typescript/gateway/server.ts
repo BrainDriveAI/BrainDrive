@@ -103,8 +103,7 @@ import { EXPERT_STARTER_PATH, writeMemoryFileAtomically } from "../memory/expert
 import { createModelSettingsHistory } from "./model-settings-history.js";
 import { ToolExecutionFailure } from "../tool-error.js";
 import { readExistingFile, recordWorkFileChange, WorkFileHistoryError } from "../memory/work-file-history.js";
-import { createExpertBuilderContextTool } from "../memory-tools/expert-builder-context.js";
-import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
+import { expertBuilderTools, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
 import { createChatMemorySession } from "../memory-tools/chat-policy.js";
 import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { GatewaySkillService } from "./skills.js";
@@ -976,7 +975,7 @@ export async function buildServer(rootDir = process.cwd()) {
     const skillSaveContext = expertContext;
     const skillResolver = createExpertSkillTool(() => scopedExpertId ? experts.settings(scopedExpertId) : Promise.resolve(null));
     const chatTools = isStarterTurn
-      ? [createExpertBuilderContextTool(listBuilderExperts, body.metadata?.expert_creation), expertDraftTool(experts, activePage.id)]
+      ? expertBuilderTools(experts, activePage.id, listBuilderExperts, body.metadata?.expert_creation)
       : [
           ...tools.filter((tool) => !scopedExpertId || !tool.userReplacement),
           ...(contextTool ? [contextTool] : []),

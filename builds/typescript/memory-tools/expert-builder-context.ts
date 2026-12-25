@@ -2,7 +2,8 @@ import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 
 import { authorize } from "../auth/authorize.js";
-import { expertCreationContext } from "../expert-creation-context.js";
+import type { z } from "zod";
+import type { expertCreationContext } from "../expert-creation-context.js";
 import type { ToolDefinition } from "../contracts.js";
 import { inspectExpertFiles } from "../memory/expert-portability.js";
 import { ToolExecutionFailure } from "../tool-error.js";
@@ -35,8 +36,7 @@ async function profilePreferences(memoryRoot: string): Promise<string[]> {
   return preferences;
 }
 
-export function createExpertBuilderContextTool(listExpertNames: () => Promise<string[]>, clientContext?: unknown): ToolDefinition {
-  const creation = expertCreationContext.safeParse(clientContext).data;
+export function createExpertBuilderContextTool(listExpertNames: () => Promise<string[]>, creation?: z.infer<typeof expertCreationContext>): ToolDefinition {
   return {
     name: "expert_builder_context",
     description: [
