@@ -726,12 +726,15 @@ test("reveals the initial Expert save at the bottom of a long creation chat", as
   await creator.getByRole("button", { name: "Draft Expert", exact: true }).click();
   const review = creator.getByRole("region", { name: "Review Expert draft" });
   await expect(review.getByRole("textbox", { name: "Expert name" })).toHaveValue("Balcony Herbs");
+  const openingQuestion = "Which herbs would you like to grow?";
+  await expect(review.getByRole("textbox", { name: "First question" })).toHaveValue(openingQuestion);
   await expect(review.getByRole("textbox", { name: "Instructions", exact: true })).toHaveValue(/Use the reported hours of direct sun/u);
   await expect(review.getByText("This Expert can work from its instructions alone. After saving, you can add a skill in Page Settings.", { exact: true })).toBeVisible();
   await expect(review.getByRole("textbox", { name: "Skill name", includeHidden: true })).toHaveCount(0);
   await review.getByRole("button", { name: "Save Expert", exact: true }).click();
 
   await expect(page.getByLabel("Current place")).toHaveText("Balcony Herbs");
+  await expect(page.getByRole("article", { name: "Expert opening question" })).toHaveText(openingQuestion);
   const saved = page.getByRole("heading", { name: "Your Expert is saved.", exact: true });
   await expect(saved).toBeInViewport({ ratio: 1 });
   await expect(saved).toHaveCount(1);

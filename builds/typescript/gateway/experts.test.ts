@@ -333,6 +333,7 @@ describe("Phase 1 Expert package workflow", () => {
     const tool = expertDraftTool(experts, blank.id);
     const draft = {
       name: "Puzzle Swap", description: "Organize a neighborhood exchange.", instructions: "Keep owners’ contact details private.",
+      opening_question: "Which puzzle would you like to trade?",
       skills: [
         { name: "Match Puzzles", description: "Use when someone requests a swap.", instructions: "Compare the exchange list with each request." },
         { name: "Write Swap Summary", description: "Use when the owner asks for an exchange summary.", instructions: "List completed and open swaps separately." },
@@ -370,11 +371,65 @@ describe("Phase 1 Expert package workflow", () => {
     expect(archive.files.find((file) => file.path === archive.instructions_path)?.content).toContain(draft.instructions);
   });
 
+  it("requires the guided draft to supply an opening question before review or save", async () => {
+    const blank = await projects.createBlankExpertPage();
+    const tool = expertDraftTool(experts, blank.id);
+    const auth = { permissions: { administration: true, memory_access: true } } as AuthContext;
+    const draft = {
+      name: "Garden Planner", description: "Plan a container garden.",
+      instructions: "Start with the available space.", skills: [],
+    };
+    for (const input of [draft, { ...draft, opening_question: "" }, { ...draft, opening_question: "   " }]) {
+      await expect(tool.approvalSummary!(input)).rejects.toThrow("opening_question");
+      await expect(tool.execute({ memoryRoot, auth, correlationId: "missing-opener" }, input)).rejects.toThrow("opening_question");
+    }
+    expect((await projects.getProject(blank.id))?.expert_instance_id).toBeNull();
+    expect(await projects.listProjectFiles(blank.id)).toEqual({ files: [] });
+    expect(tool.inputSchema).toMatchObject({
+      required: expect.arrayContaining(["opening_question"]),
+      properties: { opening_question: { minLength: 1, maxLength: 240 } },
+    });
+  });
+
+  it("keeps the default question for manual drafts and honors an explicit owner choice", async () => {
+    const { id } = await projects.createBlankExpertPage();
+    const draft = { name: "Garden Planner", description: "Plan a garden.", instructions: "Start with the space." };
+    const app = Fastify();
+    app.addHook("onRequest", async (request) => {
+      request.authContext = { permissions: { administration: true, memory_access: true, approval_authority: true } } as AuthContext;
+    });
+    try {
+      await registerExpertRoutes(app, { experts, projects, conversations: new GatewayConversationService(new MarkdownConversationStore(memoryRoot)) });
+      const review = async (opening_question?: string) => {
+        const response = await app.inject({
+          method: "POST", url: `/pages/${id}/create-review`, payload: { ...draft, opening_question },
+        });
+        expect(response.statusCode).toBe(200);
+        return response.json();
+      };
+      const fallback = "What would you like help with first?";
+      expect((await review()).opening_question).toBe(fallback);
+      expect((await review("   ")).opening_question).toBe(fallback);
+      const question = "Which space should we plant first?";
+      const edited = await review(question);
+      expect(edited.opening_question).toBe(question);
+      const saved = await app.inject({
+        method: "POST", url: `/pages/${id}/create`,
+        payload: { ...draft, opening_question: question, review_token: edited.review_token },
+      });
+      expect(saved.statusCode).toBe(201);
+      expect((await experts.chatContext(id)).openingQuestion).toBe(question);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("asks the draft author to count independent answers before proposing an opener", async () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const guidance = await experts.starterGuidance();
     expect(guidance).toMatch(/opening_question.*main outcome.*first input/i);
+    expect(guidance).toMatch(/opening_question.*rewrite it for this job/i);
     expect(guidance).toMatch(/opening_question.*independent answers.*question mark/i);
     expect(guidance).toMatch(/opening_question.*wait for the owner’s reply/i);
     const blank = await projects.createBlankExpertPage();
@@ -423,6 +478,7 @@ describe("Phase 1 Expert package workflow", () => {
     const tool = expertDraftTool(experts, blank.id);
     const draft = {
       name: "Puzzle Swap", description: "Organize exchanges.", instructions: "Keep contact details private.",
+      opening_question: "Which puzzle would you like to trade?",
       work: { goal: "Exchange puzzles fairly.", first_step: "List the available puzzles.", journal: "The schedule is undecided." },
     };
     const skill = { name: "Match Puzzles", description: "Use for new swaps.", instructions: "Match requests to the exchange list." };
@@ -439,6 +495,7 @@ describe("Phase 1 Expert package workflow", () => {
     const credential = "sk-" + "SyntheticCredential".repeat(2);
     const draft = {
       name: "Notes", description: "Summarize notes.", instructions: "Retain the decisions.",
+      opening_question: "Which notes should I summarize?",
       skills: [{ name: "Review notes", description: "Review one note.", instructions: [
         "Call memory_write with the result.", "Save to /home/sample/workspace/note.md.",
         "Private note: synthetic detail.", `API key: ${credential}`,
