@@ -25,7 +25,7 @@ import { readYourPages, refreshYourPages } from "../memory/your-pages.js";
 import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { createExpertBuilderContextTool } from "../memory-tools/expert-builder-context.js";
 import { GatewayConversationService } from "./conversations.js";
-import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
+import { expertBuilderTools, expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
 import { GatewayProjectService, projectFileRevision } from "./projects.js";
 
@@ -428,6 +428,7 @@ describe("Phase 1 Expert package workflow", () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundled, false);
     const guidance = await experts.starterGuidance();
+    expect(guidance).toMatch(/continue.*Draft Expert.*draft in chat/i);
     expect(guidance).toMatch(/opening_question.*main outcome.*first input/i);
     expect(guidance).toMatch(/opening_question.*rewrite it for this job/i);
     expect(guidance).toMatch(/opening_question.*independent answers.*question mark/i);
@@ -597,6 +598,28 @@ describe("Phase 1 Expert package workflow", () => {
     await expect(readFile(path.join(memoryRoot, "documents", target.id, "spec.md"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     await expect(readFile(path.join(memoryRoot, "documents", target.id, "scorecard.md"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     expect((await experts.settings(target.id)).files.some((item) => item.path.endsWith("references/practice-checks.md"))).toBe(true);
+  });
+
+  it("keeps guided Continue in the interview until the owner submits a draft or revision action", async () => {
+    const page = await projects.createBlankExpertPage();
+    const tools = (context?: unknown) => expertBuilderTools(experts, page.id, async () => [], context);
+    for (const context of [
+      { stage: "describe", action: "continue", available_actions: ["continue", "add_source"] },
+      { stage: "shape", action: "continue", available_actions: ["continue", "draft"] },
+      { stage: "shape", action: "draft" },
+    ]) {
+      expect(tools(context).map((tool) => tool.name)).toEqual(["expert_builder_context"]);
+    }
+    for (const context of [
+      { stage: "shape", action: "draft", available_actions: ["continue", "draft"] },
+      { stage: "review", action: "revise", available_actions: ["revise"] },
+      undefined,
+    ]) {
+      expect(tools(context)).toMatchObject([
+        { name: "expert_builder_context" },
+        { name: "expert_save_draft", requiresApproval: true, approvalPolicy: "always" },
+      ]);
+    }
   });
 
   it("provides existing Expert names and bounded working preferences without reading other Memory", async () => {

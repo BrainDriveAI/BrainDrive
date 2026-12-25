@@ -3,6 +3,8 @@ import { z } from "zod";
 
 import { CLIENT_TIME_ZONE_HEADER, formatCalendarDate } from "../calendar-date.js";
 import type { ToolDefinition } from "../contracts.js";
+import { expertCreationContext } from "../expert-creation-context.js";
+import { createExpertBuilderContextTool } from "../memory-tools/expert-builder-context.js";
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import { expertPackageResponse, EXPERT_ARCHIVE_LIMIT, ExpertPackageError } from "../memory/expert-package.js";
 import { ExpertPortabilityError, inspectExpertFiles, redactExpertReviewFiles } from "../memory/expert-portability.js";
@@ -51,6 +53,21 @@ const confirmInstall = archiveRequest.extend({ review_token: token });
 const archiveOptions = { bodyLimit: encodedLimit + 1024 };
 const exportText = z.string().trim().max(120).regex(/^[^\x00-\x1f\x7f]*$/u);
 const exportOptions = z.object({ creator: exportText.optional(), license: exportText.min(1).nullable().optional() }).strict();
+
+export function expertBuilderTools(
+  experts: GatewayExpertService,
+  pageId: string,
+  listExpertNames: () => Promise<string[]>,
+  clientContext?: unknown,
+): ToolDefinition[] {
+  const creation = expertCreationContext.safeParse(clientContext).data;
+  const context = createExpertBuilderContextTool(listExpertNames, creation);
+  // Clients without the guided form can still request a draft in conversation.
+  if (clientContext === undefined || creation?.action === "draft" || creation?.action === "revise") {
+    return [context, expertDraftTool(experts, pageId)];
+  }
+  return [context];
+}
 
 export function expertDraftTool(experts: GatewayExpertService, pageId: string): ToolDefinition {
   return {

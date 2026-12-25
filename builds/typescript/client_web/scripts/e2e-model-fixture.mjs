@@ -61,7 +61,7 @@ function replyTo(messages, tools) {
     const result = messages.slice(lastUser + 1).find((message) => message.tool_call_id === "fixture-builder-context");
     if (!result) {
       const names = tools?.map((tool) => tool.function.name).sort() ?? [];
-      if (names.join(",") !== "expert_builder_context,expert_save_draft") {
+      if (names.join(",") !== "expert_builder_context") {
         return { role: "assistant", content: "The builder received tools outside its creation scope." };
       }
       const builder = tools?.find((tool) => tool.function.name === "expert_builder_context");
@@ -72,6 +72,13 @@ function replyTo(messages, tools) {
     }
     if (JSON.parse(result.content).status !== "ok") return { role: "assistant", content: "Builder context was unavailable." };
     return { role: "assistant", content: "What should each plan include?" };
+  }
+  if (prompt === "Draft it now.") {
+    const builder = tools?.find((tool) => tool.function.name === "expert_builder_context");
+    if (tools?.length !== 1 || !builder?.function.description.includes("Current interface step: shape. Submitted action: continue.")) {
+      return { role: "assistant", content: "Unexpected tools during the interview." };
+    }
+    return { role: "assistant", content: "Choose Draft Expert to review your plan." };
   }
   if (prompt === "Help me organize inventory photos.") {
     const earlierDraft = messages.some((message) =>
