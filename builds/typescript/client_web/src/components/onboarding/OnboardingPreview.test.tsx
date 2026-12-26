@@ -1,0 +1,82 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import OnboardingPreview from "./OnboardingPreview";
+
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+
+function send(text: string) {
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: text } });
+  click("Send");
+}
+
+function verify() {
+  click("Connect to BrainDrive Cloud");
+  fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "alex@example.test" } });
+  click("Continue");
+  click("Open demo sign-in link");
+}
+
+it("retains independent drafts and only continues the current invitation", () => {
+  render(<OnboardingPreview />);
+  fireEvent.change(screen.getByLabelText("Scenario"), { target: { value: "invite" } });
+  send("Plan meals");
+  click("Your Agent");
+  send("Review this note");
+  verify();
+  expect(screen.getByText("$1 in invitation credits added.")).toBeVisible();
+  expect(screen.getAllByText("Review this note")).toHaveLength(1);
+  click("Create an Expert");
+  expect(screen.getByRole("textbox")).toHaveValue("Plan meals");
+  click("Your Agent");
+  expect(screen.queryByText("$1 in invitation credits added.")).toBeNull();
+});
+
+it("returns directly to an editable draft on cancellation and sends after confirmed payment", () => {
+  render(<OnboardingPreview />);
+  send("Help me hire");
+  verify();
+  click("Continue to checkout");
+  click("Cancel checkout");
+  expect(screen.getByRole("textbox")).toHaveValue("Help me hire");
+  send("Revised request");
+  verify();
+  click("Continue to checkout");
+  click("Simulate payment");
+  expect(screen.queryByText("Revised request")).toBeNull();
+  act(() => vi.advanceTimersByTime(800));
+  expect(screen.getAllByText("Revised request")).toHaveLength(1);
+  expect(screen.getByText("$5 in credits added.")).toBeVisible();
+  act(() => vi.advanceTimersByTime(6600));
+  expect(screen.queryByText("$5 in credits added.")).toBeNull();
+});
+
+it("aborts a pending confirmation on restart", () => {
+  render(<OnboardingPreview />);
+  send("Do not replay");
+  verify();
+  click("Continue to checkout");
+  click("Simulate payment");
+  click("Restart");
+  act(() => vi.advanceTimersByTime(3000));
+  expect(screen.queryByText("Do not replay")).toBeNull();
+  expect(screen.getByRole("textbox")).toHaveValue("");
+});
+
+it.each(["Ollama", "OpenRouter"])("allows %s without Cloud signup or collecting keys", (provider) => {
+  render(<OnboardingPreview />);
+  send("Test the provider");
+  click(/Advanced/);
+  click(new RegExp(provider));
+  expect(screen.queryByRole("textbox")).toBeNull();
+  click("Use " + provider);
+  expect(screen.getByText("Test the provider")).toBeVisible();
+  expect(screen.getByText(new RegExp("Sample reply.*" + provider))).toBeVisible();
+});

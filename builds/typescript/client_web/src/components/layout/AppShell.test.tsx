@@ -144,6 +144,22 @@ describe("AppShell project file refresh", () => {
     expect(screen.getByRole("dialog", { name: "Model setup" })).toHaveAttribute("data-mode", "local");
   });
 
+  it("offers the opt-in first run after local login and can return to real settings", async () => {
+    window.history.replaceState({}, "", "/?onboarding=first-run");
+    try {
+      getOnboardingStatusMock.mockResolvedValueOnce({
+        onboarding_required: true, active_provider_profile: null, default_provider_profile: null, providers: [],
+      });
+      render(<AppShell />);
+      expect(await screen.findByRole("heading", { name: "Create your first Expert" })).toBeVisible();
+      expect(screen.queryByRole("dialog", { name: "Model setup" })).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Exit to Settings" }));
+      expect(await screen.findByRole("dialog", { name: "Model setup" })).toBeVisible();
+    } finally {
+      window.history.replaceState({}, "", "/");
+    }
+  });
+
   it("keeps the Expert creation form available when a model is needed", async () => {
     const user = userEvent.setup();
     selectedProject = { ...selectedProject, name: "New page", conversationId: null, expertInstanceId: null };

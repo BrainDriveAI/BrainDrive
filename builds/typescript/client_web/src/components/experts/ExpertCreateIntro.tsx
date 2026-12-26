@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, Check, Sparkles } from "lucide-react";
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 
 import type { ExpertCreationContext } from "@/api/expert-adapter";
 import { GatewayError, type PendingApproval } from "@/api/types";
@@ -9,6 +9,7 @@ import ExpertDraftEditor from "./ExpertDraftEditor";
 import { editableExpertDraft, ExpertDraftReviewContent, parseExpertDraftReview, parseLegacyExpertDraft } from "./ExpertDraftReview";
 
 export type ExpertCreationOptions = {
+  firstRun?: boolean;
   onBack: () => void;
   onOpenSettings?: () => void;
   pageId?: string;
@@ -34,6 +35,10 @@ const phases = ["Describe", "Shape", "Review"];
 const draftRequest = "Please draft my Expert now.";
 const preparingNextStep = "BrainDrive is preparing the next step";
 
+const FirstRunCompose = import.meta.env.DEV
+  ? lazy(async () => ({ default: (await import("@/components/onboarding/FirstConversation")).Compose }))
+  : null;
+
 function focusHeading(heading: HTMLHeadingElement | null) {
   heading?.focus();
 }
@@ -50,10 +55,11 @@ function WaitingDots() {
 }
 
 export default function ExpertCreationForm({
-  messages, restoring, working, recovery, review, onSend, onDecide, onBack, onOpenSettings, pageId, onEditedDraftSaved, onDraftDirtyChange,
+  firstRun, messages, restoring, working, recovery, review, onSend, onDecide, onBack, onOpenSettings, pageId, onEditedDraftSaved, onDraftDirtyChange,
 }: ExpertCreationFormProps) {
   const inputId = useId();
   const [answer, setAnswer] = useState<string | null>(null);
+  const [detailedForm, setDetailedForm] = useState(false);
   const [editingReview, setEditingReview] = useState<PendingApproval>();
   const [source, setSource] = useState<{ name: string; text: string } | null>(null);
   const [sourceError, setSourceError] = useState("");
@@ -165,12 +171,35 @@ export default function ExpertCreationForm({
   const fieldLabel = revising ? "What would you like to change?"
     : editingRequest ? "Your request" : started ? "Your answer" : "What should this Expert help you do?";
 
+  const backToSetup = !started && !restoring ? (
+    <button type="button" onClick={onBack}
+      className={`inline-flex min-h-11 items-center gap-2 rounded-md pr-2 text-sm text-bd-text-secondary hover:text-bd-text-primary ${focus}`}>
+      <ArrowLeft size={16} aria-hidden="true" /> Back to setup
+    </button>
+  ) : null;
+
+  // Only replace the empty interview. All messages still use the existing Expert workflow.
+  if (FirstRunCompose && firstRun && !detailedForm && !messages.length && !busy && !recovery && !activeReview &&
+      !revising && !onOpenSettings) {
+    return (
+      <section aria-label="Create an Expert" className="mx-auto w-full max-w-[550px] space-y-4 text-[17px] leading-[1.43] text-bd-text-primary">
+        {backToSetup}
+        <p className="text-sm">Send uses your configured model. Provider charges may apply.</p>
+        <Suspense fallback={<p role="status">Loading Expert creation…</p>}>
+          <FirstRunCompose page="expert" draft={input} onDraftChange={setAnswer}
+            onSend={(text) => send(text.trim(), preparingNextStep)} />
+        </Suspense>
+        <button type="button" onClick={() => setDetailedForm(true)}
+          className={`min-h-11 text-sm text-bd-text-secondary underline underline-offset-4 ${focus}`}>
+          Use detailed form and add sources
+        </button>
+      </section>
+    );
+  }
+
   return (
     <section aria-label="Create an Expert" className="space-y-5 rounded-2xl border border-bd-border bg-bd-bg-secondary p-5 sm:space-y-6 sm:p-8">
-      {!started && !restoring ? <button type="button" onClick={onBack}
-        className={`inline-flex min-h-11 items-center gap-2 rounded-md pr-2 text-sm text-bd-text-secondary hover:text-bd-text-primary ${focus}`}>
-        <ArrowLeft size={16} aria-hidden="true" /> Back to setup
-      </button> : null}
+      {backToSetup}
       <div className="flex items-start gap-4">
         <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-bd-amber/10 text-bd-amber">
           <Sparkles size={21} strokeWidth={1.5} aria-hidden="true" />

@@ -1,7 +1,8 @@
-import { StrictMode, useEffect } from "react";
+import { StrictMode, Suspense, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
+import { ReviewOnboarding } from "@/components/onboarding/reviewEntry";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { isHttpUrl, isTauriRuntime, openExternalUrl } from "@/utils/external-url";
@@ -83,7 +84,11 @@ createRoot(document.getElementById("root")!).render(
     <ErrorBoundary>
       <BrowserRouter>
         <TooltipProvider>
-          <App />
+          {ReviewOnboarding && new URLSearchParams(window.location.search).get("onboarding") === "review" ? (
+            <Suspense fallback={<p role="status">Loading onboarding preview…</p>}>
+              <ReviewOnboarding />
+            </Suspense>
+          ) : <App />}
         </TooltipProvider>
       </BrowserRouter>
     </ErrorBoundary>
