@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, MessageSquare, Plus, RotateCcw } from "lucide-react";
+import { ArrowLeft, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import CloudSetup, { type CloudScenario } from "./CloudSetup";
+import PreviewNavigation from "./PreviewNavigation";
 import FirstConversation, { type FirstConversationProps } from "./FirstConversation";
 
 const scenarios: Record<CloudScenario, string> = {
@@ -66,42 +67,47 @@ function Session({ scenario }: { scenario: CloudScenario }) {
     setScreen("compose");
   }
 
-  if (screen === "cloud") {
-    return <CloudSetup scenario={scenario} onBack={() => setScreen("connect")}
-      onReady={(notice) => complete("BrainDrive Cloud", notice)}
-      onCancel={() => { setScreen("compose"); setCancelled(true); }} />;
-  }
-  if (screen === "advanced") {
-    return <Advanced back={() => setScreen("connect")} choose={complete} />;
+  function content() {
+    if (screen === "cloud") {
+      return <CloudSetup scenario={scenario} onBack={() => setScreen("connect")}
+        onReady={(notice) => complete("BrainDrive Cloud", notice)}
+        onCancel={() => { setScreen("compose"); setCancelled(true); }} />;
+    }
+    if (screen === "advanced") {
+      return <Advanced back={() => setScreen("connect")} choose={complete} />;
+    }
+
+    return (
+      <>
+        {cancelled && <p className="mb-4" role="status">Checkout didn’t complete. Your draft is saved.</p>}
+        <FirstConversation key={page} page={page} draft={turn?.text ?? drafts[page]}
+          stage={turn ? "sent" : screen}
+          onDraftChange={(text) => setDrafts({ ...drafts, [page]: text })}
+          onSend={() => {
+            setCancelled(false);
+            if (connection) complete(connection);
+            else setScreen("connect");
+          }}
+          onCloud={() => setScreen("cloud")} onEdit={() => setScreen("compose")}
+          onAdvanced={() => setScreen("advanced")} notice={notice}
+          reply={expert ? "What would you like your Expert to ask you before it gets started?" : "What would you like the finished result to look like?"} />
+        {turn && <p className="mt-4 text-sm">Sample reply from {turn.provider}. Restart to try another first message.</p>}
+      </>
+    );
   }
 
   return (
-    <>
-      <header className="mb-5 flex items-center justify-between gap-2">
-        <img src="/braindrive-logo.svg" alt="BrainDrive" className="w-[42%] max-w-36" />
-        <Button variant="ghost" className="min-h-11 px-1 text-bd-text-primary" onClick={() => {
-          setPage(expert ? "agent" : "expert");
-          setNotice("");
-          setCancelled(false);
-          setScreen("compose");
-        }}>
-          {expert ? <MessageSquare /> : <Plus />}{expert ? "Your Agent" : "Create an Expert"}
-        </Button>
-      </header>
-      {cancelled && <p className="mb-4" role="status">Checkout didn’t complete. Your draft is saved.</p>}
-      <FirstConversation key={page} page={page} draft={turn?.text ?? drafts[page]}
-        stage={turn ? "sent" : screen}
-        onDraftChange={(text) => setDrafts({ ...drafts, [page]: text })}
-        onSend={() => {
-          setCancelled(false);
-          if (connection) complete(connection);
-          else setScreen("connect");
-        }}
-        onCloud={() => setScreen("cloud")} onEdit={() => setScreen("compose")}
-        onAdvanced={() => setScreen("advanced")} notice={notice}
-        reply={expert ? "What would you like your Expert to ask you before it gets started?" : "What would you like the finished result to look like?"} />
-      {turn && <p className="mt-4 text-sm">Sample reply from {turn.provider}. Restart to try another first message.</p>}
-    </>
+    <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <PreviewNavigation page={page} provider={connection} onNavigate={(destination) => {
+        setPage(destination);
+        setNotice("");
+        setCancelled(false);
+        setScreen("compose");
+      }} />
+      <main key={page} className="min-w-0 flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-[594px] px-5 py-6 sm:py-12">{content()}</div>
+      </main>
+    </div>
   );
 }
 
@@ -110,7 +116,7 @@ export default function OnboardingPreview({ onExit }: { onExit?: () => void }) {
   const [run, setRun] = useState(0);
 
   return (
-    <div className="h-dvh overflow-y-auto bg-bd-bg-primary font-body text-bd-text-primary">
+    <div className="flex h-dvh flex-col bg-bd-bg-primary font-body text-bd-text-primary">
       <aside aria-label="Review controls" className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1 border-b border-bd-border bg-bd-bg-secondary px-3 py-2 text-sm">
         <p className="text-center max-sm:w-full"><strong>Preview</strong> · No real emails, charges or model calls</p>
         <select aria-label="Scenario" value={scenario} className="min-h-10 rounded-lg border border-bd-steel bg-bd-bg-primary px-2"
@@ -120,9 +126,7 @@ export default function OnboardingPreview({ onExit }: { onExit?: () => void }) {
         <Button variant="ghost" onClick={() => setRun(run + 1)}><RotateCcw /> Restart</Button>
         {onExit && <Button variant="outline" onClick={onExit}>Exit to Settings</Button>}
       </aside>
-      <main className="mx-auto w-full max-w-[594px] px-5 py-6 sm:py-12">
-        <Session key={scenario + run} scenario={scenario} />
-      </main>
+      <Session key={scenario + run} scenario={scenario} />
     </div>
   );
 }

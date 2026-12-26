@@ -89,6 +89,8 @@ npm run dev -- --host 127.0.0.1
 
 Open `http://127.0.0.1:5073/?onboarding=review`. Choose a scenario, describe an Expert or select **Help me decide**, and send the draft. Try **Connect to BrainDrive Cloud** with a sample address such as `alex@example.test`, or try your own provider under **Advanced**. The preview simulates sign-in, credit balances, purchases, connections and one reply per page. It sends no emails, payments or model requests. Use **Restart** to clear the walkthrough. Changing the scenario also resets the walkthrough.
 
+The sidebar opens on **Create an Expert**. At phone width, use the menu button to open it. Switching to **Your Agent** keeps the two drafts separate and stops pending setup. **Find an Expert** and **Help** open public community pages in new tabs. **Settings** shows the simulated provider. **Your Experts** starts empty. The walkthrough does not create or install Experts or change starter pages.
+
 For a local full-stack review, use `?onboarding=first-run` after signing in. When the gateway reports that provider setup is required, the same walkthrough appears. **Exit to Settings** returns to the actual setup screen. On a configured local installation, open a fresh Expert interview to try the new composer. **Send in that interview uses the configured model and may incur charges.**
 
 Remove the query parameter and reload to return to normal startup. Both review entry points are excluded from production builds.

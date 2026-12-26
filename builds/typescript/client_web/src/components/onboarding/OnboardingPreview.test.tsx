@@ -80,3 +80,47 @@ it.each(["Ollama", "OpenRouter"])("allows %s without Cloud signup or collecting 
   expect(screen.getByText("Test the provider")).toBeVisible();
   expect(screen.getByText(new RegExp("Sample reply.*" + provider))).toBeVisible();
 });
+
+it("starts with an empty Expert list and links to the community without losing the draft", () => {
+  render(<OnboardingPreview />);
+  expect(screen.getByRole("button", { name: "Create an Expert" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("heading", { name: "Your Experts" })).toBeVisible();
+  expect(screen.getByText("Experts you create or install will appear here.")).toBeVisible();
+  expect(screen.getByRole("link", { name: "Find an Expert" })).toHaveAttribute("href", "https://community.braindrive.ai/c/experts/37");
+  expect(screen.getByRole("link", { name: "Help" })).toHaveAttribute("href", "https://community.braindrive.ai/t/391/1");
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Plan meals" } });
+  click("Settings");
+  expect(screen.getByRole("dialog", { name: "Settings" })).toHaveTextContent("No provider connected");
+  click("Close settings");
+  expect(screen.getByRole("textbox")).toHaveValue("Plan meals");
+});
+
+it("closes mobile navigation on Escape and on selection, and keeps drafts separate", () => {
+  render(<OnboardingPreview />);
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Edit copy" } });
+  click("Open sidebar");
+  const menu = screen.getByRole("dialog", { name: "BrainDrive navigation" });
+  fireEvent.keyDown(menu, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  click("Open sidebar");
+  click("Your Agent");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("button", { name: "Your Agent" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("textbox")).toHaveValue("");
+  click("Create an Expert");
+  expect(screen.getByRole("textbox")).toHaveValue("Edit copy");
+});
+
+it("keeps setup on current page selection and discards late confirmation on page change", () => {
+  render(<OnboardingPreview />);
+  send("Keep this draft");
+  verify();
+  click("Create an Expert");
+  click("Continue to checkout");
+  click("Simulate payment");
+  click("Your Agent");
+  act(() => vi.advanceTimersByTime(1000));
+  expect(screen.queryByText(/Sample reply/)).toBeNull();
+  click("Create an Expert");
+  expect(screen.getByRole("textbox")).toHaveValue("Keep this draft");
+});
