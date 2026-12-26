@@ -512,6 +512,22 @@ describe("Expert plan save recovery", () => {
     expect(journal.split(" - Starting snapshot")[1]).toBe(snapshot);
   });
 
+  it("keeps repeated edits to both documents in one request in one Journal entry", async () => {
+    const id = await startCorrection();
+    const revise = (file: string, find: string, replace: string) => modelWrite(replace, "memory_update_page_work", {
+      path: `documents/${pageId}/${file}.md`, find, replace, change: replace, reason: "Refine the schedule.",
+    });
+    modelSequence(edit("goals"), revise("goals", "Walk a 10K.", "Walk a 12K."), edit("plan"),
+      revise("plan", "Walk every Friday.", "Walk every Saturday."),
+      revise("plan", "Walk every Saturday.", "Walk every Sunday."), modelResponse({ content: "Done." }));
+    expect((await chat(id)).body).toContain("event: done");
+    const journal = (await planFiles())[2]!;
+    expect(journal.match(/^## /gmu)).toHaveLength(2);
+    expect(journal.match(/^  - Change: /gmu)).toHaveLength(5);
+    expect(journal).toContain("Your Goals — Walk a 12K.");
+    expect(journal).toContain("Your Plan — Walk every Sunday.");
+  });
+
   it("keeps updates from separate requests in separate dated entries", async () => {
     const id = await startCorrection();
     for (const document of ["goals", "plan"] as const) {
