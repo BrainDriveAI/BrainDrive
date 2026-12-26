@@ -34,7 +34,7 @@ const firstPlanInputMessages = {
 } satisfies Record<keyof z.infer<typeof firstPlanPayload>, string>;
 const changePayload = z.object({
   ...exactEdit.shape,
-  reviewed_amounts: z.array(z.string().min(1).max(64)).max(50).optional(),
+  reviewed_lines: z.array(z.string().min(1).max(200_000)).max(50).optional(),
   additional_edits: z.array(exactEdit).max(maxAdditionalEdits).optional(),
   change: sentence,
   reason: sentence,
@@ -148,10 +148,12 @@ function activeLines(text: string) {
   return active.split(/\r?\n/u);
 }
 
+const currencyAmount = /\p{Sc}\d+(?:[,.]\d+)*/gu;
+
 function amountCounts(lines: string[]) {
   const counts = new Map<string, number>();
   for (const line of lines) {
-    for (const [amount] of line.matchAll(/\p{Sc}\d+(?:[,.]\d+)*/gu)) {
+    for (const [amount] of line.matchAll(currencyAmount)) {
       counts.set(amount, (counts.get(amount) ?? 0) + 1);
     }
   }
@@ -168,9 +170,9 @@ function checkRemainingAmounts(before: string, next: string, reviewed: string[] 
   // An old projected balance may become the new starting balance. Flag
   // references on untouched lines, not the new uses in rewritten passages.
   for (const [index, line] of original.entries()) {
-    if (!unchanged.has(line)) continue;
-    for (const [amount] of line.matchAll(/\p{Sc}\d+(?:[,.]\d+)*/gu)) {
-      if ((after.get(amount) ?? 0) < counts.get(amount)! && !reviewed.includes(amount)) {
+    if (!unchanged.has(line) || reviewed.includes(line)) continue;
+    for (const [amount] of line.matchAll(currencyAmount)) {
+      if ((after.get(amount) ?? 0) < counts.get(amount)!) {
         missed.push(index + 1);
         break;
       }
@@ -181,7 +183,7 @@ function checkRemainingAmounts(before: string, next: string, reviewed: string[] 
     throw new ToolExecutionFailure("invalid_input",
       `Nothing saved by this call. A changed currency amount still appears on unchanged line(s) ${missed.slice(0, 10).join(", ")} of the original file. ` +
       "Reread the file. Retry all edits together with additional_edits for missed references. " +
-      "List amounts in reviewed_amounts only if every remaining use is intentional.");
+      "Only for unrelated amounts that must stay, copy the entire unchanged line into reviewed_lines.");
   }
 }
 
@@ -429,7 +431,7 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     const title = PAGE_WORK_FILES[name];
     const original = before.toString("utf8");
     const updated = applyPageUpdate(original, [{ find, replace }, ...additional_edits], title);
-    checkRemainingAmounts(original, updated, parsed.data.reviewed_amounts);
+    checkRemainingAmounts(original, updated, parsed.data.reviewed_lines);
     const next = Buffer.from(updated);
     const journalFile = path.join(path.dirname(target), "journal.md");
     const journal = await readPageJournal(journalFile);
@@ -771,9 +773,9 @@ export function pageWorkTools(): ToolDefinition[] {
         type: "object",
         properties: {
           path: { type: "string", description: "Exact Memory path returned for this page's Goals or Plan." },
-          reviewed_amounts: {
-            type: "array", maxItems: 50, items: { type: "string", minLength: 1, maxLength: 64 },
-            description: "Only after reviewing a partial amount warning, list exact currency amounts whose remaining uses are intentional. Correct every stale reference in additional_edits.",
+          reviewed_lines: {
+            type: "array", maxItems: 50, items: { type: "string", minLength: 1, maxLength: 200_000 },
+            description: "Only for intentional exceptions after a partial amount warning. Quote each complete unchanged line that must keep its amount. Use additional_edits for stale references.",
           },
           find: { type: "string", description: "One exact passage from the current file." },
           replace: { type: "string" },
