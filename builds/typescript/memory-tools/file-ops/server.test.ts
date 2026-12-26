@@ -437,9 +437,13 @@ describe("Expert page work", () => {
       await expect(edit.execute(toolContext(root), { ...complete, reviewed_lines: ["$120"] })).rejects.toThrow(/line 2 of/u);
       const unchanged = { find: "Other $6000.", replace: "Other $6000." };
       await expect(edit.execute(toolContext(root), { ...update, ...unchanged })).rejects.toThrow(/change its wording/u);
-      await edit.execute(toolContext(root), {
-        ...complete, reviewed_lines: ["Reserve $120. Other $6000."], additional_edits: [...complete.additional_edits, unchanged],
-      });
+      const reserve = "Reserve $120. Other $6000.";
+      await expect(edit.execute(toolContext(root), {
+        ...complete, additional_edits: [...complete.additional_edits, unchanged],
+      })).rejects.toThrow(/line 2 of/u);
+      await edit.execute(toolContext(root), name === "plan.md"
+        ? { ...complete, additional_edits: [...complete.additional_edits, { find: reserve, replace: reserve }] }
+        : { ...complete, reviewed_lines: [reserve], additional_edits: [...complete.additional_edits, unchanged] });
       expect(await readFile(path.join(root, file), "utf8")).toBe(
         original.replace(update.find, update.replace).replace("Stop at $600.", "Stop at $720."));
       expect((await readFile(path.join(root, journal), "utf8")).match(/ - Your .* updated/g)).toHaveLength(1);

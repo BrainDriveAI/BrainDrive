@@ -449,9 +449,14 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     if (!before) throw new ToolExecutionFailure("not_found", "That page file is unavailable.");
     const title = PAGE_WORK_FILES[name];
     const original = before.toString("utf8");
-    const updated = applyPageUpdate(original, [{ find, replace }, ...additional_edits], title);
+    const edits = [{ find, replace }, ...additional_edits];
+    const updated = applyPageUpdate(original, edits, title);
+    // An exact, validated keep-as-is edit also quotes the reviewed line.
+    // A fragment cannot exempt the rest of that line.
+    const kept = edits.filter(edit => edit.find === edit.replace).map(edit => edit.find);
+    const reviewed = [...(parsed.data.reviewed_lines ?? []), ...kept];
     const read = context.pageSaveProgress?.readFile;
-    checkRemainingAmounts(original, updated, parsed.data.reviewed_lines, read?.path === relative && read.content === original);
+    checkRemainingAmounts(original, updated, reviewed, read?.path === relative && read.content === original);
     const next = Buffer.from(updated);
     const journalFile = path.join(path.dirname(target), "journal.md");
     const journal = await readPageJournal(journalFile);
