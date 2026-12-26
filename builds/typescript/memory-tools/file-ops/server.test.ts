@@ -405,6 +405,42 @@ describe("Expert page work", () => {
     }
   });
 
+  it.each(["goals.md", "plan.md"])("requires review of partially replaced amounts in active %s before journaling", async (name) => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-page-amount-"));
+    const id = "10000000-0000-4000-8000-000000000001";
+    const folder = `documents/${id}`;
+    const file = `${folder}/${name}`;
+    const journal = `${folder}/journal.md`;
+    const history = `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n`;
+    const original = "Target $600. Start $120. First $160. Confirm $160.\nReserve $120. Other $6000.\n" +
+      "## Changelog\n- 2026-12-22: Target $600.\n## Review\nStop at $600.\n";
+    const edit = fileOpsTools().find(({ name }) => name === "memory_update_page_work")!;
+    const update = { path: file, find: "Target $600. Start $120. First $160. Confirm $160.", replace: "Target $720. Start $160. First $200.",
+      change: "Update savings.", reason: "Owner corrected both amounts." };
+    try {
+      await mkdir(path.join(root, folder), { recursive: true });
+      await writeFile(path.join(root, "documents/projects.json"), JSON.stringify([{ id, name: "Finance", expert_instance_id: id }]));
+      await writeFile(path.join(root, file), original);
+      await writeFile(path.join(root, journal), history);
+      await ensureGitReady(root);
+      await commitMemoryChange(root, "Seed savings plan");
+      const partial = edit.execute(toolContext(root), update);
+      await expect(partial).rejects.toThrow(/line\(s\) 2, 6/u);
+      await expect(partial).rejects.not.toThrow(/\$|Reserve|Stop at/u);
+      expect(await readFile(path.join(root, file), "utf8")).toBe(original);
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(history);
+
+      const complete = { ...update, additional_edits: [{ find: "Stop at $600.", replace: "Stop at $720." }] };
+      await expect(edit.execute(toolContext(root), complete)).rejects.toThrow(/line\(s\) 2 of/u);
+      await edit.execute(toolContext(root), { ...complete, reviewed_amounts: ["$120"] });
+      expect(await readFile(path.join(root, file), "utf8")).toBe(
+        original.replace(update.find, update.replace).replace("Stop at $600.", "Stop at $720."));
+      expect((await readFile(path.join(root, journal), "utf8")).match(/ - Your .* updated/g)).toHaveLength(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { scenario: "a balance correction on an existing page", balanceCorrection: true, spendingChange: false, fresh: false },
     { scenario: "a new spending decision on an existing page", balanceCorrection: false, spendingChange: true, fresh: false },

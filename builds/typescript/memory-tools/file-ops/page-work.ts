@@ -34,6 +34,7 @@ const firstPlanInputMessages = {
 } satisfies Record<keyof z.infer<typeof firstPlanPayload>, string>;
 const changePayload = z.object({
   ...exactEdit.shape,
+  reviewed_amounts: z.array(z.string().min(1).max(64)).max(50).optional(),
   additional_edits: z.array(exactEdit).max(maxAdditionalEdits).optional(),
   change: sentence,
   reason: sentence,
@@ -136,6 +137,52 @@ function pageChangelog(text: string) {
   const next = /^#{1,2}[ \t]+/mu.exec(rest);
   const end = start + (next?.index ?? rest.length);
   return { start, end, body: text.slice(start, end) };
+}
+
+// A partial correction can leave a conflicting milestone. The same amount
+// can also describe a separate commitment, so never replace it automatically.
+function activeLines(text: string) {
+  const log = pageChangelog(text);
+  // Keep original line numbers for a retry, including sections after history.
+  const active = log ? text.slice(0, log.start) + log.body.replace(/[^\n]/gu, "") + text.slice(log.end) : text;
+  return active.split(/\r?\n/u);
+}
+
+function amountCounts(lines: string[]) {
+  const counts = new Map<string, number>();
+  for (const line of lines) {
+    for (const [amount] of line.matchAll(/\p{Sc}\d+(?:[,.]\d+)*/gu)) {
+      counts.set(amount, (counts.get(amount) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+function checkRemainingAmounts(before: string, next: string, reviewed: string[] = []) {
+  const original = activeLines(before);
+  const updated = activeLines(next);
+  const counts = amountCounts(original);
+  const after = amountCounts(updated);
+  const unchanged = new Set(updated);
+  const missed: number[] = [];
+  // An old projected balance may become the new starting balance. Flag
+  // references on untouched lines, not the new uses in rewritten passages.
+  for (const [index, line] of original.entries()) {
+    if (!unchanged.has(line)) continue;
+    for (const [amount] of line.matchAll(/\p{Sc}\d+(?:[,.]\d+)*/gu)) {
+      if ((after.get(amount) ?? 0) < counts.get(amount)! && !reviewed.includes(amount)) {
+        missed.push(index + 1);
+        break;
+      }
+    }
+  }
+  if (missed.length) {
+    // Tool failures are audited. Keep the amounts and owner text out of the error.
+    throw new ToolExecutionFailure("invalid_input",
+      `Nothing saved by this call. A changed currency amount still appears on unchanged line(s) ${missed.slice(0, 10).join(", ")} of the original file. ` +
+      "Reread the file. Retry all edits together with additional_edits for missed references. " +
+      "List amounts in reviewed_amounts only if every remaining use is intentional.");
+  }
 }
 
 const datedLine = /^[-*] \d{4}-\d{2}-\d{2}\b[^\r\n]*$/u;
@@ -380,7 +427,10 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     const before = await readExistingFile(target);
     if (!before) throw new ToolExecutionFailure("not_found", "That page file is unavailable.");
     const title = PAGE_WORK_FILES[name];
-    const next = Buffer.from(applyPageUpdate(before.toString("utf8"), [{ find, replace }, ...additional_edits], title));
+    const original = before.toString("utf8");
+    const updated = applyPageUpdate(original, [{ find, replace }, ...additional_edits], title);
+    checkRemainingAmounts(original, updated, parsed.data.reviewed_amounts);
+    const next = Buffer.from(updated);
     const journalFile = path.join(path.dirname(target), "journal.md");
     const journal = await readPageJournal(journalFile);
     if (journal.status === "unreadable" || journal.status === "needs_repair") {
@@ -721,6 +771,10 @@ export function pageWorkTools(): ToolDefinition[] {
         type: "object",
         properties: {
           path: { type: "string", description: "Exact Memory path returned for this page's Goals or Plan." },
+          reviewed_amounts: {
+            type: "array", maxItems: 50, items: { type: "string", minLength: 1, maxLength: 64 },
+            description: "Only after reviewing a partial amount warning, list exact currency amounts whose remaining uses are intentional. Correct every stale reference in additional_edits.",
+          },
           find: { type: "string", description: "One exact passage from the current file." },
           replace: { type: "string" },
           additional_edits: {
