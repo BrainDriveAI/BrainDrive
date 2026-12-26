@@ -155,6 +155,7 @@ export type ConversationTurnFailure = {
     draft?: string;
     pending?: { goals?: string; plan?: string };
     journal_saved?: boolean;
+    auto_entry_revision?: string;
   };
 };
 
@@ -257,7 +258,7 @@ export type ToolContext = {
   paaAuthContext?: PaaAuthContext;
   authService?: AuthService;
   pagePlanRevision?: string;
-  pageSaveProgress?: { pageId: string; committedRevision?: string };
+  pageSaveProgress?: { pageId: string; committedRevision?: string; combineJournal?: boolean; wroteAutoEntry?: boolean; readFile?: { path: string; content: string } };
   localDate?: string;
 };
 

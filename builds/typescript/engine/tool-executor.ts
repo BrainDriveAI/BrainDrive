@@ -194,6 +194,7 @@ export class ToolExecutor {
         output: {
           code: failure.code,
           message: failure.message,
+          ...(failure.details ? { details: failure.details } : {}),
           recoverable: failure.recoverable,
         },
         recoverable: failure.recoverable,

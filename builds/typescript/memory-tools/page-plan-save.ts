@@ -13,6 +13,8 @@ export class PagePlanSave {
   private readonly rejected = { goals: 0, plan: 0 };
   private journalSaved = false;
   private saved = false;
+  private autoEntryRevision?: string;
+  private readonly reads = new Map<string, string>();
   private readonly retrying: boolean;
 
   constructor(
@@ -23,6 +25,7 @@ export class PagePlanSave {
     private readonly clear: (id: string) => void,
     retry?: ConversationTurnFailure,
   ) {
+    this.autoEntryRevision = retry?.page_save?.auto_entry_revision;
     this.retrying = Boolean(retry?.page_save);
     this.journalSaved = retry?.page_save?.journal_saved === true;
     if (retry?.page_save) this.failure = { ...retry, page_save: retry.page_save };
@@ -43,6 +46,27 @@ export class PagePlanSave {
   }
 
   wrap(tool: ToolDefinition): ToolDefinition {
+    if (tool.name === "memory_read_expert_context") {
+      return { ...tool, execute: async (context, input) => {
+        // Only reuse files returned by this turn's authorized context read.
+        const result = await tool.execute(context, input);
+        if (result && typeof result === "object" && "files" in result && Array.isArray(result.files)) {
+          for (const file of result.files) {
+            if ((file.kind === "goals" || file.kind === "plan") && typeof file.content === "string") {
+              this.reads.set(file.path, file.content);
+            }
+          }
+        }
+        const checkpoint = this.retrying && this.failure?.page_save;
+        if (checkpoint && result && typeof result === "object") {
+          return { ...result, pending_save: {
+            documents: checkpoint.pending ? Object.keys(checkpoint.pending) : ["plan"],
+            journal_saved: checkpoint.journal_saved === true,
+          } };
+        }
+        return result;
+      } };
+    }
     const append = tool.name === "memory_append_page_journal";
     if (!append && tool.name !== "memory_save_first_plan" && tool.name !== "memory_update_page_work") return tool;
 
@@ -67,16 +91,21 @@ export class PagePlanSave {
           const result = await tool.execute(tracked, input);
           if (progress.committedRevision) {
             this.journalSaved = true;
-            this.recordRemaining({ ...checkpoint, revision: progress.committedRevision, journal_saved: true });
+            this.recordRemaining({ ...checkpoint, revision: progress.committedRevision, journal_saved: true, auto_entry_revision: undefined });
           }
           return result;
         }
 
         const document = this.target(input);
+        const path = pageWorkPath(input, this.memoryRoot);
+        const content = path && this.reads.get(path);
+        if (tool.name === "memory_update_page_work" && path && content) progress.readFile = { path, content };
         const pending = { ...checkpoint.pending };
         if (previous && !previous.pending) pending.plan = previous.draft ?? "";
         pending[document] = pagePlanDraft(tool.name, input) ?? pending[document] ?? "";
-        const staged = this.withDraft(checkpoint, pending);
+        // A fresh request, an intervening write or a changed file separates Journal entries.
+        progress.combineJournal = this.autoEntryRevision === revision;
+        const staged = this.withDraft({ ...checkpoint, auto_entry_revision: progress.combineJournal ? revision : undefined }, pending);
         this.record(staged, "BrainDrive hasn’t confirmed the save. Retry save to check the current page files before writing again.", true);
 
         let result: unknown;
@@ -104,9 +133,12 @@ export class PagePlanSave {
         }
         this.rejected[document] = 0;
         this.saved = true;
+        this.autoEntryRevision = progress.wroteAutoEntry ? progress.committedRevision : undefined;
         delete pending[document];
         if (pending.goals !== undefined || pending.plan !== undefined) {
-          this.recordRemaining(this.withDraft({ ...checkpoint, revision: progress.committedRevision ?? revision }, pending));
+          this.recordRemaining(this.withDraft({
+            ...checkpoint, revision: progress.committedRevision ?? revision, auto_entry_revision: this.autoEntryRevision,
+          }, pending));
         } else {
           if (this.failure) this.clear(this.failure.id);
           this.failure = undefined;
