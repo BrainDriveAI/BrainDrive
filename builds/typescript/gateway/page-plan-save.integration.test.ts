@@ -517,6 +517,37 @@ describe("Expert plan save recovery", () => {
     expect((await conversation(id)).turn_failures).toBeUndefined();
   });
 
+  it("keeps a missed savings milestone pending across restart until the full correction succeeds", async () => {
+    const first = firstPlan();
+    first.plan_edits[0]!.replace = "**Status:** Active\n\nTarget $600.\nStop at $600.";
+    modelSequence(modelWrite("first", "memory_save_first_plan", first), modelResponse({ content: "Saved." }));
+    const id = (await chat()).headers["x-conversation-id"] as string;
+    const before = await planFiles();
+    const update = {
+      path: `documents/${pageId}/plan.md`, find: "Target $600.", replace: "Target $720.",
+      change: "Correct the target.", reason: "The owner revised the savings goal.",
+    };
+    modelSequence(modelWrite("partial", "memory_update_page_work", update),
+      modelWrite("repeated", "memory_update_page_work", update));
+    const result = await chat(id);
+    const { failure } = errorEvent(result.body);
+    expect(failure).toMatchObject({ retryable: true, reason: "page_save" });
+    expect(result.body).not.toContain("event: done");
+    expect(await planFiles()).toEqual(before);
+
+    await app.close();
+    app = (await buildServer(root)).app;
+    modelSequence(modelWrite("complete", "memory_update_page_work", {
+      ...update, additional_edits: [{ find: "Stop at $600.", replace: "Stop at $720." }],
+    }), modelResponse({ content: "Updated." }));
+    expect((await chat(id, failure)).body).toContain("event: done");
+    const [, plan, journal] = await planFiles();
+    expect(plan).toContain("Target $720.\nStop at $720.");
+    expect(journal!.match(/ - Your Plan updated/gu)).toHaveLength(1);
+    expect(journal!.split(" - Starting snapshot")[1]).toBe(before[2]!.split(" - Starting snapshot")[1]);
+    expect((await conversation(id)).turn_failures).toBeUndefined();
+  });
+
   it("retains only unfinished work across restart and does not replay the Journal correction", async () => {
     const id = await startCorrection();
     modelSequence(edit("goals", true), edit("plan", true), appendCorrection(), edit("plan"),
