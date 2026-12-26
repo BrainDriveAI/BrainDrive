@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp, ArrowUpRight, ChevronRight, SlidersHorizontal } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import type { SampleTurn } from "./sampleConversation";
 import { CortexIntro, CortexReply } from "./CortexReply";
 
 export type FirstConversationProps = {
@@ -13,7 +14,9 @@ export type FirstConversationProps = {
   onEdit: () => void;
   onCloud: () => void;
   onAdvanced: () => void;
-  reply?: string;
+  turns?: SampleTurn[];
+  freshReply?: boolean;
+  provider?: string;
   notice?: string;
 };
 
@@ -64,11 +67,23 @@ function ProviderChoices({ onCloud, onAdvanced }: Pick<FirstConversationProps, "
 
 type ComposeProps = Pick<FirstConversationProps, "page" | "draft" | "onDraftChange" | "onSend">;
 
-export function Compose({ page, draft, onDraftChange, onSend }: ComposeProps) {
+function MessageBox({ page, draft, onDraftChange, onSend, followUp, help, onHelp }: ComposeProps & {
+  followUp?: boolean;
+  help?: boolean;
+  onHelp?: () => void;
+}) {
   const expert = page === "expert";
-  const [help, setHelp] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
-  const composer = (
+  useLayoutEffect(() => {
+    if (!followUp || !input.current) return;
+    const main = input.current.closest("main");
+    if (document.activeElement === document.body || main?.contains(document.activeElement)) {
+      input.current.focus({ preventScroll: true });
+    }
+    if (main) main.scrollTop = main.scrollHeight;
+  }, [followUp]);
+
+  return (
     <>
       {help && !draft.trim() && (
         <div role="group" aria-label="Try an example" className="mt-3 grid gap-2">
@@ -86,8 +101,8 @@ export function Compose({ page, draft, onDraftChange, onSend }: ComposeProps) {
           if (draft.trim()) onSend(draft);
         }}>
         <textarea ref={input} rows={2} value={draft} onChange={(event) => onDraftChange(event.target.value)}
-          aria-label={expert ? "What Expert would you like to create?" : "Your message"}
-          placeholder={expert ? "I’d like an Expert that…" : "Message Your Agent…"}
+          aria-label={followUp && expert ? "Reply to Cortex" : expert ? "What Expert would you like to create?" : "Your message"}
+          placeholder={followUp && expert ? "Reply to Cortex…" : expert ? "I’d like an Expert that…" : "Message Your Agent…"}
           className="w-full resize-y bg-transparent text-[17px] outline-none placeholder:text-bd-text-nav"
           onKeyDown={(event) => {
             if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -95,7 +110,7 @@ export function Compose({ page, draft, onDraftChange, onSend }: ComposeProps) {
             if (!event.repeat) event.currentTarget.form?.requestSubmit();
           }} />
         <div className="mt-2 flex items-center gap-2">
-          {expert && !help && <button type="button" className={link} onClick={() => setHelp(true)}>Help me decide</button>}
+          {expert && !help && onHelp && <button type="button" className={link} onClick={onHelp}>Help me decide</button>}
           <Button className={primary + " ml-auto"} type="submit" disabled={!draft.trim()}>
             <ArrowUp aria-hidden /> Send
           </Button>
@@ -103,7 +118,13 @@ export function Compose({ page, draft, onDraftChange, onSend }: ComposeProps) {
       </form>
     </>
   );
+}
 
+export function Compose(props: ComposeProps) {
+  const { page, draft } = props;
+  const expert = page === "expert";
+  const [help, setHelp] = useState(false);
+  const composer = <MessageBox {...props} help={help} onHelp={() => setHelp(true)} />;
   return (
     <>
       {expert && !help && <CortexIntro />}
@@ -125,30 +146,50 @@ export function Compose({ page, draft, onDraftChange, onSend }: ComposeProps) {
 }
 
 export default function FirstConversation(props: FirstConversationProps) {
-  const { page, stage, draft, onEdit, reply, notice } = props;
+  const { page, stage, draft, onEdit, turns = [], notice, freshReply, provider } = props;
   const expert = page === "expert";
+  const conversation = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const main = conversation.current?.closest("main");
+    if (main && stage === "sent") main.scrollTop = main.scrollHeight;
+  }, [stage, turns.length]);
+
   return (
-    <div className="text-[17px] leading-[1.43] wrap-anywhere text-bd-text-primary">
-      {stage === "compose" ? <Compose key={page} {...props} /> : (
+    <div ref={conversation} className="text-[17px] leading-[1.43] wrap-anywhere text-bd-text-primary">
+      {stage === "compose" ? <Compose key={page} {...props} /> : <ConversationHeading page={page} />}
+      {notice && <p role="status" className="mb-3 text-base">{notice}</p>}
+      {stage === "connect" && (
         <>
-          <ConversationHeading page={page} />
-          {notice && <p role="status" className="mb-3 text-base">{notice}</p>}
           <div className={ownBubble}>{draft}</div>
-          {stage === "connect" && <button type="button" onClick={onEdit} className={link + " ml-auto block"}>Edit draft</button>}
+          <button type="button" onClick={onEdit} className={link + " ml-auto block"}>Edit draft</button>
           <div className="mt-3">
-            <CortexReply key={stage} speaker={expert ? "cortex" : "agent"}
-              actions={stage === "connect" && <ProviderChoices {...props} />}>
-              {stage === "connect" ? (
-                <div className={bubble + " space-y-3"}>
-                  <p>{expert ? "Let’s build your Expert!" : "Let’s start chatting!"}</p>
-                  <p>You own your BrainDrive, so you choose the AI models and connections that power it.</p>
-                  <p>Pay as you go with BrainDrive Cloud Credits or bring your own AI provider. No subscription required.</p>
-                </div>
-              ) : <p className={bubble}>{reply}</p>}
+            <CortexReply speaker={expert ? "cortex" : "agent"} actions={<ProviderChoices {...props} />}>
+              <div className={bubble + " space-y-3"}>
+                <p>{expert ? "Let’s build your Expert!" : "Let’s start chatting!"}</p>
+                <p>You own your BrainDrive, so you choose the AI models and connections that power it.</p>
+                <p>Pay as you go with BrainDrive Cloud Credits or bring your own AI provider. No subscription required.</p>
+              </div>
             </CortexReply>
           </div>
         </>
       )}
+      {stage === "sent" && turns.map(({ text, reply }, index) => {
+        const latest = index === turns.length - 1;
+        return (
+          <div className="mt-4 space-y-3" key={index}>
+            <div className={ownBubble}>{text}</div>
+            <CortexReply speaker={expert ? "cortex" : "agent"} immediate={!latest || !freshReply}
+              actions={latest && (
+                <>
+                  <p className="text-sm">Sample reply · {provider}</p>
+                  <MessageBox {...props} followUp />
+                </>
+              )}>
+              <p className={bubble + " whitespace-pre-wrap"}>{reply}</p>
+            </CortexReply>
+          </div>
+        );
+      })}
     </div>
   );
 }

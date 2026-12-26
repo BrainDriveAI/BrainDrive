@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import CloudSetup, { type CloudScenario } from "./CloudSetup";
+import { sampleReply, type SampleTurn } from "./sampleConversation";
 import PreviewNavigation from "./PreviewNavigation";
 import FirstConversation, { type FirstConversationProps } from "./FirstConversation";
 
@@ -12,7 +13,6 @@ const scenarios: Record<CloudScenario, string> = {
 type Page = FirstConversationProps["page"];
 type Provider = "BrainDrive Cloud" | "Ollama" | "OpenRouter";
 type Screen = "compose" | "connect" | "cloud" | "advanced";
-type Turn = { text: string; provider: Provider };
 
 function Advanced({ back, choose }: { back: () => void; choose: (provider: Provider) => void }) {
   const [provider, setProvider] = useState<"Ollama" | "OpenRouter">();
@@ -47,12 +47,12 @@ function Session({ scenario }: { scenario: CloudScenario }) {
   const [page, setPage] = useState<Page>("expert");
   const [screen, setScreen] = useState<Screen>("compose");
   const [drafts, setDrafts] = useState({ expert: "", agent: "" });
-  const [turns, setTurns] = useState<Partial<Record<Page, Turn>>>({});
+  const [turns, setTurns] = useState<Record<Page, SampleTurn[]>>({ expert: [], agent: [] });
+  const [freshReply, setFreshReply] = useState(false);
   const [connection, setConnection] = useState<Provider>();
   const [notice, setNotice] = useState("");
   const [cancelled, setCancelled] = useState(false);
-  const turn = turns[page];
-  const expert = page === "expert";
+  const history = turns[page];
 
   useEffect(() => {
     if (!notice) return;
@@ -61,9 +61,13 @@ function Session({ scenario }: { scenario: CloudScenario }) {
   }, [notice]);
 
   function complete(provider: Provider, message = "") {
+    const text = drafts[page].trim();
+    if (!text) return;
     setNotice(message);
     setConnection(provider);
-    setTurns({ ...turns, [page]: { text: drafts[page], provider } });
+    setTurns({ ...turns, [page]: [...history, { text, reply: sampleReply(page, history, text) }] });
+    setDrafts({ ...drafts, [page]: "" });
+    setFreshReply(true);
     setScreen("compose");
   }
 
@@ -80,8 +84,8 @@ function Session({ scenario }: { scenario: CloudScenario }) {
     return (
       <>
         {cancelled && <p className="mb-4" role="status">Checkout didn’t complete. Your draft is saved.</p>}
-        <FirstConversation key={page} page={page} draft={turn?.text ?? drafts[page]}
-          stage={turn ? "sent" : screen}
+        <FirstConversation key={page} page={page} draft={drafts[page]}
+          stage={history.length ? "sent" : screen} turns={history} freshReply={freshReply} provider={connection}
           onDraftChange={(text) => setDrafts({ ...drafts, [page]: text })}
           onSend={() => {
             setCancelled(false);
@@ -89,9 +93,7 @@ function Session({ scenario }: { scenario: CloudScenario }) {
             else setScreen("connect");
           }}
           onCloud={() => setScreen("cloud")} onEdit={() => setScreen("compose")}
-          onAdvanced={() => setScreen("advanced")} notice={notice}
-          reply={expert ? "What would you like your Expert to ask you before it gets started?" : "What would you like the finished result to look like?"} />
-        {turn && <p className="mt-4 text-sm">Sample reply from {turn.provider}. Restart to try another first message.</p>}
+          onAdvanced={() => setScreen("advanced")} notice={notice} />
       </>
     );
   }
@@ -100,6 +102,7 @@ function Session({ scenario }: { scenario: CloudScenario }) {
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">
       <PreviewNavigation page={page} provider={connection} onNavigate={(destination) => {
         setPage(destination);
+        setFreshReply(false);
         setNotice("");
         setCancelled(false);
         setScreen("compose");

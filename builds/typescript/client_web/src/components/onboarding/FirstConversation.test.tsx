@@ -94,12 +94,20 @@ it.each(["agent", "expert"] as const)("offers the same Cloud and Advanced choice
   expect(onSend).not.toHaveBeenCalled();
 });
 
-it("shows the reply with one compact icon and no second Send or running balance", () => {
-  renderChat({ stage: "sent", draft: "Plan dinner", reply: "What is in your fridge?", notice: "Connected" });
+it("keeps the sent message and reveals a separate empty reply box after Cortex finishes", () => {
+  const { onSend } = renderChat({ stage: "sent", turns: [{ text: "Plan dinner", reply: "What is in your fridge?" }], freshReply: true, notice: "Connected" });
+  expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.getByText("Connected")).toBeVisible();
   finishReply();
   expect(screen.getByText("What is in your fridge?")).toBeVisible();
   expect(screen.getAllByRole("img", { name: "Cortex" })).toHaveLength(1);
-  expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+  expect(screen.getAllByText("Plan dinner")).toHaveLength(1);
+  const reply = screen.getByRole("textbox", { name: "Reply to Cortex" });
+  expect(reply).toHaveFocus();
+  expect(reply).toHaveValue("");
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  fireEvent.change(reply, { target: { value: "Tomatoes" } });
+  fireEvent.keyDown(reply, { key: "Enter" });
+  expect(onSend).toHaveBeenCalledExactlyOnceWith("Tomatoes");
   expect(screen.queryByText(/credits remaining/i)).toBeNull();
 });

@@ -124,3 +124,65 @@ it("keeps setup on current page selection and discards late confirmation on page
   click("Create an Expert");
   expect(screen.getByRole("textbox")).toHaveValue("Keep this draft");
 });
+
+it.each(["new", "invite", "return", "Ollama", "OpenRouter"])("continues both conversations after %s setup", (scenario) => {
+  render(<OnboardingPreview />);
+  const ownProvider = scenario === "Ollama" || scenario === "OpenRouter";
+  if (!ownProvider) fireEvent.change(screen.getByLabelText("Scenario"), { target: { value: scenario } });
+  const goal = "Make meals from the ingredients in my refrigerator.";
+  send(goal);
+  if (ownProvider) {
+    click(/Advanced/);
+    click(new RegExp(scenario));
+    click("Use " + scenario);
+  } else {
+    verify();
+    if (scenario === "new") {
+      click("Continue to checkout");
+      click("Simulate payment");
+      act(() => vi.advanceTimersByTime(800));
+    }
+  }
+
+  expect(screen.getByText(/Besides what’s in your fridge/)).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Reply to Cortex" })).toHaveValue("");
+  send("Ask about allergies.");
+  expect(screen.getByText(/one recipe with step-by-step instructions/)).toBeVisible();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Offer three ideas." } });
+  click("Your Agent");
+  send("Write an email");
+  send("A short thank you");
+  expect(screen.getByText(/What constraints/)).toBeVisible();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep it casual." } });
+  click("Create an Expert");
+  expect(screen.getByRole("textbox")).toHaveValue("Offer three ideas.");
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  expect(screen.getByText(/a short shopping list/)).toBeVisible();
+  send("No extra shopping.");
+  expect(screen.getByText(/sample instruction draft/)).toHaveTextContent("Offer three ideas.");
+  expect(screen.getAllByText(goal)).toHaveLength(1);
+  expect(screen.getAllByText("Ask about allergies.")).toHaveLength(1);
+  expect(screen.queryByText("Write an email")).toBeNull();
+  expect(screen.queryByText("Connect to BrainDrive Cloud")).toBeNull();
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  click("Your Agent");
+  expect(screen.getByRole("textbox")).toHaveValue("Keep it casual.");
+  expect(screen.getByText("Write an email")).toBeVisible();
+  expect(screen.queryByText(goal)).toBeNull();
+  click("Restart");
+  expect(screen.queryByText(goal)).toBeNull();
+  expect(screen.getByRole("textbox")).toHaveValue("");
+});
+
+it("continues Your Agent after signing in there first", () => {
+  render(<OnboardingPreview />);
+  fireEvent.change(screen.getByLabelText("Scenario"), { target: { value: "return" } });
+  click("Your Agent");
+  send("Help plan a meeting");
+  verify();
+  send("A 20 minute agenda");
+  expect(screen.getByRole("textbox", { name: "Your message" })).toHaveValue("");
+  expect(screen.getAllByText("Help plan a meeting")).toHaveLength(1);
+  expect(screen.getByText("A 20 minute agenda")).toBeVisible();
+  expect(screen.queryByText("Connect to BrainDrive Cloud")).toBeNull();
+});
