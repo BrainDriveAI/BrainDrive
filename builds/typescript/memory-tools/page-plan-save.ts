@@ -13,6 +13,7 @@ export class PagePlanSave {
   private readonly rejected = { goals: 0, plan: 0 };
   private journalSaved = false;
   private saved = false;
+  private autoEntryRevision?: string;
   private readonly reads = new Map<string, string>();
   private readonly retrying: boolean;
 
@@ -24,6 +25,7 @@ export class PagePlanSave {
     private readonly clear: (id: string) => void,
     retry?: ConversationTurnFailure,
   ) {
+    this.autoEntryRevision = retry?.page_save?.auto_entry_revision;
     this.retrying = Boolean(retry?.page_save);
     this.journalSaved = retry?.page_save?.journal_saved === true;
     if (retry?.page_save) this.failure = { ...retry, page_save: retry.page_save };
@@ -89,7 +91,7 @@ export class PagePlanSave {
           const result = await tool.execute(tracked, input);
           if (progress.committedRevision) {
             this.journalSaved = true;
-            this.recordRemaining({ ...checkpoint, revision: progress.committedRevision, journal_saved: true });
+            this.recordRemaining({ ...checkpoint, revision: progress.committedRevision, journal_saved: true, auto_entry_revision: undefined });
           }
           return result;
         }
@@ -101,7 +103,9 @@ export class PagePlanSave {
         const pending = { ...checkpoint.pending };
         if (previous && !previous.pending) pending.plan = previous.draft ?? "";
         pending[document] = pagePlanDraft(tool.name, input) ?? pending[document] ?? "";
-        const staged = this.withDraft(checkpoint, pending);
+        // A fresh request, an intervening write or a changed file separates Journal entries.
+        progress.combineJournal = this.autoEntryRevision === revision;
+        const staged = this.withDraft({ ...checkpoint, auto_entry_revision: progress.combineJournal ? revision : undefined }, pending);
         this.record(staged, "BrainDrive hasn’t confirmed the save. Retry save to check the current page files before writing again.", true);
 
         let result: unknown;
@@ -129,9 +133,12 @@ export class PagePlanSave {
         }
         this.rejected[document] = 0;
         this.saved = true;
+        this.autoEntryRevision = progress.wroteAutoEntry ? progress.committedRevision : undefined;
         delete pending[document];
         if (pending.goals !== undefined || pending.plan !== undefined) {
-          this.recordRemaining(this.withDraft({ ...checkpoint, revision: progress.committedRevision ?? revision }, pending));
+          this.recordRemaining(this.withDraft({
+            ...checkpoint, revision: progress.committedRevision ?? revision, auto_entry_revision: this.autoEntryRevision,
+          }, pending));
         } else {
           if (this.failure) this.clear(this.failure.id);
           this.failure = undefined;

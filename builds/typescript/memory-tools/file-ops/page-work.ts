@@ -419,6 +419,25 @@ async function saveFirstPlan(context: ToolContext, input: Record<string, unknown
   }, true);
 }
 
+// Only called for an unchanged revision written by this request. Preserve the
+// earlier change and its reason, including when the second save follows a restart.
+function combinePageUpdate(content: string, name: keyof typeof PAGE_WORK_FILES, change: string, reason: string) {
+  const previous = /^## (\d{4}-\d{2}-\d{2}) - Your (Goals|Plan) updated(\r?\n)\r?\n- Context: (goals|spec|plan)\.md\r?\n- Entry: ([^\r\n]+)\r?\n- Signals:\r?\n  - Change: ([^\r\n]+)\r?\n    Reason: ([^\r\n]+)/mu.exec(content);
+  if (!previous || previous.index !== content.search(/^## \d{4}-\d{2}-\d{2}\b/mu)) return;
+  if ((previous[4] === "plan") === (name === "plan.md")) return;
+  const [entry, date, title, newline, file, summary, firstChange, firstReason] = previous;
+  const goals = file === "plan" ? name : file + ".md";
+  const combined = [
+    `## ${date} - Your Goals and Your Plan updated`, "",
+    `- Context: ${goals}, plan.md`,
+    `- Entry: ${summary === reason ? summary : summary + " " + reason}`,
+    "- Signals:",
+    `  - Change: Your ${title} — ${firstChange}`, `    Reason: ${firstReason}`,
+    `  - Change: ${PAGE_WORK_FILES[name]} — ${change}`, `    Reason: ${reason}`,
+  ].join(newline);
+  return content.slice(0, previous.index) + combined + content.slice(previous.index + entry.length);
+}
+
 export async function updatePageWork(context: ToolContext, file: string, input: Record<string, unknown>) {
   const { memoryRoot } = context;
   const { path: _filePath, ...fields } = input;
@@ -476,12 +495,16 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     const date = context.localDate ?? formatCalendarDate();
     const entry = `## ${date} - ${title} updated\n\n- Context: ${name}\n- Entry: ${reason}\n- Signals:\n  - Change: ${change}\n    Reason: ${reason}\n`;
     const correctExistingEntry = correction != null && preservesStartingSnapshots(currentJournal, correction);
-    const journalNext = Buffer.from(correctExistingEntry ? correction : prependJournalEntry(currentJournal, entry));
+    const progress = context.pageSaveProgress;
+    const combined = !journal_correction && progress?.combineJournal
+      ? combinePageUpdate(currentJournal, name, change, reason) : undefined;
+    const journalNext = Buffer.from(correctExistingEntry ? correction : combined ?? prependJournalEntry(currentJournal, entry));
     const journalRelative = path.posix.join(path.posix.dirname(relative), "journal.md");
     await saveTrackedChanges(context, page.id, `Update ${relative} and record the change`, [
       { file: target, relative, before, next },
       { file: journalFile, relative: journalRelative, before: "bytes" in journal ? journal.bytes : null, next: journalNext },
     ]);
+    if (progress) progress.wroteAutoEntry = !correctExistingEntry && !combined;
     await refreshYourPages(memoryRoot);
     return {
       path: relative, page_change: { page: page.name, document: title, change }, journal_path: journalRelative,
@@ -791,7 +814,7 @@ export function pageWorkTools(): ToolDefinition[] {
     },
     {
       name: "memory_update_page_work",
-      description: "Apply a targeted update to an Expert page's existing Goals or Plan. Read it first. For corrections check every occurrence of the old figures, including dates in assumptions and unknowns, stopping points in milestones, decisions and review triggers. Use unique exact passages from the current file. Saves all edits and the journal reason together and returns a BrainDrive change notice.",
+      description: "Apply a targeted update to an Expert page's existing Goals or Plan. Read it first. For corrections check every occurrence of the old figures, including dates in assumptions and unknowns, stopping points in milestones, decisions and review triggers. Use unique exact passages from the current file. Saves all edits and the journal reason together and returns a BrainDrive change notice. Paired Goals and Plan updates in one request automatically share a dated entry.",
       requiresApproval: true,
       readOnly: false,
       inputSchema: {

@@ -471,6 +471,8 @@ describe("Expert corrections", () => {
       expect(file).toContain(original + "\n" + correction);
     }
     expect(saved).toContain(snapshot);
+    expect(saved!.match(/^## /gmu)).toHaveLength(2);
+    expect(saved).toContain(" - Your Goals and Your Plan updated");
   });
 });
 
@@ -488,11 +490,37 @@ describe("Expert plan save recovery", () => {
       path: `documents/${pageId}/${document}.md`,
       find: miss ? "An outdated passage." : goals ? "Walk a 5K." : proposedPlan,
       replace: goals ? "Walk a 10K." : "Walk every Friday.",
-      change: "Correct the walking schedule.", reason: "The owner revised the plan.",
+      change: goals ? "Walk a 10K." : "Walk every Friday.",
+      reason: goals ? "The distance changed." : "The schedule changed.",
     });
   }
 
   const correction = "Correction: the event is a 10K on Friday.";
+  it.each(["goals", "plan"] as const)("records one dated correction when %s saves first", async first => {
+    const id = await startCorrection();
+    const snapshot = (await planFiles())[2]!.split(" - Starting snapshot")[1];
+    modelSequence(edit(first), edit(first === "plan" ? "goals" : "plan"), modelResponse({ content: "Saved." }));
+    expect((await chat(id)).body).toContain("event: done");
+    const journal = (await planFiles())[2]!;
+    expect(journal.match(/^## /gmu)).toHaveLength(2);
+    expect(journal).toContain(" - Your Goals and Your Plan updated");
+    expect(journal).toContain("- Context: goals.md, plan.md");
+    expect(journal).toContain("Your Goals — Walk a 10K.");
+    expect(journal).toContain("Your Plan — Walk every Friday.");
+    expect(journal).toContain("Reason: The distance changed.");
+    expect(journal).toContain("Reason: The schedule changed.");
+    expect(journal.split(" - Starting snapshot")[1]).toBe(snapshot);
+  });
+
+  it("keeps updates from separate requests in separate dated entries", async () => {
+    const id = await startCorrection();
+    for (const document of ["goals", "plan"] as const) {
+      modelSequence(edit(document), modelResponse({ content: "Saved." }));
+      expect((await chat(id)).body).toContain("event: done");
+    }
+    expect((await planFiles())[2]!.match(/^## /gmu)).toHaveLength(3);
+  });
+
   function appendCorrection() {
     return modelWrite("note", "memory_append_page_journal", {
       page_name: "Fitness", entry: correction, extend_entry_contains: null, show_change_notice: true,
@@ -577,7 +605,9 @@ describe("Expert plan save recovery", () => {
     const restored = await conversation(id);
     expect(restored.messages.slice(0, transcript.length)).toEqual(transcript);
     expect(restored.turn_failures).toBeUndefined();
-    const [savedGoals, savedPlan] = await planFiles();
+    const [savedGoals, savedPlan, savedJournal] = await planFiles();
+    expect(savedJournal!.match(/^## /gmu)).toHaveLength(2);
+    expect(savedJournal).toContain(" - Your Goals and Your Plan updated");
     expect(savedGoals).toBe(goals);
     expect(savedPlan).toContain("Walk every Friday.");
     expect(savedPlan).toContain(notes);
