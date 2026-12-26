@@ -21,7 +21,11 @@ Developer routes: [developer documentation index](../../../docs/developers/READM
 
 Runtime data comes from the gateway. Unit and component tests mock API boundaries, but the running application does not use mock users, conversations, or projects.
 
-The web client shows an Expert review outcome from the approval result and confirms a save once the tool reports success. Registration links to the BrainDrive Terms and requires the user to check the acceptance box before submitting. Acceptance is held only in the current registration form.
+The web client shows an Expert review outcome from the approval result and confirms a save once the tool reports success.
+
+Local signup requires an acknowledgment of ownership and responsibility. The checkbox only enables the form and sends no acknowledgment with the credentials. “Start here” opens the [guide for new owners](https://community.braindrive.ai/t/what-it-means-to-own-your-braindrive/391) separately. Local signup and sign-in include an offline copy of the MIT license. Keep the bundled text in `src/components/auth/MIT-LICENSE.txt` identical to the repository license. The client builds in isolation in Docker, so the auth test compares the two files.
+
+Only the managed signup form requires service agreement at registration. Local owners who set up BrainDrive Models accept its applicable terms in AI Models before entering billing details or importing a key. The agreement is held in the open settings dialog. Existing configurations continue to work. Neither flow stores a server-side acceptance record.
 
 ## How It Fits
 

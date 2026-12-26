@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { LicenseText } from "./SoftwareLicense";
 
 type SignupPageProps = {
   mode: "local" | "managed";
@@ -28,11 +29,13 @@ export default function SignupPage({
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [acknowledgedOwnership, setAcknowledgedOwnership] = useState(false);
+  const [showLicense, setShowLicense] = useState(false);
   const passwordMismatch =
     confirmPassword.length > 0 && password !== confirmPassword;
 
   const isValid =
-    acceptedTerms &&
+    (mode === "local" ? acknowledgedOwnership : acceptedTerms) &&
     (mode === "local"
       ? username.trim().length > 0 &&
         (!requiresBootstrapToken || bootstrapToken.trim().length > 0) &&
@@ -59,17 +62,13 @@ export default function SignupPage({
   }
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-bd-bg-primary px-4">
-      <div className="w-full max-w-[400px]">
-        <div className="mb-10 flex flex-col items-center">
-          <img
-            src="/braindrive-logo.svg"
-            alt="BrainDrive"
-            className="mb-6 h-10 w-auto"
-          />
-          <p className="mt-2 text-center text-lg text-bd-text-secondary">
-            Setup Your Login
-          </p>
+    <div className="flex h-dvh flex-col overflow-y-auto bg-bd-bg-primary px-5 py-6">
+      <div className="m-auto w-full max-w-[448px] shrink-0">
+        <div className="mb-6 flex flex-col items-center gap-4">
+          <img src="/braindrive-logo.svg" alt="BrainDrive" className="h-10 w-auto" />
+          <h1 className="text-center font-heading text-xl font-semibold text-bd-text-heading">
+            Set up your login
+          </h1>
         </div>
 
         <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
@@ -191,28 +190,75 @@ export default function SignupPage({
             )}
           </div>
 
-          <div className="flex items-start gap-2 text-sm text-bd-text-secondary">
-            <input
-              id="signup-terms"
-              type="checkbox"
-              checked={acceptedTerms}
-              onChange={(event) => setAcceptedTerms(event.target.checked)}
-              aria-labelledby="signup-terms-label"
-              required
-              className="mt-0.5 size-4 shrink-0 accent-bd-amber focus-visible:outline-2 focus-visible:outline-bd-amber"
-            />
-            <span id="signup-terms-label">
-              <label htmlFor="signup-terms" className="cursor-pointer">I agree to the</label>{" "}
-              <a
-                href="https://www.braindrive.ai/terms-of-service"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-bd-amber underline underline-offset-2"
-              >
-                BrainDrive Terms
-              </a>.
-            </span>
-          </div>
+          {mode === "local" ? (
+            <section
+              aria-labelledby="ownership-title"
+              className="space-y-2.5 rounded-xl border border-bd-border bg-bd-bg-secondary px-4 py-4 text-[15px] leading-[1.4] text-bd-text-primary"
+            >
+              <h2 id="ownership-title" className="font-heading text-base font-semibold text-bd-text-heading">
+                Your BrainDrive is yours.
+              </h2>
+              <p>
+                BrainDrive is free,{" "}
+                <button
+                  type="button"
+                  aria-label="Read the MIT License"
+                  aria-expanded={showLicense}
+                  aria-controls="local-license"
+                  onClick={() => setShowLicense(!showLicense)}
+                  className="cursor-pointer text-bd-amber underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-bd-amber"
+                >
+                  MIT-licensed
+                </button>
+                {" "}software you own and control.
+              </p>
+              <LicenseText id="local-license" hidden={!showLicense} />
+              <label className="flex cursor-pointer items-start gap-2.5 border-t border-bd-border pt-3 text-sm text-bd-text-heading">
+                <input
+                  type="checkbox"
+                  checked={acknowledgedOwnership}
+                  onChange={(event) => setAcknowledgedOwnership(event.target.checked)}
+                  required
+                  className="mt-0.5 size-4 shrink-0 cursor-pointer accent-bd-amber focus-visible:outline-2 focus-visible:outline-bd-amber"
+                />
+                <span className="text-balance">I understand that I own and am responsible for my BrainDrive.</span>
+              </label>
+              <p className="text-sm text-bd-text-secondary">
+                New to open source software?{" "}
+                <a
+                  href="https://community.braindrive.ai/t/what-it-means-to-own-your-braindrive/391"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block text-bd-amber underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-bd-amber"
+                >
+                  Start here
+                </a>.
+              </p>
+            </section>
+          ) : (
+            <div className="flex items-start gap-2 text-sm text-bd-text-secondary">
+              <input
+                id="signup-terms"
+                type="checkbox"
+                checked={acceptedTerms}
+                onChange={(event) => setAcceptedTerms(event.target.checked)}
+                aria-labelledby="signup-terms-label"
+                required
+                className="mt-0.5 size-4 shrink-0 accent-bd-amber focus-visible:outline-2 focus-visible:outline-bd-amber"
+              />
+              <span id="signup-terms-label">
+                <label htmlFor="signup-terms" className="cursor-pointer">I agree to the</label>{" "}
+                <a
+                  href="https://www.braindrive.ai/terms-of-service"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-bd-amber underline underline-offset-2"
+                >
+                  BrainDrive Terms
+                </a>.
+              </span>
+            </div>
+          )}
 
           <button
             type="submit"
@@ -223,7 +269,7 @@ export default function SignupPage({
           </button>
         </form>
 
-        <p className="mt-6 text-center text-sm text-bd-text-muted">
+        <p className="mt-4 text-center text-sm text-bd-text-secondary">
           Already have an account?{" "}
           <button
             type="button"
@@ -233,13 +279,6 @@ export default function SignupPage({
             Sign in
           </button>
         </p>
-
-        {mode === "local" && (
-          <p className="mt-4 text-center text-xs text-bd-text-muted">
-            Your credentials are stored locally on your computer. No data
-            leaves your machine.
-          </p>
-        )}
       </div>
     </div>
   );
