@@ -257,7 +257,7 @@ export type ToolContext = {
   paaAuthContext?: PaaAuthContext;
   authService?: AuthService;
   pagePlanRevision?: string;
-  pageSaveProgress?: { pageId: string; committedRevision?: string };
+  pageSaveProgress?: { pageId: string; committedRevision?: string; readFile?: { path: string; content: string } };
   localDate?: string;
 };
 

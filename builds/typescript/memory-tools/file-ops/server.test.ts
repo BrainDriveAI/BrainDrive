@@ -424,7 +424,9 @@ describe("Expert page work", () => {
       await writeFile(path.join(root, journal), history);
       await ensureGitReady(root);
       await commitMemoryChange(root, "Seed savings plan");
-      const partial = edit.execute(toolContext(root), update);
+      const stale = { ...toolContext(root), pageSaveProgress: { pageId: id, readFile: { path: file, content: original + "Changed." } } };
+      const partial = edit.execute(stale, update);
+      await expect(partial).rejects.toMatchObject({ details: undefined });
       await expect(partial).rejects.toThrow(/line 2, line 6 \(section 2, nonblank line 1\)/u);
       await expect(partial).rejects.not.toThrow(/\$|Reserve|Stop at/u);
       expect(await readFile(path.join(root, file), "utf8")).toBe(original);
@@ -433,7 +435,11 @@ describe("Expert page work", () => {
       const complete = { ...update, additional_edits: [{ find: "Stop at $600.", replace: "Stop at $720." }] };
       await expect(edit.execute(toolContext(root), complete)).rejects.toThrow(/line 2 of/u);
       await expect(edit.execute(toolContext(root), { ...complete, reviewed_lines: ["$120"] })).rejects.toThrow(/line 2 of/u);
-      await edit.execute(toolContext(root), { ...complete, reviewed_lines: ["Reserve $120. Other $6000."] });
+      const unchanged = { find: "Other $6000.", replace: "Other $6000." };
+      await expect(edit.execute(toolContext(root), { ...update, ...unchanged })).rejects.toThrow(/change its wording/u);
+      await edit.execute(toolContext(root), {
+        ...complete, reviewed_lines: ["Reserve $120. Other $6000."], additional_edits: [...complete.additional_edits, unchanged],
+      });
       expect(await readFile(path.join(root, file), "utf8")).toBe(
         original.replace(update.find, update.replace).replace("Stop at $600.", "Stop at $720."));
       expect((await readFile(path.join(root, journal), "utf8")).match(/ - Your .* updated/g)).toHaveLength(1);

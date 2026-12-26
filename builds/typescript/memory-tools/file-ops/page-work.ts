@@ -105,10 +105,11 @@ async function appendProfileFact(context: ToolContext, input: Record<string, unk
   });
 }
 
-function applyExactEdits(text: string, edits: z.infer<typeof exactEdit>[], document: string) {
+function applyExactEdits(text: string, edits: z.infer<typeof exactEdit>[], document: string,
+  allowUnchanged?: (find: string) => boolean) {
   const patches = edits.map(({ find, replace }, index) => {
     const start = text.indexOf(find);
-    if (start === -1 || start !== text.lastIndexOf(find) || find === replace) {
+    if (start === -1 || start !== text.lastIndexOf(find) || (find === replace && !allowUnchanged?.(find))) {
       throw new ToolExecutionFailure(
         "invalid_input",
         `Edit ${index + 1} to ${document} could not be applied. Each requested change must match exactly one passage and change its wording. Reread ${document} and revise that edit.`,
@@ -160,13 +161,14 @@ function amountCounts(lines: string[]) {
   return counts;
 }
 
-function checkRemainingAmounts(before: string, next: string, reviewed: string[] = []) {
+function checkRemainingAmounts(before: string, next: string, reviewed: string[] = [], alreadyRead = false) {
   const original = activeLines(before);
   const updated = activeLines(next);
   const counts = amountCounts(original);
   const after = amountCounts(updated);
   const unchanged = new Set(updated);
   const missed: string[] = [];
+  const quotes: string[] = [];
   let section = 0;
   let sectionLine = 0;
   // An old projected balance may become the new starting balance. Flag
@@ -183,6 +185,7 @@ function checkRemainingAmounts(before: string, next: string, reviewed: string[] 
       if ((after.get(amount) ?? 0) < counts.get(amount)!) {
         const location = section ? ` (section ${section}, nonblank line ${sectionLine})` : "";
         missed.push(`line ${index + 1}${location}`);
+        if (alreadyRead && quotes.length < 5 && line.length <= 400) quotes.push(line);
         break;
       }
     }
@@ -192,7 +195,8 @@ function checkRemainingAmounts(before: string, next: string, reviewed: string[] 
     throw new ToolExecutionFailure("invalid_input",
       `Nothing saved by this call. A changed currency amount remains on ${missed.slice(0, 10).join(", ")} of the original file. Count sections from the first ## heading. ` +
       "Find the missed reference in assumptions, unknowns, milestones, decisions or checkpoints. Include that line in additional_edits and retry all edits together. " +
-      "Only for unrelated amounts that must stay, copy the entire unchanged line into reviewed_lines.");
+      "Only for unrelated amounts that must stay, copy the entire unchanged line into reviewed_lines.",
+      true, quotes.length ? { missed_lines: quotes } : undefined);
   }
 }
 
@@ -200,12 +204,18 @@ const datedLine = /^[-*] \d{4}-\d{2}-\d{2}\b[^\r\n]*$/u;
 
 function applyPageUpdate(text: string, edits: z.infer<typeof exactEdit>[], title: string) {
   const log = pageChangelog(text);
-  if (!log) return applyExactEdits(text, edits, title);
-  const changesWork = edits.some(({ find }) => {
+  const active = (find: string) => {
+    const index = text.indexOf(find);
+    return !log || index + find.length <= log.start || index >= log.end;
+  };
+  // A same-day stamp may already be current. Still validate its exact match
+  // and disjointness, and require an actual change outside history.
+  const changesWork = edits.some(({ find, replace }) => find !== replace && active(find));
+  if (!log) return applyExactEdits(text, edits, title, changesWork ? active : undefined);
+  if (!edits.some(({ find }) => {
     const index = text.indexOf(find);
     return index < log.start || index + find.length > log.end;
-  });
-  if (!changesWork) return applyExactEdits(text, edits, title);
+  })) return applyExactEdits(text, edits, title);
 
   // A model may target yesterday's or today's entry as the anchor for a new
   // line. Keep the original line verbatim, even when both dates are the same.
@@ -215,7 +225,7 @@ function applyPageUpdate(text: string, edits: z.infer<typeof exactEdit>[], title
     const { find, replace } = edit;
     if (find === replace || !datedLine.test(find) || !datedLine.test(replace) || !lines.includes(find)) return edit;
     return { find, replace: find + newline + replace };
-  }), title);
+  }), title, changesWork ? active : undefined);
 
   // Reject ambiguous destructive edits before either the file or Journal is written.
   const after = pageChangelog(next)?.body.split(/\r?\n/u) ?? [];
@@ -440,7 +450,8 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     const title = PAGE_WORK_FILES[name];
     const original = before.toString("utf8");
     const updated = applyPageUpdate(original, [{ find, replace }, ...additional_edits], title);
-    checkRemainingAmounts(original, updated, parsed.data.reviewed_lines);
+    const read = context.pageSaveProgress?.readFile;
+    checkRemainingAmounts(original, updated, parsed.data.reviewed_lines, read?.path === relative && read.content === original);
     const next = Buffer.from(updated);
     const journalFile = path.join(path.dirname(target), "journal.md");
     const journal = await readPageJournal(journalFile);

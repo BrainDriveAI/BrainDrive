@@ -13,6 +13,7 @@ export class PagePlanSave {
   private readonly rejected = { goals: 0, plan: 0 };
   private journalSaved = false;
   private saved = false;
+  private readonly reads = new Map<string, string>();
   private readonly retrying: boolean;
 
   constructor(
@@ -43,6 +44,20 @@ export class PagePlanSave {
   }
 
   wrap(tool: ToolDefinition): ToolDefinition {
+    if (tool.name === "memory_read_expert_context") {
+      return { ...tool, execute: async (context, input) => {
+        // Only reuse files returned by this turn's authorized context read.
+        const result = await tool.execute(context, input);
+        if (result && typeof result === "object" && "files" in result && Array.isArray(result.files)) {
+          for (const file of result.files) {
+            if ((file.kind === "goals" || file.kind === "plan") && typeof file.content === "string") {
+              this.reads.set(file.path, file.content);
+            }
+          }
+        }
+        return result;
+      } };
+    }
     const append = tool.name === "memory_append_page_journal";
     if (!append && tool.name !== "memory_save_first_plan" && tool.name !== "memory_update_page_work") return tool;
 
@@ -73,6 +88,9 @@ export class PagePlanSave {
         }
 
         const document = this.target(input);
+        const path = pageWorkPath(input, this.memoryRoot);
+        const content = path && this.reads.get(path);
+        if (tool.name === "memory_update_page_work" && path && content) progress.readFile = { path, content };
         const pending = { ...checkpoint.pending };
         if (previous && !previous.pending) pending.plan = previous.draft ?? "";
         pending[document] = pagePlanDraft(tool.name, input) ?? pending[document] ?? "";

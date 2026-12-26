@@ -517,6 +517,31 @@ describe("Expert plan save recovery", () => {
     expect((await conversation(id)).turn_failures).toBeUndefined();
   });
 
+  it.each([true, false])("returns missed lines only after a current authorized read (read=%s)", async (read) => {
+    const first = firstPlan();
+    first.plan_edits[0]!.replace = "**Status:** Active\n\nTarget $600.\nStop at $600.";
+    modelSequence(modelWrite("first", "memory_save_first_plan", first), modelResponse({ content: "Saved." }));
+    const id = (await chat()).headers["x-conversation-id"] as string;
+    const update = {
+      path: `documents/${pageId}/plan.md`, find: "Target $600.", replace: "Target $720.",
+      change: "Correct the target.", reason: "The owner revised the goal.",
+    };
+    const provider = modelSequence(
+      modelWrite("read", "memory_read_expert_context", { include: [read ? "plan" : "goals"] }),
+      modelWrite("partial", "memory_update_page_work", update),
+      modelWrite("fixed", "memory_update_page_work", {
+        ...update, additional_edits: [{ find: "Stop at $600.", replace: "Stop at $720." }],
+      }), modelResponse({ content: "Saved." }));
+    expect((await chat(id)).body).toContain("event: done");
+    const { messages } = JSON.parse(String(provider.mock.calls.at(-1)?.[1]?.body)) as {
+      messages: { tool_call_id?: string; content: string }[];
+    };
+    const { output } = JSON.parse(messages.find(m => m.tool_call_id === "partial")!.content);
+    expect(output.message).not.toContain("$600");
+    expect(output.details).toEqual(read ? { missed_lines: ["Stop at $600."] } : undefined);
+    expect((await planFiles())[1]).toContain("Target $720.\nStop at $720.");
+  });
+
   it("keeps a missed savings milestone pending across restart until the full correction succeeds", async () => {
     const first = firstPlan();
     first.plan_edits[0]!.replace = "**Status:** Active\n\nTarget $600.\nStop at $600.";
