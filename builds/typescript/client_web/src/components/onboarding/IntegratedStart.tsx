@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Compose } from "./FirstConversation";
+import { CloudExplainerLink, Compose } from "./FirstConversation";
 
 type Props = {
   draft: string;
@@ -25,7 +25,10 @@ export default function IntegratedStart({ draft, setDraft, setupRequired, openin
             <div className="mt-4 space-y-2 rounded-2xl bg-bd-bg-secondary p-4" role="status">
               <p>Choose an AI model to build your Expert. You can use BrainDrive Models, OpenRouter or Ollama.</p>
               <p>Your draft will stay here. Come back and press Send when you’re ready.</p>
-              <button className="min-h-11 underline" onClick={onSettings}>Open AI Models</button>
+              <div className="flex flex-wrap items-center gap-x-5">
+                <button className="min-h-11 underline" onClick={onSettings}>Open AI Models</button>
+                <CloudExplainerLink />
+              </div>
             </div>
           )}
           {opening && <p role="status" className="mt-4">Opening your Expert page…</p>}

@@ -83,7 +83,7 @@ VITE_GATEWAY_PROXY_TARGET=http://127.0.0.1:9000 npm run dev
 
 1. Start on **Create an Expert**. Try “Help me make meals from what is in my fridge.” The first Send opens a fresh page and starts BrainDrive’s existing interview. Follow the questions, select **Draft Expert**, review the instructions and choose **Save Expert** when ready.
 2. Open the saved Expert from **Your Experts** and check its conversation, files and settings. Expand **Included Experts** to reach the starter pages. Use the link below the first composer to install an Expert or write instructions yourself.
-3. Switch to **Your Agent** for the normal root conversation. **Settings** opens the real provider controls. Without a configured model, the initial Expert request stays in the composer. Connect a provider and press Send to use it. The separate Cloud simulation cannot authorize a real send.
+3. Switch to **Your Agent** for the normal root conversation. **Settings** opens the real provider controls. Without a configured model, the initial Expert request stays in the composer. The **How BrainDrive Cloud works** link opens separately so you can return to the draft. Connect a provider and press Send to use it. The separate Cloud simulation cannot authorize a real send.
 4. On a phone, use the menu button to open the sidebar. **Find an Expert** and **Help** open public community pages in new tabs.
 
 For a fixture-backed review, point `VITE_GATEWAY_PROXY_TARGET` at the isolated test gateway and set `VITE_REVIEW_TEST_MODEL=1` when starting the development client. That flag labels a test session only. It does not configure or isolate a model. Verify the selected provider in Settings before sending.
@@ -96,7 +96,7 @@ npm ci
 npm run dev -- --host 127.0.0.1
 ```
 
-Open `http://127.0.0.1:5073/?onboarding=review`. Choose a scenario, describe an Expert and send. Try **Connect to BrainDrive Cloud** with `alex@example.test` or pick a provider under **Advanced**. Replies are scripted and the two conversations retain separate drafts. The walkthrough sends no email, payment or model request and cannot install or save an Expert. Restart, changing the scenario or reloading clears it.
+Open `http://127.0.0.1:5073/?onboarding=review`. Choose a scenario, describe an Expert and send. Open **How BrainDrive Cloud works** below the Cloud button to read the public guide without leaving setup. Try **Connect to BrainDrive Cloud** with `alex@example.test` or pick a provider under **Advanced**. Replies are scripted and the two conversations retain separate drafts. The walkthrough sends no email, payment or model request and cannot install or save an Expert. Restart, changing the scenario or reloading clears it.
 
 Remove the query parameter and reload to return to normal startup. Both review entry points are excluded from production builds.
 

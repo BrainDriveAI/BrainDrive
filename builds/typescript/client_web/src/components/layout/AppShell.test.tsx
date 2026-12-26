@@ -164,6 +164,11 @@ describe("AppShell project file refresh", () => {
       expect(input).toHaveValue("Plan meals");
       expect(openBlankExpertPageMock).not.toHaveBeenCalled();
       expect(screen.queryByText("Open demo sign-in link")).toBeNull();
+      const explainer = screen.getByRole("link", { name: "How BrainDrive Cloud works" });
+      expect(explainer).toHaveAttribute("href", "https://www.braindrive.ai/cloud");
+      await userEvent.click(explainer);
+      expect(input).toHaveValue("Plan meals");
+      expect(openBlankExpertPageMock).not.toHaveBeenCalled();
       await userEvent.click(screen.getByRole("button", { name: "Open AI Models" }));
       expect(await screen.findByRole("dialog", { name: "Model setup" })).toBeVisible();
     } finally {

@@ -39,6 +39,15 @@ function ConversationHeading({ page }: Pick<FirstConversationProps, "page">) {
   );
 }
 
+export function CloudExplainerLink() {
+  return (
+    <a href="https://www.braindrive.ai/cloud" target="_blank" rel="noopener noreferrer"
+      className={link + " inline-flex items-center gap-1 rounded-sm hover:text-bd-text-heading focus-visible:outline-2 focus-visible:outline-bd-sky"}>
+      How BrainDrive Cloud works <ArrowUpRight aria-hidden size={16} />
+    </a>
+  );
+}
+
 function ProviderChoices({ onCloud, onAdvanced }: Pick<FirstConversationProps, "onCloud" | "onAdvanced">) {
   return (
     <div className="mt-4 space-y-2 text-[15px]">
@@ -46,6 +55,7 @@ function ProviderChoices({ onCloud, onAdvanced }: Pick<FirstConversationProps, "
         Connect to BrainDrive Cloud
       </Button>
       <p className="text-center text-balance">Purchase credits, claim an invitation or use existing credits.</p>
+      <div className="text-center"><CloudExplainerLink /></div>
       <button type="button" onClick={onAdvanced}
         className="flex w-full items-center gap-3 border-t border-bd-steel py-4 text-left hover:text-bd-text-heading">
         <SlidersHorizontal aria-hidden size={20} />
@@ -55,12 +65,6 @@ function ProviderChoices({ onCloud, onAdvanced }: Pick<FirstConversationProps, "
         </span>
         <ChevronRight aria-hidden size={20} />
       </button>
-      <details>
-        <summary className="cursor-pointer py-2">How credits and your data work</summary>
-        BrainDrive sends the prompt and relevant context to a hosted model provider. Hosted Connections share the details
-        needed for each action with the connected service. Your Memory stays on your device. Both services draw from one
-        prepaid balance. There is no automatic refill. This preview uses fictional prices and sample terms.
-      </details>
     </div>
   );
 }

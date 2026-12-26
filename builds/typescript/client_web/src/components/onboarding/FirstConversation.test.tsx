@@ -85,6 +85,15 @@ it.each(["agent", "expert"] as const)("offers the same Cloud and Advanced choice
   finishReply();
   expect(screen.queryByRole("img", { name: "Cortex" }) !== null).toBe(page === "expert");
   expect(screen.getByText("Plan dinner")).toBeVisible();
+  const explainer = screen.getByRole("link", { name: "How BrainDrive Cloud works" });
+  expect(explainer).toHaveAttribute("href", "https://www.braindrive.ai/cloud");
+  expect(explainer).toHaveAttribute("target", "_blank");
+  expect(explainer).toHaveAttribute("rel", "noopener noreferrer");
+  fireEvent.click(explainer);
+  expect(onCloud).not.toHaveBeenCalled();
+  expect(onAdvanced).not.toHaveBeenCalled();
+  expect(onEdit).not.toHaveBeenCalled();
+  expect(screen.getByText("Plan dinner")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Connect to BrainDrive Cloud" }));
   fireEvent.click(screen.getByRole("button", { name: /Advanced/ }));
   fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
