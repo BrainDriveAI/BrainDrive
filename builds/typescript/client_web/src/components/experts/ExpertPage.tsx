@@ -34,6 +34,21 @@ const field = `mt-1 block w-full rounded-lg border border-bd-border bg-bd-bg-pri
 const maxWorkFileLength = 200_000;
 const memoryNotice = "Like every Expert, this one can read all of your Memory through Your Agent, and the AI model you chose sees whatever is sent to it. It has no web search or other outside tools. It can add notes, plans and what it learns. It cannot change your preferences, instructions or other Experts without your approval.";
 
+const expertsForumUrl = "https://community.braindrive.ai/c/experts/37";
+const expertRequestsUrl = "https://community.braindrive.ai/t/389";
+
+function ExpertsForumLink({ share = false }: { share?: boolean }) {
+  // A browser or desktop shell can silently block a new window.
+  return <div className="space-y-1">
+    <a href={expertsForumUrl} target="_blank" rel="noreferrer"
+      className={share ? `inline-flex items-center ${button}` : `inline-flex items-center gap-1 rounded-sm py-1 text-sm text-bd-amber underline underline-offset-4 ${focus}`}>
+      {share ? "Share on the forum" : <>Browse the forum <ArrowUpRight size={14} aria-hidden="true" /></>}
+    </a>
+    <p className="text-sm text-bd-text-secondary">If the forum doesn’t open, copy the address below.</p>
+    <p className="select-all break-all text-sm text-bd-text-primary">{expertsForumUrl}</p>
+  </div>;
+}
+
 function ErrorNotice({ error }: { error: string | null }) {
   return error ? <p role="alert" className="text-sm text-red-400">{error}</p> : null;
 }
@@ -597,11 +612,8 @@ function BlankExpertPage({
                 </span>
                 <div className="space-y-1">
                   <h2 className="font-heading text-base font-semibold text-bd-text-heading">BrainDrive community forum</h2>
-                  <p className="text-sm leading-relaxed text-bd-text-primary">Download a ZIP from a forum post. The BrainDrive team reviews Experts posted there, including an AI review.</p>
-                  <a href="https://community.braindrive.ai" target="_blank" rel="noreferrer"
-                    className={`inline-flex items-center gap-1 rounded-sm py-1 text-sm text-bd-amber underline underline-offset-4 ${focus}`}>
-                    Browse the forum <ArrowUpRight size={14} aria-hidden="true" />
-                  </a>
+                  <p className="text-sm leading-relaxed text-bd-text-primary">Browse Experts and shared instructions on the BrainDrive forum. Only install plugin files from a source you trust. BrainDrive can’t verify where a file came from.</p>
+                  <ExpertsForumLink />
                 </div>
               </div>
               <button type="button" className={`${primary} shrink-0`} disabled={busy} onClick={() => choosePackage("forum")}>
@@ -629,7 +641,7 @@ function BlankExpertPage({
                 <TriangleAlert size={18} aria-hidden="true" className="mt-0.5 shrink-0 text-bd-amber" />
                 <div className="space-y-2">
                   <h2 className="font-heading font-semibold text-bd-amber">Only install files from creators you trust</h2>
-                  <p>BrainDrive has not reviewed files from outside its forum.</p>
+                  <p>BrainDrive can’t verify the source of this file or whether it was reviewed.</p>
                   <ul className="list-disc space-y-1 pl-5">
                     <li>An Expert can read all of Your Memory.</li>
                     <li>It can shape what the AI tells you and may try to get you to open a link or share a file.</li>
@@ -1042,7 +1054,7 @@ function ExpertPageSettings({ page, title, onBack, onCloseSettingsFile, onDelete
       </details>
       <ContentSection title="Share this Expert">
           <div className="rounded-lg border border-bd-border p-5">
-            <p className="text-sm leading-relaxed text-bd-text-secondary">Save this Expert as one plugin file you can give to someone else or post on the BrainDrive forum. You see every file before saving. In chat, type “share this Expert” to open the same review.</p>
+            <p className="text-sm leading-relaxed text-bd-text-secondary">Save this Expert as a plugin file on your computer. You can review every file before saving. In chat, type “share this Expert” to open the same review.</p>
             <button className={`${button} mt-3`} disabled={busy} onClick={() => void perform(async () => {
               const review = await reviewExpertExport(page.id);
               if (displayedPage.current === page.id) onShare(review);
@@ -1095,12 +1107,14 @@ export function ShareExpertCard({ page, review: initialReview, onCancel }: { pag
     <p className="text-bd-amber">Everything inside this Expert goes with it. If you're not sure what it's sharing, don't share it.</p>
     <p className="text-bd-text-secondary">Every listed file is readable by anyone who installs it. Review the text for private details before you share.</p>
     <p className="text-bd-text-secondary">BrainDrive pages, Your Memory and BrainDrive's tools don't travel with this Expert.</p>
-    <p className="text-bd-text-secondary">The BrainDrive forum accepts MIT only.</p>
+    <p className="text-bd-text-secondary">The forum’s Expert submission pilot requires an MIT license.</p>
     {review.notice ? <p role="status" className="text-bd-amber">{review.notice}</p> : null}
     {saved ? <>
-      <p role="status">The plugin file was downloaded to your computer.</p>
-      <p>Attach the downloaded plugin file when you create your forum post.</p>
-      <a className={`inline-flex items-center ${button}`} href="https://community.braindrive.ai" target="_blank" rel="noreferrer">Share on the forum</a>
+      <p role="status">Your plugin is saved on your computer. Share what it does in <a
+        href={expertRequestsUrl} target="_blank" rel="noreferrer" className={`text-bd-amber underline underline-offset-4 ${focus}`}
+      >Expert Requests</a> and keep the file local for now.</p>
+      <ExpertsForumLink share />
+      <p className="text-sm text-bd-text-secondary">Expert Requests address <span className="block select-all break-all">{expertRequestsUrl}</span></p>
     </> : <>
       <div className="space-y-2">
         {attribution.can_edit_creator ? (

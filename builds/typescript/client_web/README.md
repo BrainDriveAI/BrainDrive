@@ -115,6 +115,8 @@ Pages with an Expert show Your Expert, Your Files, and Settings, with Home at th
 
 New page opens a blank page. The Starter can draft an Expert in chat for owner review. When model setup is required, Send shows a BrainDrive Settings action and clears the unsent prompt. The blank page still offers Expert installation. The install and export flows show the package contents for confirmation and work without a connected model. Share this Expert opens the export review in Your Expert.
 
+**Browse the forum** and **Share on the forum** open the [Experts category](https://community.braindrive.ai/c/experts/37). The address stays selectable if the browser fails to open. After local export, the owner can describe the Expert in [Expert Requests](https://community.braindrive.ai/t/389). Neither link submits files or listing text. Keep attachment instructions off until the forum team confirms that downloads are available. Then direct owners to the moderator’s release for the exact version and ask them to read its install card. See [Expert sharing and attribution](../../../docs/developers/agent-plugins.md#expert-sharing-and-attribution).
+
 ## Runtime Modes
 
 `App.tsx` loads runtime configuration before choosing the auth and application flow:
