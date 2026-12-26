@@ -43,6 +43,23 @@ describe("ChatPanel typing indicator behavior", () => {
     useGatewayChatMock.mockReset();
   });
 
+  it("delivers a local first-run request only once and only to its new Expert page", () => {
+    const chat = makeHookState();
+    useGatewayChatMock.mockReturnValue(chat);
+    const takeInitialRequest = vi.fn<() => string | undefined>().mockReturnValueOnce("Make dinner");
+    const creation = { pageId: "new-expert", firstRun: true, takeInitialRequest, onBack: vi.fn() };
+    const props = { activeConversationId: null, activeProjectId: "new-expert", expertCreation: creation };
+    const { rerender } = render(<ChatPanel {...props} activeProjectId="your-agent" />);
+    expect(takeInitialRequest).not.toHaveBeenCalled();
+    rerender(<ChatPanel {...props} expertCreation={{ ...creation, onOpenSettings: vi.fn() }} />);
+    expect(takeInitialRequest).not.toHaveBeenCalled();
+    rerender(<ChatPanel {...props} />);
+    rerender(<ChatPanel {...props} />);
+    expect(chat.append).toHaveBeenCalledExactlyOnceWith("Make dinner", {
+      metadata: { expert_creation: { stage: "describe", action: "continue", available_actions: ["continue", "add_source"] } },
+    });
+  });
+
   it("does not append a composer message when the host requires model setup", async () => {
     const user = userEvent.setup();
     const chat = makeHookState();

@@ -449,6 +449,18 @@ export default function ChatPanel({
     return true;
   }
 
+  // Consume only the explicit request that created this blank page. The chat
+  // adapter has switched project context before this effect runs.
+  useEffect(() => {
+    if (!import.meta.env.DEV || !creation?.firstRun || !creation.takeInitialRequest || creation.onOpenSettings ||
+        !activeProjectId || creation.pageId !== activeProjectId || activeConversationId || messages.length ||
+        isLoading || chatError || pendingApprovals.length) return;
+    const text = creation.takeInitialRequest();
+    if (text) sendMessage(text, false, {
+      stage: "describe", action: "continue", available_actions: ["continue", "add_source"],
+    });
+  });
+
   function focusComposer() {
     const mobile = mobileInput.current;
     const input = mobile?.getClientRects().length ? mobile : desktopInput.current;

@@ -79,7 +79,16 @@ VITE_GATEWAY_PROXY_TARGET=http://127.0.0.1:9000 npm run dev
 
 ### Review Expert-first onboarding in development
 
-For a standalone walkthrough, run these commands from the repository root.
+**Start with the integrated local client.** Use the full stack above and open `http://127.0.0.1:5073/?onboarding=first-run`. Sign in normally. This route uses the local gateway, current provider, conversations and Memory. Use a disposable development Library for testing. Sending a message can incur provider charges and saving changes this Library.
+
+1. Start on **Create an Expert**. Try “Help me make meals from what is in my fridge.” The first Send opens a fresh page and starts BrainDrive’s existing interview. Follow the questions, select **Draft Expert**, review the instructions and choose **Save Expert** when ready.
+2. Open the saved Expert from **Your Experts** and check its conversation, files and settings. Expand **Included Experts** to reach the starter pages. Use the link below the first composer to install an Expert or write instructions yourself.
+3. Switch to **Your Agent** for the normal root conversation. **Settings** opens the real provider controls. Without a configured model, the initial Expert request stays in the composer. Connect a provider and press Send to use it. The separate Cloud simulation cannot authorize a real send.
+4. On a phone, use the menu button to open the sidebar. **Find an Expert** and **Help** open public community pages in new tabs.
+
+For a fixture-backed review, point `VITE_GATEWAY_PROXY_TARGET` at the isolated test gateway and set `VITE_REVIEW_TEST_MODEL=1` when starting the development client. That flag labels a test session only. It does not configure or isolate a model. Verify the selected provider in Settings before sending.
+
+**Optional standalone Cloud simulation.** To review future sign-in, invitation, purchase and failure states without an account or gateway, use the web client alone.
 
 ```bash
 cd builds/typescript/client_web
@@ -87,11 +96,7 @@ npm ci
 npm run dev -- --host 127.0.0.1
 ```
 
-Open `http://127.0.0.1:5073/?onboarding=review`. Choose a scenario, describe an Expert or select **Help me decide**, and send the draft. Try **Connect to BrainDrive Cloud** with a sample address such as `alex@example.test`, or try your own provider under **Advanced**. The preview simulates sign-in, credit balances, purchases, connections and follow-up conversations. After setup, reply to Cortex or Your Agent in the new message box. Try an Expert that suggests meals from the ingredients in your fridge. The replies use local scripts, and the sample instruction draft stays in the walkthrough. It sends no emails, payments or model requests. Use **Restart** to clear the walkthrough. Changing the scenario also resets the walkthrough.
-
-The sidebar opens on **Create an Expert**. At phone width, use the menu button to open it. Switching to **Your Agent** keeps both conversation histories and unsent replies separate and stops pending setup. **Find an Expert** and **Help** open public community pages in new tabs. **Settings** shows the simulated provider. **Your Experts** starts empty. The walkthrough does not create or install Experts or change starter pages.
-
-For a local full-stack review, use `?onboarding=first-run` after signing in. When the gateway reports that provider setup is required, the same walkthrough appears. **Exit to Settings** returns to the actual setup screen. On a configured local installation, open a fresh Expert interview to try the new composer. **Send in that interview uses the configured model and may incur charges.**
+Open `http://127.0.0.1:5073/?onboarding=review`. Choose a scenario, describe an Expert and send. Try **Connect to BrainDrive Cloud** with `alex@example.test` or pick a provider under **Advanced**. Replies are scripted and the two conversations retain separate drafts. The walkthrough sends no email, payment or model request and cannot install or save an Expert. Restart, changing the scenario or reloading clears it.
 
 Remove the query parameter and reload to return to normal startup. Both review entry points are excluded from production builds.
 

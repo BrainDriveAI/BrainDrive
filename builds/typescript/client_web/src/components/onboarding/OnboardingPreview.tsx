@@ -114,7 +114,7 @@ function Session({ scenario }: { scenario: CloudScenario }) {
   );
 }
 
-export default function OnboardingPreview({ onExit }: { onExit?: () => void }) {
+export default function OnboardingPreview() {
   const [scenario, setScenario] = useState<CloudScenario>("new");
   const [run, setRun] = useState(0);
 
@@ -127,7 +127,6 @@ export default function OnboardingPreview({ onExit }: { onExit?: () => void }) {
           {Object.entries(scenarios).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
         <Button variant="ghost" onClick={() => setRun(run + 1)}><RotateCcw /> Restart</Button>
-        {onExit && <Button variant="outline" onClick={onExit}>Exit to Settings</Button>}
       </aside>
       <Session key={scenario + run} scenario={scenario} />
     </div>

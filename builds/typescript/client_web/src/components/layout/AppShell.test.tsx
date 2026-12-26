@@ -10,6 +10,7 @@ const refreshSelectedProjectFilesMock = vi.fn<() => Promise<ProjectFile[]>>();
 const selectProjectMock = vi.fn();
 const getOnboardingStatusMock = vi.hoisted(() => vi.fn());
 const getExpertSettingsMock = vi.hoisted(() => vi.fn());
+const openBlankExpertPageMock = vi.hoisted(() => vi.fn());
 const expertPageId = "dc32a787-d6ba-443e-ba37-51e3627c8edd";
 
 const projects: Project[] = [
@@ -42,6 +43,7 @@ vi.mock("@/api/gateway-adapter", () => ({
 
 vi.mock("@/api/expert-adapter", () => ({
   getExpertSettings: getExpertSettingsMock,
+  openBlankExpertPage: openBlankExpertPageMock,
 }));
 
 vi.mock("@/components/settings/SettingsModal", () => ({
@@ -110,6 +112,8 @@ vi.mock("@/components/chat/ChatPanel", () => ({
 describe("AppShell project file refresh", () => {
   beforeEach(() => {
     selectedProject = projects[1]!;
+    openBlankExpertPageMock.mockReset();
+    getExpertSettingsMock.mockResolvedValue({ record: { acquisition_source: "included" } });
     refreshProjectsMock.mockReset();
     refreshSelectedProjectFilesMock.mockReset();
     refreshSelectedProjectFilesMock.mockResolvedValue([]);
@@ -153,8 +157,48 @@ describe("AppShell project file refresh", () => {
       render(<AppShell />);
       expect(await screen.findByRole("heading", { name: "Create your first Expert" })).toBeVisible();
       expect(screen.queryByRole("dialog", { name: "Model setup" })).toBeNull();
-      await userEvent.click(screen.getByRole("button", { name: "Exit to Settings" }));
+      expect(screen.queryByLabelText("Scenario")).toBeNull();
+      const input = await screen.findByRole("textbox", { name: "What Expert would you like to create?" }, { timeout: 2500 });
+      await userEvent.type(input, "Plan meals");
+      await userEvent.click(screen.getByRole("button", { name: "Send" }));
+      expect(input).toHaveValue("Plan meals");
+      expect(openBlankExpertPageMock).not.toHaveBeenCalled();
+      expect(screen.queryByText("Open demo sign-in link")).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Open AI Models" }));
       expect(await screen.findByRole("dialog", { name: "Model setup" })).toBeVisible();
+    } finally {
+      window.history.replaceState({}, "", "/");
+    }
+  });
+
+  it("opens an actual Expert page only on an explicit configured Send", async () => {
+    window.history.replaceState({}, "", "/?onboarding=first-run");
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    try {
+      openBlankExpertPageMock.mockResolvedValue({ id: "new-expert" });
+      render(<AppShell />);
+      const input = await screen.findByRole("textbox", { name: "What Expert would you like to create?" });
+      expect(openBlankExpertPageMock).not.toHaveBeenCalled();
+      expect(await screen.findByText("Included Experts")).toBeVisible();
+      await userEvent.type(input, "Make dinner");
+      await userEvent.click(screen.getByRole("button", { name: "Send" }));
+      expect(openBlankExpertPageMock).toHaveBeenCalledTimes(1);
+      expect(selectProjectMock).toHaveBeenCalledWith("new-expert");
+      expect(refreshProjectsMock).toHaveBeenCalled();
+      expect(screen.queryByLabelText("Scenario")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      window.history.replaceState({}, "", "/");
+    }
+  });
+
+  it("leaves managed startup alone even with the local review URL", () => {
+    window.history.replaceState({}, "", "/?onboarding=first-run");
+    try {
+      render(<AppShell deploymentMode="managed" />);
+      expect(screen.queryByText("Create your first Expert")).toBeNull();
+      expect(screen.getByTestId("selected-project")).toBeVisible();
+      expect(openBlankExpertPageMock).not.toHaveBeenCalled();
     } finally {
       window.history.replaceState({}, "", "/");
     }

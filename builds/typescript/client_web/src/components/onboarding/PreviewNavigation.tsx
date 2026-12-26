@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import { ArrowUpRight, CircleHelp, Menu, MessageSquare, Plus, Search, Settings, X } from "lucide-react";
 import { Dialog } from "radix-ui";
+import { IntegratedPages, type IntegratedPagesProps } from "./IntegratedPages";
 import { Button } from "@/components/ui/button";
 import type { FirstConversationProps } from "./FirstConversation";
 
 type Page = FirstConversationProps["page"];
 type Props = {
-  page: Page;
+  page: Page | null;
+  live?: IntegratedPagesProps & { onSettings: () => void; onLogout?: () => void };
   onNavigate: (page: Page) => void;
   provider?: string;
 };
@@ -15,7 +17,7 @@ const item = "flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-left 
 const backdrop = "fixed inset-0 z-50 bg-black/60";
 const logo = <img src="/braindrive-logo.svg" alt="BrainDrive" className="h-6 w-auto" />;
 
-export default function PreviewNavigation({ page, onNavigate, provider }: Props) {
+export default function PreviewNavigation({ page, onNavigate, provider, live }: Props) {
   const [drawer, setDrawer] = useState(false);
   const [settings, setSettings] = useState(false);
 
@@ -47,15 +49,19 @@ export default function PreviewNavigation({ page, onNavigate, provider }: Props)
       </a>
       <div className="mx-3 mt-4 mb-auto border-t border-bd-border py-6">
         <h2 className="font-heading text-sm font-semibold text-bd-text-heading">Your Experts</h2>
-        <p className="mt-2 text-[15px] leading-snug text-bd-text-nav">Experts you create or install will appear here.</p>
+        {live ? <IntegratedPages {...live}
+          onSelect={(id) => { setDrawer(false); live.onSelect(id); }}
+          onView={(view) => { setDrawer(false); live.onView(view); }} />
+          : <p className="mt-2 text-[15px] leading-snug text-bd-text-nav">Experts you create or install will appear here.</p>}
       </div>
-      <button className={item} onClick={() => { setDrawer(false); setSettings(true); }}>
+      <button className={item} onClick={() => { setDrawer(false); if (live) live.onSettings(); else setSettings(true); }}>
         <Settings aria-hidden size={20} /> Settings
       </button>
       <a className={item} href="https://community.braindrive.ai/t/391/1" target="_blank" rel="noopener noreferrer"
         onClick={() => setDrawer(false)}>
         <CircleHelp aria-hidden size={20} /> Help <ArrowUpRight aria-hidden className="ml-auto" size={16} />
       </a>
+      {live?.onLogout && <button className="min-h-11 px-3 text-left text-sm text-bd-text-nav underline" onClick={live.onLogout}>Sign out</button>}
     </nav>
   );
 

@@ -10,6 +10,7 @@ import { editableExpertDraft, ExpertDraftReviewContent, parseExpertDraftReview, 
 
 export type ExpertCreationOptions = {
   firstRun?: boolean;
+  takeInitialRequest?: () => string | undefined;
   onBack: () => void;
   onOpenSettings?: () => void;
   pageId?: string;
