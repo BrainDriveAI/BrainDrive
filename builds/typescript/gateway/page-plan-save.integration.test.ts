@@ -629,6 +629,54 @@ describe("Expert plan save recovery", () => {
     expect(savedPlan).toContain(notes);
   });
 
+  it("keeps a reused balance pending until the missed checkpoint is addressed, even across restart", async () => {
+    const id = await startCorrection();
+    const file = `documents/${pageId}/plan.md`;
+    const original = "Start $120. First $160.\nSaved $120.\nCheck after deposit: $160.\nReview weekly.";
+    await writeFile(path.join(root, "owner-memory", file), original);
+    const read = (key: string) => modelWrite(key, "memory_read_expert_context", { include: ["plan", "recent_journal"] });
+    const update = {
+      path: file, find: "Start $120. First $160.", replace: "Start $160. First $200.",
+      additional_edits: [{ find: "Saved $120.", replace: "Saved $160." }],
+      change: "Correct balances.", reason: "Owner corrected the start.",
+    };
+    modelSequence(edit("goals"), read("before"), modelWrite("partial", "memory_update_page_work", update),
+      modelResponse({ content: "Pending." }));
+    const partial = await chat(id);
+    expect(partial.body).toContain("missed_lines");
+    const { failure } = errorEvent(partial.body);
+    const [goals, plan, journal] = await planFiles();
+    expect(plan).toBe(original);
+    expect(journal).toContain("Your Goals updated");
+    await app.close();
+    app = (await buildServer(root)).app;
+    const provider = modelSequence(modelWrite("other-read", "memory_read_expert_context", { include: ["goals"] }),
+      edit("goals"), read("resume"), modelWrite("unrelated", "memory_update_page_work", {
+      ...update, find: "Review weekly.", replace: "Review monthly.", additional_edits: [],
+    }), modelWrite("complete", "memory_update_page_work", {
+      ...update, additional_edits: [...update.additional_edits, { find: "Check after deposit: $160.", replace: "Check after deposit: $200." }],
+    }), modelResponse({ content: "Saved." }));
+    const retry = await chat(id, failure);
+    expect(retry.body).toContain("event: done");
+    const { messages } = JSON.parse(String(provider.mock.calls.at(-1)?.[1]?.body)) as {
+      messages: { tool_call_id?: string; content: string }[];
+    };
+    const result = (key: string) => JSON.parse(messages.find(m => m.tool_call_id === key)!.content).output;
+    expect(result("other-read").pending_save.proposed_text_previews).toEqual({});
+    expect(result("goals-retry")).toMatchObject({ code: "page_save_scope", saved_updates: 1, remaining_documents: ["plan"] });
+    expect(result("resume").pending_save).toMatchObject({
+      documents: ["plan"], automatic_entry_saved: true, amount_lines: { plan: [1, 2, 3] }, saved_updates: 1,
+      proposed_text_previews: { plan: "Start $160. First $200.\n\nSaved $160." },
+    });
+    expect(result("unrelated").code).toBe("invalid_input");
+    expect(result("complete")).toMatchObject({ saved_updates: 2, remaining_documents: [] });
+    const saved = await planFiles();
+    expect(saved[0]).toBe(goals);
+    expect(saved[1]).toBe("Start $160. First $200.\nSaved $160.\nCheck after deposit: $200.\nReview weekly.");
+    expect(saved[2]!.match(/^## /gmu)).toHaveLength(2);
+    expect((await conversation(id)).turn_failures).toBeUndefined();
+  });
+
   it("keeps a missed savings milestone pending across restart until the full correction succeeds", async () => {
     const first = firstPlan();
     first.plan_edits[0]!.replace = "**Status:** Active\n\nTarget $600.\nStop at $600.";
@@ -683,7 +731,7 @@ describe("Expert plan save recovery", () => {
       messages: { tool_call_id?: string; content: string }[];
     };
     const resumed = JSON.parse(messages.find(m => m.tool_call_id === "resume")!.content);
-    expect(resumed.output.pending_save).toEqual({ documents: ["goals"], journal_saved: true });
+    expect(resumed.output.pending_save).toMatchObject({ documents: ["goals"], journal_saved: true });
     expect((await conversation(id)).turn_failures).toBeUndefined();
     const files = await planFiles();
     expect(files[0]).toContain("Walk a 10K.");

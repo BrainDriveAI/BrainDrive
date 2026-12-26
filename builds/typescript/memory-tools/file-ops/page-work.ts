@@ -161,11 +161,36 @@ function amountCounts(lines: string[]) {
   return counts;
 }
 
-function checkRemainingAmounts(before: string, next: string, reviewed: string[] = [], alreadyRead = false) {
+function checkRemainingAmounts(before: string, next: string, edits: z.infer<typeof exactEdit>[],
+  reviewed: string[], alreadyRead: boolean, progress: ToolContext["pageSaveProgress"]) {
   const original = activeLines(before);
   const updated = activeLines(next);
   const counts = amountCounts(original);
   const after = amountCounts(updated);
+  // New uses of an old amount can cancel out removed uses in the file total.
+  // Compare amounts within each exact edit too, including equal-length swaps.
+  const changed = new Set<string>();
+  const touched = new Set<number>();
+  for (const { find, replace } of edits) {
+    const old = [...find.matchAll(currencyAmount)];
+    if (!old.length) continue;
+    const replacement: string[] = replace.match(currencyAmount) ?? [];
+    const from = amountCounts([find]);
+    const to = amountCounts([replace]);
+    let line = before.slice(0, before.indexOf(find)).split("\n").length;
+    let offset = 0;
+    for (const [i, match] of old.entries()) {
+      const amount = match[0];
+      const replaced = old.length === replacement.length && amount !== replacement[i];
+      if (!replaced && (to.get(amount) ?? 0) >= from.get(amount)!) continue;
+      line += find.slice(offset, match.index).split("\n").length - 1;
+      offset = match.index;
+      if (!original[line - 1]?.includes(amount)) continue; // Historical entry.
+      changed.add(amount);
+      touched.add(line);
+    }
+  }
+  const pending = new Set(progress?.amountLines);
   const unchanged = new Set(updated);
   const missed: string[] = [];
   const quotes: string[] = [];
@@ -180,9 +205,13 @@ function checkRemainingAmounts(before: string, next: string, reviewed: string[] 
     } else if (line.trim()) {
       sectionLine++;
     }
-    if (!unchanged.has(line) || reviewed.includes(line)) continue;
+    const outstanding = pending.has(index + 1);
+    if (outstanding && touched.has(index + 1)) continue;
+    if (!outstanding && !unchanged.has(line)) continue;
+    if (reviewed.includes(line) && (!outstanding || touched.size)) continue;
     for (const [amount] of line.matchAll(currencyAmount)) {
-      if ((after.get(amount) ?? 0) < counts.get(amount)!) {
+      if (outstanding || changed.has(amount) || (after.get(amount) ?? 0) < counts.get(amount)!) {
+        pending.add(index + 1);
         const location = section ? ` (section ${section}, nonblank line ${sectionLine})` : "";
         missed.push(`line ${index + 1}${location}`);
         if (alreadyRead && quotes.length < 5 && line.length <= 400) quotes.push(line);
@@ -191,6 +220,9 @@ function checkRemainingAmounts(before: string, next: string, reviewed: string[] 
     }
   }
   if (missed.length) {
+    if (progress && !progress.amountLines) {
+      progress.amountLines = [...new Set([...touched, ...pending])].sort((a, b) => a - b);
+    }
     // Tool failures are audited. Keep the amounts and owner text out of the error.
     throw new ToolExecutionFailure("invalid_input",
       `Nothing saved by this call. A changed currency amount remains on ${missed.slice(0, 10).join(", ")} of the original file. Count sections from the first ## heading. ` +
@@ -479,7 +511,7 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     const kept = edits.filter(edit => edit.find === edit.replace).map(edit => edit.find);
     const reviewed = [...(parsed.data.reviewed_lines ?? []), ...kept];
     const read = context.pageSaveProgress?.readFile;
-    checkRemainingAmounts(original, updated, reviewed, read?.path === relative && read.content === original);
+    checkRemainingAmounts(original, updated, edits, reviewed, read?.path === relative && read.content === original, context.pageSaveProgress);
     const next = Buffer.from(updated);
     const journalFile = path.join(path.dirname(target), "journal.md");
     const journal = await readPageJournal(journalFile);

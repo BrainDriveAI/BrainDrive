@@ -13,6 +13,7 @@ export class PagePlanSave {
   private readonly rejected = { goals: 0, plan: 0 };
   private journalSaved = false;
   private saved = false;
+  private savedUpdates: number;
   private autoEntryRevision?: string;
   private readonly reads = new Map<string, string>();
   private readonly retrying: boolean;
@@ -25,6 +26,7 @@ export class PagePlanSave {
     private readonly clear: (id: string) => void,
     retry?: ConversationTurnFailure,
   ) {
+    this.savedUpdates = retry?.page_save?.saved_updates ?? 0;
     this.autoEntryRevision = retry?.page_save?.auto_entry_revision;
     this.retrying = Boolean(retry?.page_save);
     this.journalSaved = retry?.page_save?.journal_saved === true;
@@ -48,20 +50,29 @@ export class PagePlanSave {
   wrap(tool: ToolDefinition): ToolDefinition {
     if (tool.name === "memory_read_expert_context") {
       return { ...tool, execute: async (context, input) => {
+        const checkpoint = this.retrying && this.failure?.page_save;
+        const previews: Partial<Record<"plan" | "goals", string>> = {};
         // Only reuse files returned by this turn's authorized context read.
         const result = await tool.execute(context, input);
         if (result && typeof result === "object" && "files" in result && Array.isArray(result.files)) {
           for (const file of result.files) {
             if ((file.kind === "goals" || file.kind === "plan") && typeof file.content === "string") {
               this.reads.set(file.path, file.content);
+              const kind = file.kind === "plan" ? "plan" : "goals";
+              const draft = checkpoint && checkpoint.pending?.[kind];
+              if (draft) previews[kind] = draft.slice(0, 800);
             }
           }
         }
-        const checkpoint = this.retrying && this.failure?.page_save;
         if (checkpoint && result && typeof result === "object") {
           return { ...result, pending_save: {
             documents: checkpoint.pending ? Object.keys(checkpoint.pending) : ["plan"],
             journal_saved: checkpoint.journal_saved === true,
+            automatic_entry_saved: checkpoint.auto_entry_revision === checkpoint.revision,
+            saved_updates: this.savedUpdates,
+            proposed_text_previews: previews,
+            amount_lines: checkpoint.amount_lines,
+            guidance: "Earlier successful updates count toward the original request. Only edit the listed documents. Compare the proposed text previews to current files and recent_journal. Line numbers start at 1.",
           } };
         }
         return result;
@@ -102,10 +113,14 @@ export class PagePlanSave {
         if (tool.name === "memory_update_page_work" && path && content) progress.readFile = { path, content };
         const pending = { ...checkpoint.pending };
         if (previous && !previous.pending) pending.plan = previous.draft ?? "";
-        pending[document] = pagePlanDraft(tool.name, input) ?? pending[document] ?? "";
+        const amountLines = { ...checkpoint.amount_lines };
+        progress.amountLines = amountLines[document];
+        if (!progress.amountLines) pending[document] = pagePlanDraft(tool.name, input) ?? pending[document] ?? "";
         // A fresh request, an intervening write or a changed file separates Journal entries.
         progress.combineJournal = this.autoEntryRevision === revision;
-        const staged = this.withDraft({ ...checkpoint, auto_entry_revision: progress.combineJournal ? revision : undefined }, pending);
+        const staged = this.withDraft({
+          ...checkpoint, saved_updates: this.savedUpdates, auto_entry_revision: progress.combineJournal ? revision : undefined,
+        }, pending);
         this.record(staged, "BrainDrive hasn’t confirmed the save. Retry save to check the current page files before writing again.", true);
 
         let result: unknown;
@@ -115,6 +130,7 @@ export class PagePlanSave {
           const failure = toToolFailure(error);
           this.rejected[document] += 1;
           if (failure.code === "invalid_input" || failure.code === "not_found") {
+            if (progress.amountLines) staged.amount_lines = { ...amountLines, [document]: progress.amountLines };
             this.recordRemaining(staged, failure.recoverable);
           } else {
             this.record(staged, "BrainDrive could not confirm the save. Review Your Files for any changes.", failure.recoverable);
@@ -133,15 +149,23 @@ export class PagePlanSave {
         }
         this.rejected[document] = 0;
         this.saved = true;
+        if (tool.name === "memory_update_page_work" && progress.committedRevision) this.savedUpdates++;
         this.autoEntryRevision = progress.wroteAutoEntry ? progress.committedRevision : undefined;
         delete pending[document];
+        delete amountLines[document];
         if (pending.goals !== undefined || pending.plan !== undefined) {
           this.recordRemaining(this.withDraft({
             ...checkpoint, revision: progress.committedRevision ?? revision, auto_entry_revision: this.autoEntryRevision,
+            saved_updates: this.savedUpdates,
+            amount_lines: Object.keys(amountLines).length ? amountLines : undefined,
           }, pending));
         } else {
           if (this.failure) this.clear(this.failure.id);
           this.failure = undefined;
+        }
+        if (this.retrying && result && typeof result === "object") {
+          return { ...result, saved_updates: this.savedUpdates, remaining_documents: Object.keys(pending),
+            guidance: "This edit was saved. Verify current files and recent_journal, including earlier saves. Do not repeat completed edits." };
         }
         return result;
       },
@@ -171,11 +195,15 @@ export class PagePlanSave {
     const planWrite = isPagePlanSave(tool.name, input, this.memoryRoot, this.pageId, true);
     if ((this.journalSaved && tool.name === "memory_append_page_journal")
       || (this.retrying && planWrite && (!checkpoint || (checkpoint.pending && checkpoint.pending[this.target(input)] === undefined)))) {
+      const remaining = checkpoint ? Object.keys(checkpoint.pending ?? { plan: "" }) : [];
       return {
         status: "error", recoverable: true,
         output: {
           code: "page_save_scope", recoverable: true,
-          message: "This write is not pending. Continue only the outstanding edits.",
+          saved_updates: this.savedUpdates, remaining_documents: remaining,
+          message: remaining.length
+            ? `This write is not pending. Resume only ${remaining.join(" and ")}. Read those files for the proposed text previews.`
+            : "All pending edits were saved. Verify the current files and recent_journal before reporting the result.",
         },
       };
     }
