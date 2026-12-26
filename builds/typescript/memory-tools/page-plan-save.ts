@@ -55,6 +55,13 @@ export class PagePlanSave {
             }
           }
         }
+        const checkpoint = this.retrying && this.failure?.page_save;
+        if (checkpoint && result && typeof result === "object") {
+          return { ...result, pending_save: {
+            documents: checkpoint.pending ? Object.keys(checkpoint.pending) : ["plan"],
+            journal_saved: checkpoint.journal_saved === true,
+          } };
+        }
         return result;
       } };
     }
