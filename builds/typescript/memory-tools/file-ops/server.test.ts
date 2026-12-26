@@ -425,14 +425,14 @@ describe("Expert page work", () => {
       await ensureGitReady(root);
       await commitMemoryChange(root, "Seed savings plan");
       const partial = edit.execute(toolContext(root), update);
-      await expect(partial).rejects.toThrow(/line\(s\) 2, 6/u);
+      await expect(partial).rejects.toThrow(/line 2, line 6 \(section 2, nonblank line 1\)/u);
       await expect(partial).rejects.not.toThrow(/\$|Reserve|Stop at/u);
       expect(await readFile(path.join(root, file), "utf8")).toBe(original);
       expect(await readFile(path.join(root, journal), "utf8")).toBe(history);
 
       const complete = { ...update, additional_edits: [{ find: "Stop at $600.", replace: "Stop at $720." }] };
-      await expect(edit.execute(toolContext(root), complete)).rejects.toThrow(/line\(s\) 2 of/u);
-      await expect(edit.execute(toolContext(root), { ...complete, reviewed_lines: ["$120"] })).rejects.toThrow(/line\(s\) 2 of/u);
+      await expect(edit.execute(toolContext(root), complete)).rejects.toThrow(/line 2 of/u);
+      await expect(edit.execute(toolContext(root), { ...complete, reviewed_lines: ["$120"] })).rejects.toThrow(/line 2 of/u);
       await edit.execute(toolContext(root), { ...complete, reviewed_lines: ["Reserve $120. Other $6000."] });
       expect(await readFile(path.join(root, file), "utf8")).toBe(
         original.replace(update.find, update.replace).replace("Stop at $600.", "Stop at $720."));

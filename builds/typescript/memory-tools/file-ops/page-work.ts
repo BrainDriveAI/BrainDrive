@@ -166,14 +166,23 @@ function checkRemainingAmounts(before: string, next: string, reviewed: string[] 
   const counts = amountCounts(original);
   const after = amountCounts(updated);
   const unchanged = new Set(updated);
-  const missed: number[] = [];
+  const missed: string[] = [];
+  let section = 0;
+  let sectionLine = 0;
   // An old projected balance may become the new starting balance. Flag
   // references on untouched lines, not the new uses in rewritten passages.
   for (const [index, line] of original.entries()) {
+    if (/^##[ \t]+/u.test(line)) {
+      section++;
+      sectionLine = 0;
+    } else if (line.trim()) {
+      sectionLine++;
+    }
     if (!unchanged.has(line) || reviewed.includes(line)) continue;
     for (const [amount] of line.matchAll(currencyAmount)) {
       if ((after.get(amount) ?? 0) < counts.get(amount)!) {
-        missed.push(index + 1);
+        const location = section ? ` (section ${section}, nonblank line ${sectionLine})` : "";
+        missed.push(`line ${index + 1}${location}`);
         break;
       }
     }
@@ -181,8 +190,8 @@ function checkRemainingAmounts(before: string, next: string, reviewed: string[] 
   if (missed.length) {
     // Tool failures are audited. Keep the amounts and owner text out of the error.
     throw new ToolExecutionFailure("invalid_input",
-      `Nothing saved by this call. A changed currency amount still appears on unchanged line(s) ${missed.slice(0, 10).join(", ")} of the original file. ` +
-      "Reread the file. Retry all edits together with additional_edits for missed references. " +
+      `Nothing saved by this call. A changed currency amount remains on ${missed.slice(0, 10).join(", ")} of the original file. Count sections from the first ## heading. ` +
+      "Find the missed reference in assumptions, unknowns, milestones, decisions or checkpoints. Include that line in additional_edits and retry all edits together. " +
       "Only for unrelated amounts that must stay, copy the entire unchanged line into reviewed_lines.");
   }
 }
@@ -766,7 +775,7 @@ export function pageWorkTools(): ToolDefinition[] {
     },
     {
       name: "memory_update_page_work",
-      description: "Apply a targeted update to an Expert page's existing Goals or Plan. Read it first. Use unique exact passages from the current file. Saves all edits and the journal reason together and returns a BrainDrive change notice.",
+      description: "Apply a targeted update to an Expert page's existing Goals or Plan. Read it first. For corrections check every occurrence of the old figures, including dates in assumptions and unknowns, stopping points in milestones, decisions and review triggers. Use unique exact passages from the current file. Saves all edits and the journal reason together and returns a BrainDrive change notice.",
       requiresApproval: true,
       readOnly: false,
       inputSchema: {
