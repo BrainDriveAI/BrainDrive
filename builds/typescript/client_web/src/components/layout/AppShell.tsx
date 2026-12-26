@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Suspense, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Menu } from "lucide-react";
 import { createPortal } from "react-dom";
 
@@ -9,6 +9,7 @@ import type { GatewayOnboardingStatus } from "@/api/types";
 import ChatPanel from "@/components/chat/ChatPanel";
 import DocumentView from "@/components/document/DocumentView";
 import { ExpertPage, ExpertReviewCard, isExpertShareCommand, ShareExpertCard, type ExpertPageView } from "@/components/experts/ExpertPage";
+import { ReviewOnboarding } from "@/components/onboarding/reviewEntry";
 import SettingsModal from "@/components/settings/SettingsModal";
 import { useProjects } from "@/hooks/useProjects";
 import { ROOT_AGENT_PROJECT_ID, isRootAgentProjectId } from "@/lib/rootAgent";
@@ -50,6 +51,9 @@ export default function AppShell({
 }: AppShellProps) {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const firstRun = Boolean(ReviewOnboarding && deploymentMode === "local"
+    && new URLSearchParams(window.location.search).get("onboarding") === "first-run");
+  const [reviewFirstRun, setReviewFirstRun] = useState<boolean | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [modelSetupNeeded, setModelSetupNeeded] = useState(false);
   const [expertView, setExpertView] = useState<ExpertPageView>("chat");
@@ -138,12 +142,13 @@ export default function AppShell({
       if (cancelled) return;
       const required = needsModelSetup(status);
       setModelSetupNeeded(required);
-      if (required) {
-        setIsSettingsOpen(true);
-      }
-    }).catch(() => {});
+      if (firstRun) setReviewFirstRun(required);
+      else if (required) setIsSettingsOpen(true);
+    }).catch(() => {
+      if (firstRun && !cancelled) setReviewFirstRun(false);
+    });
     return () => { cancelled = true; };
-  }, [deploymentMode]);
+  }, [deploymentMode, firstRun]);
 
   useEffect(() => {
     setActiveFile(null);
@@ -181,7 +186,7 @@ export default function AppShell({
       observer.disconnect();
       setMobileHeaderHeight(0);
     };
-  }, []);
+  }, [reviewFirstRun]);
 
   useEffect(() => {
     function hasFocusedTextInput() {
@@ -496,6 +501,20 @@ export default function AppShell({
     "--mobile-header-height": `${mobileHeaderHeight}px`
   } as CSSProperties;
 
+  if (firstRun && reviewFirstRun === null) {
+    return <p role="status">Checking model setup…</p>;
+  }
+  if (ReviewOnboarding && firstRun && reviewFirstRun) {
+    return (
+      <Suspense fallback={<p role="status">Loading onboarding preview…</p>}>
+        <ReviewOnboarding onExit={() => {
+          setReviewFirstRun(false);
+          setIsSettingsOpen(true);
+        }} />
+      </Suspense>
+    );
+  }
+
   const mobileHeader = typeof document === "undefined"
     ? null
     : createPortal(
@@ -617,6 +636,7 @@ export default function AppShell({
               showComposer={(!selectedProjectId || Boolean(selectedProject)) && (!isExpertPage || !hasUnsavedDocumentChanges)
                 && !(writingExpertDraft && selectedProject?.expertInstanceId === null && expertView === "chat")}
               expertCreation={selectedProject?.expertInstanceId === null && blankInterview ? {
+                firstRun,
                 pageId: selectedProject.id,
                 onDraftDirtyChange: setHasUnsavedDocumentChanges,
                 onEditedDraftSaved: () => {

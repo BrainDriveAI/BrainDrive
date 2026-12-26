@@ -19,7 +19,7 @@ The BrainDrive web client is the production React interface used in browser, Doc
 
 Developer routes: [developer documentation index](../../../docs/developers/README.md), [repository map](../../../docs/developers/repository-map.md), and [architecture overview](../../../docs/developers/architecture/README.md#web-client).
 
-Runtime data comes from the gateway. Unit and component tests mock API boundaries, but the running application does not use mock users, conversations, or projects.
+Runtime data comes from the gateway. Unit and component tests mock API boundaries. The optional development preview below keeps its sample data in the browser for the current session.
 
 The web client shows an Expert review outcome from the approval result and confirms a save once the tool reports success. Registration links to the BrainDrive Terms and requires the user to check the acceptance box before submitting. Acceptance is held only in the current registration form.
 
@@ -76,6 +76,24 @@ To proxy to a gateway on another address:
 ```bash
 VITE_GATEWAY_PROXY_TARGET=http://127.0.0.1:9000 npm run dev
 ```
+
+### Review Expert-first onboarding in development
+
+For a standalone walkthrough, run these commands from the repository root.
+
+```bash
+cd builds/typescript/client_web
+npm ci
+npm run dev -- --host 127.0.0.1
+```
+
+Open `http://127.0.0.1:5073/?onboarding=review`. Choose a scenario, describe an Expert or select **Help me decide**, and send the draft. Try **Connect to BrainDrive Cloud** with a sample address such as `alex@example.test`, or try your own provider under **Advanced**. The preview simulates sign-in, credit balances, purchases, connections and follow-up conversations. After setup, reply to Cortex or Your Agent in the new message box. Try an Expert that suggests meals from the ingredients in your fridge. The replies use local scripts, and the sample instruction draft stays in the walkthrough. It sends no emails, payments or model requests. Use **Restart** to clear the walkthrough. Changing the scenario also resets the walkthrough.
+
+The sidebar opens on **Create an Expert**. At phone width, use the menu button to open it. Switching to **Your Agent** keeps both conversation histories and unsent replies separate and stops pending setup. **Find an Expert** and **Help** open public community pages in new tabs. **Settings** shows the simulated provider. **Your Experts** starts empty. The walkthrough does not create or install Experts or change starter pages.
+
+For a local full-stack review, use `?onboarding=first-run` after signing in. When the gateway reports that provider setup is required, the same walkthrough appears. **Exit to Settings** returns to the actual setup screen. On a configured local installation, open a fresh Expert interview to try the new composer. **Send in that interview uses the configured model and may incur charges.**
+
+Remove the query parameter and reload to return to normal startup. Both review entry points are excluded from production builds.
 
 ## Scripts
 
