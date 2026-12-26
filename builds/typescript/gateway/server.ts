@@ -1087,7 +1087,7 @@ export async function buildServer(rootDir = process.cwd()) {
     }
     if (reply.raw.destroyed) return;
     const contextBudget = resolveContextWindowSettings(modelContextLimit, process.env, ownerLimit);
-    const fullContext = conversations.buildConversationMessages(conversationId, finalPrompt);
+    const fullContext = conversations.buildConversationMessages(conversationId, finalPrompt, retry?.message.id);
     const authorizedTools = turnExecutor.listTools(request.authContext);
     const contextWindow = prepareContextWindow({
       settings: contextBudget,

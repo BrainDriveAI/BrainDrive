@@ -471,6 +471,8 @@ describe("Expert corrections", () => {
       expect(file).toContain(original + "\n" + correction);
     }
     expect(saved).toContain(snapshot);
+    expect(saved!.match(/^## /gmu)).toHaveLength(2);
+    expect(saved).toContain(" - Your Goals and Your Plan updated");
   });
 });
 
@@ -488,11 +490,53 @@ describe("Expert plan save recovery", () => {
       path: `documents/${pageId}/${document}.md`,
       find: miss ? "An outdated passage." : goals ? "Walk a 5K." : proposedPlan,
       replace: goals ? "Walk a 10K." : "Walk every Friday.",
-      change: "Correct the walking schedule.", reason: "The owner revised the plan.",
+      change: goals ? "Walk a 10K." : "Walk every Friday.",
+      reason: goals ? "The distance changed." : "The schedule changed.",
     });
   }
 
   const correction = "Correction: the event is a 10K on Friday.";
+  it.each(["goals", "plan"] as const)("records one dated correction when %s saves first", async first => {
+    const id = await startCorrection();
+    const snapshot = (await planFiles())[2]!.split(" - Starting snapshot")[1];
+    modelSequence(edit(first), edit(first === "plan" ? "goals" : "plan"), modelResponse({ content: "Saved." }));
+    expect((await chat(id)).body).toContain("event: done");
+    const journal = (await planFiles())[2]!;
+    expect(journal.match(/^## /gmu)).toHaveLength(2);
+    expect(journal).toContain(" - Your Goals and Your Plan updated");
+    expect(journal).toContain("- Context: goals.md, plan.md");
+    expect(journal).toContain("Your Goals — Walk a 10K.");
+    expect(journal).toContain("Your Plan — Walk every Friday.");
+    expect(journal).toContain("Reason: The distance changed.");
+    expect(journal).toContain("Reason: The schedule changed.");
+    expect(journal.split(" - Starting snapshot")[1]).toBe(snapshot);
+  });
+
+  it("keeps repeated edits to both documents in one request in one Journal entry", async () => {
+    const id = await startCorrection();
+    const revise = (file: string, find: string, replace: string) => modelWrite(replace, "memory_update_page_work", {
+      path: `documents/${pageId}/${file}.md`, find, replace, change: replace, reason: "Refine the schedule.",
+    });
+    modelSequence(edit("goals"), revise("goals", "Walk a 10K.", "Walk a 12K."), edit("plan"),
+      revise("plan", "Walk every Friday.", "Walk every Saturday."),
+      revise("plan", "Walk every Saturday.", "Walk every Sunday."), modelResponse({ content: "Done." }));
+    expect((await chat(id)).body).toContain("event: done");
+    const journal = (await planFiles())[2]!;
+    expect(journal.match(/^## /gmu)).toHaveLength(2);
+    expect(journal.match(/^  - Change: /gmu)).toHaveLength(5);
+    expect(journal).toContain("Your Goals — Walk a 12K.");
+    expect(journal).toContain("Your Plan — Walk every Sunday.");
+  });
+
+  it("keeps updates from separate requests in separate dated entries", async () => {
+    const id = await startCorrection();
+    for (const document of ["goals", "plan"] as const) {
+      modelSequence(edit(document), modelResponse({ content: "Saved." }));
+      expect((await chat(id)).body).toContain("event: done");
+    }
+    expect((await planFiles())[2]!.match(/^## /gmu)).toHaveLength(3);
+  });
+
   function appendCorrection() {
     return modelWrite("note", "memory_append_page_journal", {
       page_name: "Fitness", entry: correction, extend_entry_contains: null, show_change_notice: true,
@@ -517,6 +561,105 @@ describe("Expert plan save recovery", () => {
     expect((await conversation(id)).turn_failures).toBeUndefined();
   });
 
+  it.each([true, false])("returns missed lines only after a current authorized read (read=%s)", async (read) => {
+    const first = firstPlan();
+    first.plan_edits[0]!.replace = "**Status:** Active\n\nTarget $600.\nStop at $600.";
+    modelSequence(modelWrite("first", "memory_save_first_plan", first), modelResponse({ content: "Saved." }));
+    const id = (await chat()).headers["x-conversation-id"] as string;
+    const update = {
+      path: `documents/${pageId}/plan.md`, find: "Target $600.", replace: "Target $720.",
+      change: "Correct the target.", reason: "The owner revised the goal.",
+    };
+    const provider = modelSequence(
+      modelWrite("read", "memory_read_expert_context", { include: [read ? "plan" : "goals"] }),
+      modelWrite("partial", "memory_update_page_work", update),
+      modelWrite("fixed", "memory_update_page_work", {
+        ...update, additional_edits: [{ find: "Stop at $600.", replace: "Stop at $720." }],
+      }), modelResponse({ content: "Saved." }));
+    expect((await chat(id)).body).toContain("event: done");
+    const { messages } = JSON.parse(String(provider.mock.calls.at(-1)?.[1]?.body)) as {
+      messages: { tool_call_id?: string; content: string }[];
+    };
+    const { output } = JSON.parse(messages.find(m => m.tool_call_id === "partial")!.content);
+    expect(output.message).not.toContain("$600");
+    expect(output.details).toEqual(read ? { missed_lines: ["Stop at $600."] } : undefined);
+    expect((await planFiles())[1]).toContain("Target $720.\nStop at $720.");
+  });
+
+  it("fits a 32K Retry Save after restart without replaying the failed attempt's large reads", async () => {
+    const id = await startCorrection();
+    const folder = path.join(root, "owner-memory", "documents", pageId);
+    const plan = path.join(folder, "plan.md");
+    const notes = "Keep every Friday checkpoint and the full schedule.\n".repeat(620);
+    await writeFile(plan, await readFile(plan, "utf8") + "\n" + notes);
+    const read = (key: string) => modelWrite(key, "memory_read_expert_context", {
+      include: ["root", "instructions", "goals", "plan", "recent_journal"],
+    });
+    modelSequence(read("previous-read"), edit("goals"), edit("plan", true),
+      modelResponse({ content: "Plan still pending." }));
+    const partial = await chat(id);
+    const { failure } = errorEvent(partial.body);
+    expect(failure.page_save?.pending).toEqual({ plan: "Walk every Friday." });
+    const transcript = (await conversation(id)).messages;
+    expect(JSON.stringify(transcript)).toContain("previous-read");
+    const [goals] = await planFiles();
+    await app.close();
+    app = (await buildServer(root)).app;
+
+    const provider = modelSequence(edit("plan"), read("fresh-read"), modelResponse({ content: "Updated." }));
+    const retry = await chat(id, failure);
+    expect(retry.body).not.toContain("context_overflow");
+    expect(retry.body).toContain("event: done");
+    const { messages } = JSON.parse(String(provider.mock.calls.at(-1)?.[1]?.body)) as {
+      messages: { tool_call_id?: string; content: string }[];
+    };
+    expect(messages.some(m => m.tool_call_id === "previous-read")).toBe(false);
+    expect(messages.some(m => m.tool_call_id === "first")).toBe(true);
+    const fresh = JSON.parse(messages.find(m => m.tool_call_id === "fresh-read")!.content);
+    expect(fresh.output.files.find((file: { kind: string }) => file.kind === "plan").content).toContain(notes);
+    expect(fresh.output.pending_save).toBeUndefined();
+    const restored = await conversation(id);
+    expect(restored.messages.slice(0, transcript.length)).toEqual(transcript);
+    expect(restored.turn_failures).toBeUndefined();
+    const [savedGoals, savedPlan, savedJournal] = await planFiles();
+    expect(savedJournal!.match(/^## /gmu)).toHaveLength(2);
+    expect(savedJournal).toContain(" - Your Goals and Your Plan updated");
+    expect(savedGoals).toBe(goals);
+    expect(savedPlan).toContain("Walk every Friday.");
+    expect(savedPlan).toContain(notes);
+  });
+
+  it("keeps a missed savings milestone pending across restart until the full correction succeeds", async () => {
+    const first = firstPlan();
+    first.plan_edits[0]!.replace = "**Status:** Active\n\nTarget $600.\nStop at $600.";
+    modelSequence(modelWrite("first", "memory_save_first_plan", first), modelResponse({ content: "Saved." }));
+    const id = (await chat()).headers["x-conversation-id"] as string;
+    const before = await planFiles();
+    const update = {
+      path: `documents/${pageId}/plan.md`, find: "Target $600.", replace: "Target $720.",
+      change: "Correct the target.", reason: "The owner revised the savings goal.",
+    };
+    modelSequence(modelWrite("partial", "memory_update_page_work", update),
+      modelWrite("repeated", "memory_update_page_work", update));
+    const result = await chat(id);
+    const { failure } = errorEvent(result.body);
+    expect(failure).toMatchObject({ retryable: true, reason: "page_save" });
+    expect(result.body).not.toContain("event: done");
+    expect(await planFiles()).toEqual(before);
+
+    await app.close();
+    app = (await buildServer(root)).app;
+    modelSequence(modelWrite("complete", "memory_update_page_work", {
+      ...update, additional_edits: [{ find: "Stop at $600.", replace: "Stop at $720." }],
+    }), modelResponse({ content: "Updated." }));
+    expect((await chat(id, failure)).body).toContain("event: done");
+    const [, plan, journal] = await planFiles();
+    expect(plan).toContain("Target $720.\nStop at $720.");
+    expect(journal!.match(/ - Your Plan updated/gu)).toHaveLength(1);
+    expect(journal!.split(" - Starting snapshot")[1]).toBe(before[2]!.split(" - Starting snapshot")[1]);
+    expect((await conversation(id)).turn_failures).toBeUndefined();
+  });
+
   it("retains only unfinished work across restart and does not replay the Journal correction", async () => {
     const id = await startCorrection();
     modelSequence(edit("goals", true), edit("plan", true), appendCorrection(), edit("plan"),
@@ -532,9 +675,15 @@ describe("Expert plan save recovery", () => {
     await app.close();
     app = (await buildServer(root)).app;
     expect((await conversation(id)).turn_failures).toContainEqual(failure);
-    modelSequence(appendCorrection(), edit("plan"), edit("goals"), modelResponse({ content: "Done." }));
+    const provider = modelSequence(modelWrite("resume", "memory_read_expert_context", { include: ["goals", "plan"] }),
+      appendCorrection(), edit("plan"), edit("goals"), modelResponse({ content: "Done." }));
     const retry = await chat(id, failure);
     expect(retry.body).toContain("event: done");
+    const { messages } = JSON.parse(String(provider.mock.calls[1]?.[1]?.body)) as {
+      messages: { tool_call_id?: string; content: string }[];
+    };
+    const resumed = JSON.parse(messages.find(m => m.tool_call_id === "resume")!.content);
+    expect(resumed.output.pending_save).toEqual({ documents: ["goals"], journal_saved: true });
     expect((await conversation(id)).turn_failures).toBeUndefined();
     const files = await planFiles();
     expect(files[0]).toContain("Walk a 10K.");

@@ -10,7 +10,9 @@ export class ToolExecutionFailure extends Error {
   constructor(
     public readonly code: ToolFailureCode,
     message: string,
-    public readonly recoverable = true
+    public readonly recoverable = true,
+    // Optional tool-result data, separate from the message used by operational logging.
+    public readonly details?: Record<string, unknown>
   ) {
     super(message);
     this.name = "ToolExecutionFailure";

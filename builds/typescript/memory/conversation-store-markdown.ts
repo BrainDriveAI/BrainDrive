@@ -433,6 +433,7 @@ function isPageSaveCheckpoint(value: unknown): boolean {
     && "page_id" in value && typeof value.page_id === "string"
     && "revision" in value && typeof value.revision === "string" && /^[a-f0-9]{64}$/u.test(value.revision)
     && (!("draft" in value) || typeof value.draft === "string")
+    && (!("auto_entry_revision" in value) || value.auto_entry_revision === value.revision)
     && (!("journal_saved" in value) || typeof value.journal_saved === "boolean")
     && (!("pending" in value) || (typeof value.pending === "object" && value.pending !== null
       && Object.entries(value.pending).every(([name, draft]) => (name === "goals" || name === "plan") && typeof draft === "string")
