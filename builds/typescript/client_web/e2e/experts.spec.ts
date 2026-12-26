@@ -949,6 +949,15 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await page.getByRole("button", { name: "Save as a plugin" }).click();
   const download = await downloadEvent;
   const artifact = await download.path();
+  const expertsUrl = "https://community.braindrive.ai/c/experts/37";
+  await expect(share.getByRole("status")).toHaveText(
+    "Your plugin is saved on your computer. Share what it does in Expert Requests and keep the file local for now.",
+  );
+  await expect(share.getByRole("link", { name: "Expert Requests" })).toHaveAttribute("href", "https://community.braindrive.ai/t/389");
+  await expect(share.getByRole("link", { name: "Share on the forum" })).toHaveAttribute("href", expertsUrl);
+  await expect(share.getByText(expertsUrl, { exact: true })).toHaveCSS("user-select", "all");
+  await expect(share.getByText("https://community.braindrive.ai/t/389", { exact: true })).toBeVisible();
+  await expect(share.getByText(/Attach the downloaded plugin/)).toHaveCount(0);
 
   await visit("Your Files");
   const workshopNotes = page.getByRole("button", { name: "Workshop Notes", exact: true });
@@ -962,6 +971,14 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await visit("Settings");
   await expect(page.getByText("This page has no Expert yet.")).toBeVisible();
   await page.getByRole("button", { name: "Install an Expert" }).click();
+  const browse = page.getByRole("link", { name: "Browse the forum" });
+  await expect(browse).toHaveAttribute("href", expertsUrl);
+  await expect(browse).toHaveAttribute("rel", "noreferrer");
+  await browse.evaluate((link) => link.addEventListener("click", (event) => event.preventDefault(), { once: true }));
+  await browse.click();
+  await expect(page.getByText(expertsUrl, { exact: true })).toHaveCSS("user-select", "all");
+  await expect(page.getByText(/Only install plugin files from a source you trust/)).toBeVisible();
+  await expect(page.getByText(/including an AI review/)).toHaveCount(0);
   await page.getByRole("button", { name: "Install from somewhere else", exact: true }).click();
   await page.getByLabel("I understand. Install at my own risk.").check();
   const chooser = page.waitForEvent("filechooser");
