@@ -3,6 +3,7 @@ import { ArrowLeft, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import CloudSetup, { type CloudScenario } from "./CloudSetup";
 import { sampleReply, type SampleTurn } from "./sampleConversation";
+import type { ExpertPageView } from "@/components/experts/ExpertPage";
 import PreviewNavigation from "./PreviewNavigation";
 import FirstConversation, { type FirstConversationProps } from "./FirstConversation";
 
@@ -45,6 +46,8 @@ function Advanced({ back, choose }: { back: () => void; choose: (provider: Provi
 // restarting discards the attempt, including pending simulated confirmations.
 function Session({ scenario }: { scenario: CloudScenario }) {
   const [page, setPage] = useState<Page>("expert");
+  const [sampleOpen, setSampleOpen] = useState(false);
+  const [view, setView] = useState<ExpertPageView>("chat");
   const [screen, setScreen] = useState<Screen>("compose");
   const [drafts, setDrafts] = useState({ expert: "", agent: "" });
   const [turns, setTurns] = useState<Record<Page, SampleTurn[]>>({ expert: [], agent: [] });
@@ -63,6 +66,7 @@ function Session({ scenario }: { scenario: CloudScenario }) {
   function complete(provider: Provider, message = "") {
     const text = drafts[page].trim();
     if (!text) return;
+    if (page === "expert") setSampleOpen(true);
     setNotice(message);
     setConnection(provider);
     setTurns({ ...turns, [page]: [...history, { text, reply: sampleReply(page, history, text) }] });
@@ -72,6 +76,16 @@ function Session({ scenario }: { scenario: CloudScenario }) {
   }
 
   function content() {
+    if (page === "expert" && history.length && view !== "chat") {
+      return (
+        <section className="space-y-4 text-bd-text-primary">
+          <h1 className="font-heading text-2xl font-bold text-bd-text-heading">{view === "files" ? "Your Files" : "Settings"}</h1>
+          <p>{view === "files" ? "This sample draft has no files. The preview won’t read or save files in your BrainDrive."
+            : "This sample draft lives only in the preview. You can edit Expert settings in your BrainDrive."}</p>
+          <Button variant="outline" onClick={() => setView("chat")}>Back to Your Expert</Button>
+        </section>
+      );
+    }
     if (screen === "cloud") {
       return <CloudSetup scenario={scenario} onBack={() => setScreen("connect")}
         onReady={(notice) => complete("BrainDrive Cloud", notice)}
@@ -98,15 +112,22 @@ function Session({ scenario }: { scenario: CloudScenario }) {
     );
   }
 
+  function navigate(destination: Page, resume = false) {
+    setSampleOpen(resume);
+    setView("chat");
+    setPage(destination);
+    setFreshReply(false);
+    setNotice("");
+    setCancelled(false);
+    setScreen("compose");
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-      <PreviewNavigation page={page} provider={connection} onNavigate={(destination) => {
-        setPage(destination);
-        setFreshReply(false);
-        setNotice("");
-        setCancelled(false);
-        setScreen("compose");
-      }} />
+      <PreviewNavigation page={page} provider={connection} onNavigate={navigate}
+        sample={turns.expert.length ? {
+          open: sampleOpen, view, onView: setView, onResume: () => navigate("expert", true),
+        } : undefined} />
       <main key={page} className="min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[594px] px-5 py-6 sm:py-12">{content()}</div>
       </main>

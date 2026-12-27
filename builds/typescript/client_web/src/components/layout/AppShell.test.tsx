@@ -120,9 +120,9 @@ describe("AppShell project file refresh", () => {
     selectProjectMock.mockReset();
     getOnboardingStatusMock.mockResolvedValue({
       onboarding_required: false,
-      active_provider_profile: null,
-      default_provider_profile: null,
-      providers: [],
+      active_provider_profile: "ollama",
+      default_provider_profile: "ollama",
+      providers: [{ profile_id: "ollama", provider_id: "ollama", credential_resolved: true }],
     });
 
     vi.stubGlobal(
@@ -148,7 +148,7 @@ describe("AppShell project file refresh", () => {
     expect(screen.getByRole("dialog", { name: "Model setup" })).toHaveAttribute("data-mode", "local");
   });
 
-  it("offers the opt-in first run after local login and can return to real settings", async () => {
+  it("keeps the first request editable and shows Cortex before opening the inline connection", async () => {
     window.history.replaceState({}, "", "/?onboarding=first-run");
     try {
       getOnboardingStatusMock.mockResolvedValueOnce({
@@ -161,16 +161,21 @@ describe("AppShell project file refresh", () => {
       const input = await screen.findByRole("textbox", { name: "What Expert would you like to create?" }, { timeout: 2500 });
       await userEvent.type(input, "Plan meals");
       await userEvent.click(screen.getByRole("button", { name: "Send" }));
-      expect(input).toHaveValue("Plan meals");
-      expect(openBlankExpertPageMock).not.toHaveBeenCalled();
+      expect(screen.queryByText(/may incur charges/)).toBeNull();
+      expect(screen.getByText("Plan meals")).toBeVisible();
+      expect(screen.getByRole("status", { name: "Cortex is typing" })).toBeVisible();
+      expect(screen.queryByText("Open AI Models")).toBeNull();
       expect(screen.queryByText("Open demo sign-in link")).toBeNull();
-      const explainer = screen.getByRole("link", { name: "How BrainDrive Cloud works" });
+      const explainer = await screen.findByRole("link", { name: "How BrainDrive Cloud works" }, { timeout: 2200 });
       expect(explainer).toHaveAttribute("href", "https://www.braindrive.ai/cloud");
-      await userEvent.click(explainer);
-      expect(input).toHaveValue("Plan meals");
-      expect(openBlankExpertPageMock).not.toHaveBeenCalled();
-      await userEvent.click(screen.getByRole("button", { name: "Open AI Models" }));
+      expect(screen.getByText("Let’s build your Expert!")).toBeVisible();
+      expect(screen.getByText("Advanced")).toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: "Edit draft" }));
+      expect(screen.getByRole("textbox")).toHaveValue("Plan meals");
+      await userEvent.click(screen.getByRole("button", { name: "Send" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Connect to BrainDrive Cloud" }, { timeout: 2300 }));
       expect(await screen.findByRole("dialog", { name: "Model setup" })).toBeVisible();
+      expect(openBlankExpertPageMock).not.toHaveBeenCalled();
     } finally {
       window.history.replaceState({}, "", "/");
     }
@@ -184,8 +189,15 @@ describe("AppShell project file refresh", () => {
       render(<AppShell />);
       const input = await screen.findByRole("textbox", { name: "What Expert would you like to create?" });
       expect(openBlankExpertPageMock).not.toHaveBeenCalled();
-      expect(await screen.findByText("Included Experts")).toBeVisible();
+      expect(screen.queryByText("Included Experts")).toBeNull();
+      expect(screen.getByRole("button", { name: "Home" })).toBeVisible();
       await userEvent.type(input, "Make dinner");
+      expect(screen.queryByText("Install an Expert or write your own instructions")).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Install an Expert" }));
+      expect(screen.getByRole("button", { name: "Choose a plugin file" })).toBeEnabled();
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(input).toHaveValue("Make dinner");
+      expect(openBlankExpertPageMock).not.toHaveBeenCalled();
       await userEvent.click(screen.getByRole("button", { name: "Send" }));
       expect(openBlankExpertPageMock).toHaveBeenCalledTimes(1);
       expect(selectProjectMock).toHaveBeenCalledWith("new-expert");

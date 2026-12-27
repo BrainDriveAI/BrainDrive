@@ -60,6 +60,22 @@ describe("ChatPanel typing indicator behavior", () => {
     });
   });
 
+  it("dispatches an explicitly queued Agent request once only in its own conversation", () => {
+    const chat = makeHookState();
+    useGatewayChatMock.mockReturnValue(chat);
+    const takeAgentRequest = vi.fn().mockReturnValueOnce("Plan a picnic");
+    const onInitialAccepted = vi.fn();
+    const props = { activeConversationId: null, activeProjectId: "your-agent", takeAgentRequest, onInitialAccepted };
+    const { rerender } = render(<ChatPanel {...props} activeProjectId="other" />);
+    expect(takeAgentRequest).not.toHaveBeenCalled();
+    rerender(<ChatPanel {...props} contentOverride={<p>Connecting…</p>} />);
+    expect(takeAgentRequest).not.toHaveBeenCalled();
+    rerender(<ChatPanel {...props} />);
+    rerender(<ChatPanel {...props} />);
+    expect(chat.append).toHaveBeenCalledExactlyOnceWith("Plan a picnic", { metadata: undefined });
+    expect(onInitialAccepted).toHaveBeenCalledOnce();
+  });
+
   it("does not append a composer message when the host requires model setup", async () => {
     const user = userEvent.setup();
     const chat = makeHookState();

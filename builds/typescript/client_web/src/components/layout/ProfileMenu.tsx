@@ -1,17 +1,19 @@
-import { LayoutGrid, LogOut, Users } from "lucide-react";
+import { CircleHelp, LayoutGrid, LogOut, Users } from "lucide-react";
 
 import { openExternalUrl } from "@/utils/external-url";
 
 type ProfileMenuProps = {
   onClose: () => void;
   onOpenSettings: () => void;
-  onLogout: () => void;
+  helpUrl?: string;
+  onLogout?: () => void;
   side?: "top" | "right";
 };
 
 export default function ProfileMenu({
   onClose,
   onOpenSettings,
+  helpUrl,
   onLogout,
   side = "top",
 }: ProfileMenuProps) {
@@ -38,16 +40,28 @@ export default function ProfileMenu({
         <span>BrainDrive Community</span>
       </button>
 
-      <div className="mx-2 my-1 h-px bg-bd-border" />
+      {helpUrl && (
+        <a href={helpUrl} target="_blank" rel="noopener noreferrer" onClick={onClose}
+          className="flex w-full items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-left text-sm text-bd-text-primary transition-all duration-200 hover:bg-bd-bg-hover">
+          <CircleHelp size={16} strokeWidth={1.5} className="shrink-0 text-bd-text-secondary" />
+          <span>Help</span>
+        </a>
+      )}
 
-      <button
-        type="button"
-        onClick={onLogout}
-        className="flex w-full items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-left text-sm text-bd-danger transition-all duration-200 hover:bg-bd-bg-hover"
-      >
-        <LogOut size={16} strokeWidth={1.5} className="shrink-0 text-bd-danger" />
-        <span>Log Out</span>
-      </button>
+      {onLogout && (
+        <>
+          <div className="mx-2 my-1 h-px bg-bd-border" />
+
+          <button
+            type="button"
+            onClick={onLogout}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-left text-sm text-bd-danger transition-all duration-200 hover:bg-bd-bg-hover"
+          >
+            <LogOut size={16} strokeWidth={1.5} className="shrink-0 text-bd-danger" />
+            <span>Log Out</span>
+          </button>
+        </>
+      )}
     </div>
   );
 }

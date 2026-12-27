@@ -1334,6 +1334,68 @@ describe("SettingsModal", () => {
     expect(getCreditsStatusMock).toHaveBeenCalledTimes(callsBeforeUnmount);
   });
 
+  it("keeps an inline Cloud request pending until a positive, ready balance arrives", async () => {
+    const status = createDeferred<GatewayCreditsStatus>();
+    const connected = vi.fn();
+    getSettingsMock.mockResolvedValueOnce(brainDriveModelsReadySettings);
+    getCreditsStatusMock.mockReturnValue(status.promise);
+    render(<SettingsModal mode="local" setup="cloud" onConnected={connected} onClose={vi.fn()} />);
+    expect(await screen.findByRole("heading", { name: "Connect to BrainDrive Cloud" })).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(connected).not.toHaveBeenCalled();
+    await act(async () => status.resolve({ purchase_status: "ready", key_valid: true, remaining_usd: 1 }));
+    expect(connected).toHaveBeenCalledExactlyOnceWith({ id: "braindrive-models", kind: "braindrive-models" });
+    expect(createCreditsCheckoutMock).not.toHaveBeenCalled();
+  });
+
+  it("does not replace another active provider without an explicit Cloud selection", async () => {
+    const user = userEvent.setup();
+    const connected = vi.fn();
+    getSettingsMock.mockResolvedValueOnce({ ...brainDriveModelsReadySettings, active_provider_profile: "openrouter" });
+    getCreditsStatusMock.mockResolvedValue({ purchase_status: "ready", key_valid: true, remaining_usd: 1 });
+    updateSettingsMock.mockResolvedValueOnce({ ...brainDriveModelsReadySettings, provider_activation_revision: 1 });
+    render(<SettingsModal mode="local" setup="cloud" onConnected={connected} onClose={vi.fn()} />);
+    const activate = await screen.findByRole("button", { name: "Use BrainDrive Cloud and continue" });
+    expect(connected).not.toHaveBeenCalled();
+    expect(updateSettingsMock).not.toHaveBeenCalled();
+    await user.click(activate);
+    expect(updateSettingsMock).toHaveBeenCalledExactlyOnceWith({ active_provider_profile: "braindrive-models" });
+    expect(connected).toHaveBeenCalledExactlyOnceWith({ id: "braindrive-models", kind: "braindrive-models" });
+  });
+
+  it("offers inline Advanced setup with no automatic dispatch from the provider catalog", async () => {
+    const user = userEvent.setup();
+    const connected = vi.fn();
+    getSettingsMock.mockResolvedValueOnce(openRouterActiveWithBrainDriveModels);
+    render(<SettingsModal mode="local" setup="advanced" onConnected={connected} onClose={vi.fn()} />);
+    const activate = await screen.findByRole("button", { name: "Connect and continue" });
+    expect(screen.getByText("Ollama")).toBeVisible();
+    expect(screen.getByText("OpenRouter")).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(activate).toBeEnabled());
+    expect(connected).not.toHaveBeenCalled();
+    await user.click(activate);
+    expect(connected).toHaveBeenCalledExactlyOnceWith({ id: "openrouter", kind: "openrouter" });
+    expect(createCreditsCheckoutMock).not.toHaveBeenCalled();
+  });
+
+  it("cannot continue on a previous model while switching providers", async () => {
+    const user = userEvent.setup();
+    const connected = vi.fn();
+    const pending = createDeferred<GatewaySettings>();
+    getSettingsMock.mockResolvedValueOnce(openRouterActiveWithBrainDriveModels);
+    updateSettingsMock.mockReturnValueOnce(pending.promise);
+    render(<SettingsModal mode="local" setup="advanced" onConnected={connected} onClose={vi.fn()} />);
+    const activate = await screen.findByRole("button", { name: "Connect and continue" });
+    await waitFor(() => expect(activate).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: /Ollama provider settings/i }));
+    expect(screen.queryByRole("button", { name: "Connect and continue" })).not.toBeInTheDocument();
+    expect(connected).not.toHaveBeenCalled();
+    await act(async () => pending.reject(new Error("Offline")));
+    expect(screen.queryByRole("button", { name: "Connect and continue" })).not.toBeInTheDocument();
+    expect(connected).not.toHaveBeenCalled();
+  });
+
   it("shows ready when credits status reports funded balance", async () => {
     const status = createDeferred<GatewayCreditsStatus>();
     getSettingsMock.mockResolvedValueOnce(brainDriveModelsReadySettings);

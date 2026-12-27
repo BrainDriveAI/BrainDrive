@@ -28,14 +28,14 @@ it("retains independent drafts and only continues the current invitation", () =>
   render(<OnboardingPreview />);
   fireEvent.change(screen.getByLabelText("Scenario"), { target: { value: "invite" } });
   send("Plan meals");
-  click("Your Agent");
+  click("Home");
   send("Review this note");
   verify();
   expect(screen.getByText("$1 in invitation credits added.")).toBeVisible();
   expect(screen.getAllByText("Review this note")).toHaveLength(1);
-  click("Create an Expert");
+  click("Add an Expert");
   expect(screen.getByRole("textbox")).toHaveValue("Plan meals");
-  click("Your Agent");
+  click("Home");
   expect(screen.queryByText("$1 in invitation credits added.")).toBeNull();
 });
 
@@ -81,15 +81,30 @@ it.each(["Ollama", "OpenRouter"])("allows %s without Cloud signup or collecting 
   expect(screen.getByText(new RegExp("Sample reply.*" + provider))).toBeVisible();
 });
 
-it("starts with an empty Expert list and links to the community without losing the draft", () => {
+it("starts in creation and separates the Home list from Expert actions without losing the draft", () => {
   render(<OnboardingPreview />);
   expect(screen.getByRole("button", { name: "Create an Expert" })).toHaveAttribute("aria-current", "page");
+  expect(screen.queryByRole("heading", { name: "Your Experts" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Your Agent" })).toBeNull();
+  click("Home");
   expect(screen.getByRole("heading", { name: "Your Experts" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Your Agent" })).toHaveAttribute("aria-current", "page");
+  expect(screen.queryByRole("button", { name: "Create an Expert" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Install an Expert" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Find an Expert" })).toBeNull();
   expect(screen.getByText("Experts you create or install will appear here.")).toBeVisible();
+  click("Add an Expert");
   expect(screen.getByRole("link", { name: "Find an Expert" })).toHaveAttribute("href", "https://community.braindrive.ai/c/experts/37");
-  expect(screen.getByRole("link", { name: "Help" })).toHaveAttribute("href", "https://community.braindrive.ai/t/391/1");
+  expect(screen.queryByRole("link", { name: "Help" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Plan meals" } });
-  click("Settings");
+  click("Install an Expert");
+  expect(screen.getByRole("dialog", { name: "Install an Expert" })).toHaveTextContent("This preview can’t install");
+  click("Cancel");
+  expect(screen.getByRole("textbox")).toHaveValue("Plan meals");
+  click("Open profile menu");
+  expect(screen.getByRole("link", { name: "Help" })).toHaveAttribute("href", "https://community.braindrive.ai/t/391/1");
+  click("BrainDrive Settings");
   expect(screen.getByRole("dialog", { name: "Settings" })).toHaveTextContent("No provider connected");
   click("Close settings");
   expect(screen.getByRole("textbox")).toHaveValue("Plan meals");
@@ -103,11 +118,14 @@ it("closes mobile navigation on Escape and on selection, and keeps drafts separa
   fireEvent.keyDown(menu, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   click("Open sidebar");
-  click("Your Agent");
+  click("Home");
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("button", { name: "Your Agent" })).toHaveAttribute("aria-current", "page");
   expect(screen.getByRole("textbox")).toHaveValue("");
-  click("Create an Expert");
+  click("Open sidebar");
+  click("Add an Expert");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("navigation", { name: "Add an Expert" })).toBeVisible();
   expect(screen.getByRole("textbox")).toHaveValue("Edit copy");
 });
 
@@ -118,10 +136,10 @@ it("keeps setup on current page selection and discards late confirmation on page
   click("Create an Expert");
   click("Continue to checkout");
   click("Simulate payment");
-  click("Your Agent");
+  click("Home");
   act(() => vi.advanceTimersByTime(1000));
   expect(screen.queryByText(/Sample reply/)).toBeNull();
-  click("Create an Expert");
+  click("Add an Expert");
   expect(screen.getByRole("textbox")).toHaveValue("Keep this draft");
 });
 
@@ -149,12 +167,22 @@ it.each(["new", "invite", "return", "Ollama", "OpenRouter"])("continues both con
   send("Ask about allergies.");
   expect(screen.getByText(/one recipe with step-by-step instructions/)).toBeVisible();
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Offer three ideas." } });
-  click("Your Agent");
+  expect(screen.queryByRole("button", { name: "Your Agent" })).toBeNull();
+  click("Your Files");
+  expect(screen.getByText(/sample draft has no files/)).toBeVisible();
+  click("Settings");
+  expect(screen.getByText(/lives only in the preview/)).toBeVisible();
+  click("Your Expert");
+  expect(screen.getByRole("textbox")).toHaveValue("Offer three ideas.");
+  click("Home");
   send("Write an email");
   send("A short thank you");
   expect(screen.getByText(/What constraints/)).toBeVisible();
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep it casual." } });
-  click("Create an Expert");
+  click("Add an Expert");
+  expect(screen.getByRole("button", { name: "Create an Expert" })).toHaveAttribute("aria-current", "page");
+  click("Home");
+  click("Sample draft");
   expect(screen.getByRole("textbox")).toHaveValue("Offer three ideas.");
   fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
   expect(screen.getByText(/a short shopping list/)).toBeVisible();
@@ -165,7 +193,7 @@ it.each(["new", "invite", "return", "Ollama", "OpenRouter"])("continues both con
   expect(screen.queryByText("Write an email")).toBeNull();
   expect(screen.queryByText("Connect to BrainDrive Cloud")).toBeNull();
   expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
-  click("Your Agent");
+  click("Home");
   expect(screen.getByRole("textbox")).toHaveValue("Keep it casual.");
   expect(screen.getByText("Write an email")).toBeVisible();
   expect(screen.queryByText(goal)).toBeNull();
@@ -177,7 +205,7 @@ it.each(["new", "invite", "return", "Ollama", "OpenRouter"])("continues both con
 it("continues Your Agent after signing in there first", () => {
   render(<OnboardingPreview />);
   fireEvent.change(screen.getByLabelText("Scenario"), { target: { value: "return" } });
-  click("Your Agent");
+  click("Home");
   send("Help plan a meeting");
   verify();
   send("A 20 minute agenda");

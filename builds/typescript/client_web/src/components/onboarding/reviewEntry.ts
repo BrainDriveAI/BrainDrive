@@ -1,7 +1,7 @@
 import { lazy } from "react";
 
-// The service simulation has no gateway session. The integrated path lives
-// inside the authenticated local client and never mounts that simulation.
+// The standalone simulation has no gateway session. First run lives inside
+// the authenticated client, with test billing restricted to isolated fixtures.
 export const ReviewOnboarding = import.meta.env.DEV
   ? lazy(() => import("./OnboardingPreview"))
   : null;

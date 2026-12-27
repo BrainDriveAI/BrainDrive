@@ -78,7 +78,7 @@ export default function CloudSetup({ scenario, onBack, onReady, onCancel }: Clou
 
   return (
     <section className="mx-auto w-full max-w-md space-y-5 text-base text-bd-text-primary">
-      {step !== "confirming" && step !== "pending" && (
+      {step !== "confirming" && (
         <Button type="button" variant="ghost" className="min-h-11 px-0 text-base" onClick={back}>
           <ArrowLeft aria-hidden /> Back
         </Button>

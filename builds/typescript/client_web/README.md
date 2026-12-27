@@ -79,16 +79,45 @@ VITE_GATEWAY_PROXY_TARGET=http://127.0.0.1:9000 npm run dev
 
 ### Review Expert-first onboarding in development
 
-**Start with the integrated local client.** Use the full stack above and open `http://127.0.0.1:5073/?onboarding=first-run`. Sign in normally. This route uses the local gateway, current provider, conversations and Memory. Use a disposable development Library for testing. Sending a message can incur provider charges and saving changes this Library.
+Both routes below are opt-in development views. Remove the query parameter and reload to return to normal startup. Production builds exclude both entry points.
 
-1. Start on **Create an Expert**. Try “Help me make meals from what is in my fridge.” The first Send opens a fresh page and starts BrainDrive’s existing interview. Follow the questions, select **Draft Expert**, review the instructions and choose **Save Expert** when ready.
-2. Open the saved Expert from **Your Experts** and check its conversation, files and settings. Expand **Included Experts** to reach the starter pages. Use the link below the first composer to install an Expert or write instructions yourself.
-3. Switch to **Your Agent** for the normal root conversation. **Settings** opens the real provider controls. Without a configured model, the initial Expert request stays in the composer. The **How BrainDrive Cloud works** link opens separately so you can return to the draft. Connect a provider and press Send to use it. The separate Cloud simulation cannot authorize a real send.
-4. On a phone, use the menu button to open the sidebar. **Find an Expert** and **Help** open public community pages in new tabs.
+#### Integrated local client
 
-For a fixture-backed review, point `VITE_GATEWAY_PROXY_TARGET` at the isolated test gateway and set `VITE_REVIEW_TEST_MODEL=1` when starting the development client. That flag labels a test session only. It does not configure or isolate a model. Verify the selected provider in Settings before sending.
+Use a disposable local account and Library. The app saves conversations and Experts through the gateway. Connecting a real provider can send your draft to that provider and incur charges. For a walkthrough without credentials or purchases, use the standalone simulation below.
 
-**Optional standalone Cloud simulation.** To review future sign-in, invitation, purchase and failure states without an account or gateway, use the web client alone.
+After installing the three workspaces under **Full Stack**, start a fresh local stack from the repository root in a shell without provider credentials. Use free development ports and a separate browser profile for the test account.
+
+```bash
+(
+  set -e
+  review_root="$(mktemp -d)"
+  export PAA_MEMORY_ROOT="$review_root/memory" PAA_SECRETS_HOME="$review_root/secrets" PAA_AUTH_MODE=local
+  npm --prefix builds/typescript run memory:init -- --memory-root "$PAA_MEMORY_ROOT" --profile local-dev
+  npm --prefix builds/typescript run dev
+)
+```
+
+Open `http://127.0.0.1:5073/?onboarding=first-run` and register or sign in.
+
+1. On **Create your first Expert**, wait for Cortex, then enter “Help me work on my golf swing” and select **Send**. If a provider is already ready, the interview starts directly.
+2. Without a ready provider, the message stays editable. **How BrainDrive Cloud works** opens the guide separately. **Connect to BrainDrive Cloud** opens the existing BrainDrive Models credit and account controls inline. **Advanced** offers OpenRouter and Ollama. Choose the provider and model, then select **Connect and continue**.
+3. After the client verifies the selected provider and a ready, positive balance for BrainDrive Models, the pending request continues automatically. There is no second Send. Editing, backing out or leaving setup cancels that pending action. An unverified connection leaves the draft available. The pending action lives only in this session.
+4. Answer the interview, choose **Draft Expert**, review the instructions and approve with **Save Expert**. Open **Your Files** or the Expert’s **Settings**, return **Home**, then reopen the saved Expert under **Your Experts**. Icon overrides last until reload.
+5. Home also offers **Your Agent**, **Add an Expert** and any **Included Experts**. **Add an Expert** leads to creation, installation and the community directory. In **Install an Expert**, review a trusted ZIP before installation or select **Enter a draft** for your own instructions. File review may reserve a blank page. Opening and canceling the picker alone does not.
+6. Check the collapsed sidebar or phone menu. Use the bottom profile menu for **BrainDrive Settings**, **BrainDrive Community**, **Help** and **Log Out**.
+
+#### Isolated integration fixture
+
+The scripted Cloud walkthrough requires a separate local harness. This checkout does not provide that server. Leave the flags below unset for normal development.
+
+- The harness needs a disposable gateway with no selected model, a scripted Ollama-compatible provider serving `braindrive-e2e` at `http://127.0.0.1:11500/v1`, and same-origin Vite middleware on loopback. Point `VITE_GATEWAY_PROXY_TARGET` at that gateway and set `VITE_LOCAL_ONBOARDING_TEST=1` in the harness.
+- The client expects `GET /__local_onboarding` to report `{"mode":"local-test"}`. After a simulated success it posts a `scenario` of `new`, `invite` or `return` to the same path. The harness activates only the isolated model and returns `{"profile":"ollama"}`. The client checks the gateway profile, endpoint, model and catalog before continuing. The flag alone cannot start the model or handle these requests.
+- On the first-run route, choose **Connect to BrainDrive Cloud**, select **First purchase**, use `sam@example.test`, open the demo link and simulate a $5 payment. The email, invitation, payment and model replies are simulated. The interview, approval and save use the disposable Library.
+- `VITE_REVIEW_TEST_MODEL=1` only labels an already configured test session. It does not select a provider, isolate data or prevent charges.
+
+#### Standalone Cloud simulation
+
+To review sign-in, invitation, purchase and failure states without an account or gateway, use the web client alone.
 
 ```bash
 cd builds/typescript/client_web
@@ -97,8 +126,6 @@ npm run dev -- --host 127.0.0.1
 ```
 
 Open `http://127.0.0.1:5073/?onboarding=review`. Choose a scenario, describe an Expert and send. Open **How BrainDrive Cloud works** below the Cloud button to read the public guide without leaving setup. Try **Connect to BrainDrive Cloud** with `alex@example.test` or pick a provider under **Advanced**. Replies are scripted and the two conversations retain separate drafts. The walkthrough sends no email, payment or model request and cannot install or save an Expert. Restart, changing the scenario or reloading clears it.
-
-Remove the query parameter and reload to return to normal startup. Both review entry points are excluded from production builds.
 
 ## Scripts
 

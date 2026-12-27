@@ -77,6 +77,15 @@ export default function ExpertCreationForm({
   const [decision, setDecision] = useState<"approved" | "denied" | null>(null);
   const [decisionError, setDecisionError] = useState(false);
   const [workingLabel, setWorkingLabel] = useState(preparingNextStep);
+  // Switching workspaces unmounts the interview. Protect an unsent answer
+  // and any selected source with the same guard as edits to a reviewed draft.
+  const unsent = firstRun && !activeReview && Boolean(answer?.trim() || source || readingSource);
+  useEffect(() => {
+    if (!unsent || !onDraftDirtyChange) return;
+    onDraftDirtyChange(true);
+    return () => onDraftDirtyChange(false);
+  }, [unsent, onDraftDirtyChange]);
+
   const recentMessages = [...messages].reverse();
   const lastAnswer = recentMessages.find((message) => message.role === "user");
   const lastReply = recentMessages.find((message) => message.role === "assistant");

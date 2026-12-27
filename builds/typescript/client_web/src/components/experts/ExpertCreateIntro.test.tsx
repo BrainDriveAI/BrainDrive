@@ -50,6 +50,20 @@ describe("first-run development preview", () => {
     expect(onBack).toHaveBeenCalledOnce();
   });
 
+  it("guards an unsent interview answer until it is submitted", async () => {
+    const dirty = vi.fn();
+    const send = vi.fn(() => true);
+    render(<ExpertCreationForm {...initial} onSend={send} onDraftDirtyChange={dirty} messages={[
+      { id: "ask", role: "user", content: "Plan reunion dinners" },
+      { id: "reply", role: "assistant", content: "How many guests?" },
+    ]} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Six" } });
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it("leaves model setup, recovery and restoration in control", () => {
     const { rerender } = render(<ExpertCreationForm {...initial} onOpenSettings={() => {}} />);
     expect(screen.getByRole("button", { name: "Open Settings" })).toBeVisible();
