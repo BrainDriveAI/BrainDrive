@@ -432,7 +432,16 @@ function isPageSaveCheckpoint(value: unknown): boolean {
   return typeof value === "object" && value !== null
     && "page_id" in value && typeof value.page_id === "string"
     && "revision" in value && typeof value.revision === "string" && /^[a-f0-9]{64}$/u.test(value.revision)
-    && (!("draft" in value) || typeof value.draft === "string");
+    && (!("draft" in value) || typeof value.draft === "string")
+    && (!("saved_updates" in value) || (typeof value.saved_updates === "number" && Number.isSafeInteger(value.saved_updates) && value.saved_updates >= 0))
+    && (!("amount_lines" in value) || (typeof value.amount_lines === "object" && value.amount_lines !== null
+      && Object.entries(value.amount_lines).every(([name, lines]) => (name === "goals" || name === "plan")
+        && Array.isArray(lines) && lines.every(line => Number.isSafeInteger(line) && line > 0))))
+    && (!("auto_entry_revision" in value) || value.auto_entry_revision === value.revision)
+    && (!("journal_saved" in value) || typeof value.journal_saved === "boolean")
+    && (!("pending" in value) || (typeof value.pending === "object" && value.pending !== null
+      && Object.entries(value.pending).every(([name, draft]) => (name === "goals" || name === "plan") && typeof draft === "string")
+      && ("goals" in value.pending || "plan" in value.pending)));
 }
 
 function isConversationReview(value: unknown): value is ConversationReview {

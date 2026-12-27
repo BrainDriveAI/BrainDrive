@@ -362,6 +362,96 @@ describe("Expert page work", () => {
     }
   });
 
+  it("preserves dated history during work edits and permits a separate exact correction to history", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-page-history-"));
+    const id = "10000000-0000-4000-8000-000000000001";
+    const folder = `documents/${id}`;
+    const file = `${folder}/goals.md`;
+    const journal = `${folder}/journal.md`;
+    const earlier = "- 2026-12-22: Agreed to two walks.";
+    const today = "- 2026-12-23: Agreed to three walks.";
+    const original = `# Your Goals\n\nWalk twice.\n\n## Changelog\n\n${earlier}\n\n## Notes\n\nKeep Friday free.\n`;
+    const history = `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n`;
+    const edit = fileOpsTools().find(({ name }) => name === "memory_update_page_work")!;
+    const change = { path: file, change: "Adjust walks.", reason: "The owner changed the schedule." };
+    const update = { ...change, find: "Walk twice.", replace: "Walk three times." };
+    try {
+      await mkdir(path.join(root, folder), { recursive: true });
+      await writeFile(path.join(root, "documents/projects.json"), JSON.stringify([{ id, name: "Walking", expert_instance_id: id }]));
+      await writeFile(path.join(root, file), original);
+      await writeFile(path.join(root, journal), history);
+      await ensureGitReady(root);
+      await commitMemoryChange(root, "Seed walking history");
+      await expect(edit.execute(toolContext(root), {
+        ...update, additional_edits: [{ find: earlier, replace: earlier }],
+      })).rejects.toThrow(/change its wording/u);
+      await expect(edit.execute(toolContext(root), {
+        ...update, additional_edits: [{ find: "two walks", replace: "three walks" }],
+      })).rejects.toThrow(/Keep earlier Changelog/u);
+      expect(await readFile(path.join(root, file), "utf8")).toBe(original);
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(history);
+
+      const appended = earlier + "\n" + today;
+      await edit.execute(toolContext(root), { ...update, additional_edits: [{ find: earlier, replace: appended }] });
+      const expected = original.replace(update.find, update.replace).replace(earlier, appended);
+      expect(await readFile(path.join(root, file), "utf8")).toBe(expected);
+      const corrected = "- 2026-12-21: Agreed to two walks.";
+      await edit.execute(toolContext(root), {
+        ...change, find: earlier, replace: corrected, change: "Correct the original date.", reason: "Owner clarified the date.",
+      });
+      expect(await readFile(path.join(root, file), "utf8")).toBe(expected.replace(earlier, corrected));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["goals.md", "plan.md"])("requires review of partially replaced amounts in active %s before journaling", async (name) => {
+    const root = await mkdtemp(path.join(tmpdir(), "bd-page-amount-"));
+    const id = "10000000-0000-4000-8000-000000000001";
+    const folder = `documents/${id}`;
+    const file = `${folder}/${name}`;
+    const journal = `${folder}/journal.md`;
+    const history = `# Your Journal\n\n${PAGE_JOURNAL_ANCHOR}\n`;
+    const original = "Target $600. Start $120. First $160. Confirm $160.\nReserve $120. Other $6000.\n" +
+      "## Changelog\n- 2026-12-22: Target $600.\n## Review\nStop at $600.\n";
+    const edit = fileOpsTools().find(({ name }) => name === "memory_update_page_work")!;
+    const update = { path: file, find: "Target $600. Start $120. First $160. Confirm $160.", replace: "Target $720. Start $160. First $200.",
+      change: "Update savings.", reason: "Owner corrected both amounts." };
+    try {
+      await mkdir(path.join(root, folder), { recursive: true });
+      await writeFile(path.join(root, "documents/projects.json"), JSON.stringify([{ id, name: "Finance", expert_instance_id: id }]));
+      await writeFile(path.join(root, file), original);
+      await writeFile(path.join(root, journal), history);
+      await ensureGitReady(root);
+      await commitMemoryChange(root, "Seed savings plan");
+      const stale = { ...toolContext(root), pageSaveProgress: { pageId: id, readFile: { path: file, content: original + "Changed." } } };
+      const partial = edit.execute(stale, update);
+      await expect(partial).rejects.toMatchObject({ details: undefined });
+      await expect(partial).rejects.toThrow(/line 2, line 6 \(section 2, nonblank line 1\)/u);
+      await expect(partial).rejects.not.toThrow(/\$|Reserve|Stop at/u);
+      expect(await readFile(path.join(root, file), "utf8")).toBe(original);
+      expect(await readFile(path.join(root, journal), "utf8")).toBe(history);
+
+      const complete = { ...update, additional_edits: [{ find: "Stop at $600.", replace: "Stop at $720." }] };
+      await expect(edit.execute(toolContext(root), complete)).rejects.toThrow(/line 2 of/u);
+      await expect(edit.execute(toolContext(root), { ...complete, reviewed_lines: ["$120"] })).rejects.toThrow(/line 2 of/u);
+      const unchanged = { find: "Other $6000.", replace: "Other $6000." };
+      await expect(edit.execute(toolContext(root), { ...update, ...unchanged })).rejects.toThrow(/change its wording/u);
+      const reserve = "Reserve $120. Other $6000.";
+      await expect(edit.execute(toolContext(root), {
+        ...complete, additional_edits: [...complete.additional_edits, unchanged],
+      })).rejects.toThrow(/line 2 of/u);
+      await edit.execute(toolContext(root), name === "plan.md"
+        ? { ...complete, additional_edits: [...complete.additional_edits, { find: reserve, replace: reserve }] }
+        : { ...complete, reviewed_lines: [reserve], additional_edits: [...complete.additional_edits, unchanged] });
+      expect(await readFile(path.join(root, file), "utf8")).toBe(
+        original.replace(update.find, update.replace).replace("Stop at $600.", "Stop at $720."));
+      expect((await readFile(path.join(root, journal), "utf8")).match(/ - Your .* updated/g)).toHaveLength(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { scenario: "a balance correction on an existing page", balanceCorrection: true, spendingChange: false, fresh: false },
     { scenario: "a new spending decision on an existing page", balanceCorrection: false, spendingChange: true, fresh: false },

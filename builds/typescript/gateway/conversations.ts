@@ -141,9 +141,13 @@ export class GatewayConversationService {
     this.store.saveConversationReview(conversationId, review);
   }
 
-  buildConversationMessages(conversationId: string, systemPrompt: string): GatewayMessage[] {
+  buildConversationMessages(conversationId: string, systemPrompt: string, retryMessageId?: string): GatewayMessage[] {
     const detail = this.store.getConversation(conversationId);
-    const messages = detail?.messages ?? [];
+    const history = detail?.messages ?? [];
+    // A validated retry starts a new attempt at the original request. The
+    // previous attempt stays in the transcript, outside the live turn budget.
+    const end = retryMessageId ? history.findIndex(m => m.role === "user" && m.id === retryMessageId) : -1;
+    const messages = end < 0 ? history : history.slice(0, end + 1);
     const replayMessages: GatewayMessage[] = [];
 
     for (let index = 0; index < messages.length; index += 1) {

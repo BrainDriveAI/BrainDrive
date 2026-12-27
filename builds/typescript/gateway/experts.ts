@@ -11,7 +11,7 @@ import { ExpertPortabilityError, inspectExpertFiles, redactExpertReviewFiles, re
 import { prepareExpertExport, type ExpertExportOptions } from "../memory/expert-export.js";
 import {
   ExpertPackageError, ExpertPackageLimitError, InvalidExpertDeclarationError, MissingExpertDeclarationError,
-  expertResourcePaths, expertTemplatePath, newExpertFiles, newExpertSkillFiles,
+  expertNameId, expertResourcePaths, expertTemplatePath, newExpertFiles, newExpertSkillFiles,
   readExpertArchive, readExpertDirectory, readExpertMetadata, readExpertTemplate,
   updateExpertWelcome, validateExpertFiles, writeExpertArchive,
   type ExpertFile, type ExpertPackage, type ExpertPackageDocument, type ExpertSkillDraft, type ExpertWelcome,
@@ -191,8 +191,7 @@ function requireUuid(value: string): void {
 }
 
 function slug(name: string): string {
-  const id = name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/gu, "-")
-    .slice(0, 64).replace(/^-+|-+$/gu, "");
+  const id = expertNameId(name, 64);
   if (!id) {
     throw new ExpertPackageError("Give your Expert a name with a letter or number.");
   }
@@ -362,6 +361,9 @@ export class GatewayExpertService {
         "dd8a65837977e1944f6003c35d7f7a09524b1842f1476d10ecfc76d1cb94937f",
         "a2499b44b68065e955750df98242f39044101da1a23c72ce141301b1cdf122b0",
         "89a0ef054c656a33002caadace3dde07b3e2dcc67dd66934b950dfafc613a9cc",
+        "4a05df08e5405132de2716558ce20585a69811c96973d93bf800357db6e665d6",
+        "7fd54dd5157ecec6eb68a1f22b4f55cb12db67f840e631d4f022241def7e810c",
+        "dfc39bddfd79f6a50552800097f64b54c298795059e0c4d31832240ef05027e7",
       ]);
       const setup = await provisionDefaultExperts(this.memoryRoot, {
         fresh,

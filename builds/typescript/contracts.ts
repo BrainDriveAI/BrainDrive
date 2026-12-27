@@ -149,7 +149,16 @@ export type ConversationTurnFailure = {
   message: string;
   reason?: "insufficient_credits" | "provider_unreachable" | "page_save";
   retryable: boolean;
-  page_save?: { page_id: string; revision: string; draft?: string };
+  page_save?: {
+    page_id: string;
+    revision: string;
+    draft?: string;
+    pending?: { goals?: string; plan?: string };
+    journal_saved?: boolean;
+    auto_entry_revision?: string;
+    saved_updates?: number;
+    amount_lines?: Partial<Record<"goals" | "plan", number[]>>;
+  };
 };
 
 export type GatewayToolCall = {
@@ -251,6 +260,14 @@ export type ToolContext = {
   paaAuthContext?: PaaAuthContext;
   authService?: AuthService;
   pagePlanRevision?: string;
+  pageSaveProgress?: {
+    pageId: string;
+    committedRevision?: string;
+    combineJournal?: boolean;
+    wroteAutoEntry?: boolean;
+    readFile?: { path: string; content: string };
+    amountLines?: number[];
+  };
   localDate?: string;
 };
 

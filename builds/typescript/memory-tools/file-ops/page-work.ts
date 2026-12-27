@@ -34,6 +34,7 @@ const firstPlanInputMessages = {
 } satisfies Record<keyof z.infer<typeof firstPlanPayload>, string>;
 const changePayload = z.object({
   ...exactEdit.shape,
+  reviewed_lines: z.array(z.string().min(1).max(200_000)).max(50).optional(),
   additional_edits: z.array(exactEdit).max(maxAdditionalEdits).optional(),
   change: sentence,
   reason: sentence,
@@ -104,10 +105,11 @@ async function appendProfileFact(context: ToolContext, input: Record<string, unk
   });
 }
 
-function applyExactEdits(text: string, edits: z.infer<typeof exactEdit>[], document: string) {
+function applyExactEdits(text: string, edits: z.infer<typeof exactEdit>[], document: string,
+  allowUnchanged?: (find: string) => boolean) {
   const patches = edits.map(({ find, replace }, index) => {
     const start = text.indexOf(find);
-    if (start === -1 || start !== text.lastIndexOf(find) || find === replace) {
+    if (start === -1 || start !== text.lastIndexOf(find) || (find === replace && !allowUnchanged?.(find))) {
       throw new ToolExecutionFailure(
         "invalid_input",
         `Edit ${index + 1} to ${document} could not be applied. Each requested change must match exactly one passage and change its wording. Reread ${document} and revise that edit.`,
@@ -126,6 +128,152 @@ function applyExactEdits(text: string, edits: z.infer<typeof exactEdit>[], docum
   return next;
 }
 
+// The page templates keep dated history under a level-two Changelog heading.
+// An edit confined to that section can intentionally correct a historical fact.
+function pageChangelog(text: string) {
+  const heading = /^##[ \t]+Changelog[ \t]*$/imu.exec(text);
+  if (!heading) return;
+  const start = heading.index + heading[0].length;
+  const rest = text.slice(start);
+  const next = /^#{1,2}[ \t]+/mu.exec(rest);
+  const end = start + (next?.index ?? rest.length);
+  return { start, end, body: text.slice(start, end) };
+}
+
+// A partial correction can leave a conflicting milestone. The same amount
+// can also describe a separate commitment, so never replace it automatically.
+function activeLines(text: string) {
+  const log = pageChangelog(text);
+  // Keep original line numbers for a retry, including sections after history.
+  const active = log ? text.slice(0, log.start) + log.body.replace(/[^\n]/gu, "") + text.slice(log.end) : text;
+  return active.split(/\r?\n/u);
+}
+
+const currencyAmount = /\p{Sc}\d+(?:[,.]\d+)*/gu;
+
+function amountCounts(lines: string[]) {
+  const counts = new Map<string, number>();
+  for (const line of lines) {
+    for (const [amount] of line.matchAll(currencyAmount)) {
+      counts.set(amount, (counts.get(amount) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+function checkRemainingAmounts(before: string, next: string, edits: z.infer<typeof exactEdit>[],
+  reviewed: string[], alreadyRead: boolean, progress: ToolContext["pageSaveProgress"]) {
+  const original = activeLines(before);
+  const updated = activeLines(next);
+  const counts = amountCounts(original);
+  const after = amountCounts(updated);
+  // New uses of an old amount can cancel out removed uses in the file total.
+  // Compare amounts within each exact edit too, including equal-length swaps.
+  const changed = new Set<string>();
+  const touched = new Set<number>();
+  for (const { find, replace } of edits) {
+    const old = [...find.matchAll(currencyAmount)];
+    if (!old.length) continue;
+    const replacement: string[] = replace.match(currencyAmount) ?? [];
+    const from = amountCounts([find]);
+    const to = amountCounts([replace]);
+    let line = before.slice(0, before.indexOf(find)).split("\n").length;
+    let offset = 0;
+    for (const [i, match] of old.entries()) {
+      const amount = match[0];
+      const replaced = old.length === replacement.length && amount !== replacement[i];
+      if (!replaced && (to.get(amount) ?? 0) >= from.get(amount)!) continue;
+      line += find.slice(offset, match.index).split("\n").length - 1;
+      offset = match.index;
+      if (!original[line - 1]?.includes(amount)) continue; // Historical entry.
+      changed.add(amount);
+      touched.add(line);
+    }
+  }
+  const pending = new Set(progress?.amountLines);
+  const unchanged = new Set(updated);
+  const missed: string[] = [];
+  const quotes: string[] = [];
+  let section = 0;
+  let sectionLine = 0;
+  // An old projected balance may become the new starting balance. Flag
+  // references on untouched lines, not the new uses in rewritten passages.
+  for (const [index, line] of original.entries()) {
+    if (/^##[ \t]+/u.test(line)) {
+      section++;
+      sectionLine = 0;
+    } else if (line.trim()) {
+      sectionLine++;
+    }
+    const outstanding = pending.has(index + 1);
+    if (outstanding && touched.has(index + 1)) continue;
+    if (!outstanding && !unchanged.has(line)) continue;
+    if (reviewed.includes(line) && (!outstanding || touched.size)) continue;
+    for (const [amount] of line.matchAll(currencyAmount)) {
+      if (outstanding || changed.has(amount) || (after.get(amount) ?? 0) < counts.get(amount)!) {
+        pending.add(index + 1);
+        const location = section ? ` (section ${section}, nonblank line ${sectionLine})` : "";
+        missed.push(`line ${index + 1}${location}`);
+        if (alreadyRead && quotes.length < 5 && line.length <= 400) quotes.push(line);
+        break;
+      }
+    }
+  }
+  if (missed.length) {
+    if (progress && !progress.amountLines) {
+      progress.amountLines = [...new Set([...touched, ...pending])].sort((a, b) => a - b);
+    }
+    // Tool failures are audited. Keep the amounts and owner text out of the error.
+    throw new ToolExecutionFailure("invalid_input",
+      `Nothing saved by this call. A changed currency amount remains on ${missed.slice(0, 10).join(", ")} of the original file. Count sections from the first ## heading. ` +
+      "Find the missed reference in assumptions, unknowns, milestones, decisions or checkpoints. Include that line in additional_edits and retry all edits together. " +
+      "Only for unrelated amounts that must stay, copy the entire unchanged line into reviewed_lines.",
+      true, quotes.length ? { missed_lines: quotes } : undefined);
+  }
+}
+
+const datedLine = /^[-*] \d{4}-\d{2}-\d{2}\b[^\r\n]*$/u;
+
+function applyPageUpdate(text: string, edits: z.infer<typeof exactEdit>[], title: string) {
+  const log = pageChangelog(text);
+  const active = (find: string) => {
+    const index = text.indexOf(find);
+    return !log || index + find.length <= log.start || index >= log.end;
+  };
+  // A same-day stamp may already be current. Still validate its exact match
+  // and disjointness, and require an actual change outside history.
+  const changesWork = edits.some(({ find, replace }) => find !== replace && active(find));
+  if (!log) return applyExactEdits(text, edits, title, changesWork ? active : undefined);
+  if (!edits.some(({ find }) => {
+    const index = text.indexOf(find);
+    return index < log.start || index + find.length > log.end;
+  })) return applyExactEdits(text, edits, title);
+
+  // A model may target yesterday's or today's entry as the anchor for a new
+  // line. Keep the original line verbatim, even when both dates are the same.
+  const newline = log.body.startsWith("\r\n") ? "\r\n" : "\n";
+  const lines = log.body.split(/\r?\n/u);
+  const next = applyExactEdits(text, edits.map((edit) => {
+    const { find, replace } = edit;
+    if (find === replace || !datedLine.test(find) || !datedLine.test(replace) || !lines.includes(find)) return edit;
+    return { find, replace: find + newline + replace };
+  }), title, changesWork ? active : undefined);
+
+  // Reject ambiguous destructive edits before either the file or Journal is written.
+  const after = pageChangelog(next)?.body.split(/\r?\n/u) ?? [];
+  let cursor = 0;
+  for (const line of lines) {
+    if (!datedLine.test(line)) continue;
+    const index = after.indexOf(line, cursor);
+    if (index < 0) {
+      throw new ToolExecutionFailure("invalid_input",
+        "Keep earlier Changelog entries intact when updating current work. Add a dated line or correct history separately.");
+    }
+    cursor = index + 1;
+  }
+  return next;
+}
+
 function isBlankPageWork(content: string): boolean {
   return /^(?:# Your (?:Goals|Plan))?\s*$/u.test(content) || /^\*\*Status:\*\* Not started\r?$/miu.test(content);
 }
@@ -139,8 +287,9 @@ export function isPagePlanSave(
   if (toolName !== "memory_update_page_work") return false;
 
   const target = pageWorkPath(input, memoryRoot);
-  if (target === `documents/${pageId}/plan.md`) return true;
-  const targetPage = /^documents\/([^/]+)\/(?:spec|plan)\.md$/u.exec(target ?? "")?.[1];
+  if (target === `documents/${pageId}/plan.md` || target === `documents/${pageId}/goals.md`
+    || target === `documents/${pageId}/spec.md`) return true;
+  const targetPage = /^documents\/([^/]+)\/(?:goals|spec|plan)\.md$/u.exec(target ?? "")?.[1];
   return pending && !firstPlanPayload.shape.page_id.safeParse(targetPage).success;
 }
 
@@ -167,11 +316,16 @@ export function pagePlanDraft(toolName: string, input: Record<string, unknown>):
 }
 
 export async function readPagePlanRevision(memoryRoot: string, pageId: string): Promise<string> {
+  return (await pageRevision(memoryRoot, pageId)).current;
+}
+
+async function pageRevision(memoryRoot: string, pageId: string, changes: Change[] = []) {
   const root = await realpath(memoryRoot);
   const folder = path.join(root, "documents", firstPlanPayload.shape.page_id.parse(pageId));
   const goals = await resolveExpertGoals(root, pageId);
   const goalsFiles = goals.status === "conflict" ? [LEGACY_GOALS_FILE, GOALS_FILE] : [goals.name];
-  const files = await Promise.all([...goalsFiles, "plan.md", "journal.md"].map(async (name) => {
+  const names = [...goalsFiles, "plan.md", "journal.md"];
+  const files = await Promise.all(names.map(async (name) => {
     const file = path.join(folder, name);
     const details = await lstat(file).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
@@ -184,15 +338,31 @@ export async function readPagePlanRevision(memoryRoot: string, pageId: string): 
     const bytes = await readExistingFile(file);
     return bytes && createHash("sha256").update(bytes).digest("hex");
   }));
-  // Keep pending recovery fingerprints valid for pages still using the legacy path.
-  const revision = goalsFiles[0] === LEGACY_GOALS_FILE && goalsFiles.length === 1 ? files : { goalsFiles, files };
-  return createHash("sha256").update(JSON.stringify(revision)).digest("hex");
+  function fingerprint(files: (string | null)[]) {
+    // Keep pending recovery fingerprints valid for pages still using the legacy path.
+    const revision = goalsFiles[0] === LEGACY_GOALS_FILE && goalsFiles.length === 1 ? files : { goalsFiles, files };
+    return createHash("sha256").update(JSON.stringify(revision)).digest("hex");
+  }
+
+  const current = fingerprint(files);
+  // Derive the next revision from the same snapshot. Never adopt an unrelated
+  // change by re-reading the whole page after the write.
+  for (const change of changes) {
+    const index = names.findIndex((name) => path.join(folder, name) === change.file);
+    const before = change.before && createHash("sha256").update(change.before).digest("hex");
+    if (index === -1 || files[index] !== before) throw new WorkFileConflictError("The page files changed. Review Your Files before retrying.");
+    files[index] = createHash("sha256").update(change.next).digest("hex");
+  }
+  return { current, next: changes.length ? fingerprint(files) : current };
 }
 
-async function checkPagePlanRevision(context: ToolContext, pageId: string): Promise<void> {
-  if (context.pagePlanRevision && await readPagePlanRevision(context.memoryRoot, pageId) !== context.pagePlanRevision) {
+async function checkPagePlanRevision(context: ToolContext, pageId: string, changes: Change[] = []) {
+  if (!context.pagePlanRevision) return;
+  const revision = await pageRevision(context.memoryRoot, pageId, changes);
+  if (revision.current !== context.pagePlanRevision) {
     throw new ToolExecutionFailure("execution_failed", "The page files changed. Review Your Files before retrying.", false);
   }
+  return revision.next;
 }
 
 async function saveFirstPlan(context: ToolContext, input: Record<string, unknown>) {
@@ -281,6 +451,29 @@ async function saveFirstPlan(context: ToolContext, input: Record<string, unknown
   }, true);
 }
 
+// Only called for an unchanged revision written by this request. Preserve the
+// earlier change and its reason, including when the second save follows a restart.
+function combinePageUpdate(content: string, name: keyof typeof PAGE_WORK_FILES, change: string, reason: string) {
+  const start = content.search(/^## \d{4}-\d{2}-\d{2}\b/mu);
+  if (start < 0) return;
+  const previous = /^## (\d{4}-\d{2}-\d{2}) - (Your Goals and Your Plan|Your Goals|Your Plan) updated(\r?\n)\r?\n- Context: ([^\r\n]+)\r?\n- Entry: ([^\r\n]+)\r?\n- Signals:((?:\r?\n  - Change: [^\r\n]+\r?\n    Reason: [^\r\n]+)+)/u.exec(content.slice(start));
+  if (!previous) return;
+  const [entry, date, title, newline, files, summary, signals] = previous;
+  const goals = name === "plan.md" ? files.split(", ")[0] : name;
+  const paired = title !== PAGE_WORK_FILES[name];
+  // Single updates have no document label. Add it once when extending the entry.
+  const labeled = signals.split(newline + "  - Change: ").length === 2
+    ? signals.replace("  - Change: ", `  - Change: ${title} — `) : signals;
+  const combined = [
+    `## ${date} - ${paired ? "Your Goals and Your Plan" : title} updated`, "",
+    `- Context: ${paired ? goals + ", plan.md" : files}`,
+    `- Entry: ${summary}`,
+    `- Signals:${labeled}`,
+    `  - Change: ${PAGE_WORK_FILES[name]} — ${change}`, `    Reason: ${reason}`,
+  ].join(newline);
+  return content.slice(0, start) + combined + content.slice(start + entry.length);
+}
+
 export async function updatePageWork(context: ToolContext, file: string, input: Record<string, unknown>) {
   const { memoryRoot } = context;
   const { path: _filePath, ...fields } = input;
@@ -300,8 +493,6 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
         throw new ToolExecutionFailure("invalid_input", goals.status === "conflict" ? GOALS_FILE_CONFLICT : "Your Goals is unavailable.");
       }
       name = goals.name;
-    } else {
-      await checkPagePlanRevision(context, page.id);
     }
     const root = await realpath(memoryRoot);
     const relative = toMemoryRelativePath(memoryRoot, path.join(path.dirname(file), name));
@@ -312,7 +503,16 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     const before = await readExistingFile(target);
     if (!before) throw new ToolExecutionFailure("not_found", "That page file is unavailable.");
     const title = PAGE_WORK_FILES[name];
-    const next = Buffer.from(applyExactEdits(before.toString("utf8"), [{ find, replace }, ...additional_edits], title));
+    const original = before.toString("utf8");
+    const edits = [{ find, replace }, ...additional_edits];
+    const updated = applyPageUpdate(original, edits, title);
+    // An exact, validated keep-as-is edit also quotes the reviewed line.
+    // A fragment cannot exempt the rest of that line.
+    const kept = edits.filter(edit => edit.find === edit.replace).map(edit => edit.find);
+    const reviewed = [...(parsed.data.reviewed_lines ?? []), ...kept];
+    const read = context.pageSaveProgress?.readFile;
+    checkRemainingAmounts(original, updated, edits, reviewed, read?.path === relative && read.content === original, context.pageSaveProgress);
+    const next = Buffer.from(updated);
     const journalFile = path.join(path.dirname(target), "journal.md");
     const journal = await readPageJournal(journalFile);
     if (journal.status === "unreadable" || journal.status === "needs_repair") {
@@ -331,12 +531,16 @@ export async function updatePageWork(context: ToolContext, file: string, input: 
     const date = context.localDate ?? formatCalendarDate();
     const entry = `## ${date} - ${title} updated\n\n- Context: ${name}\n- Entry: ${reason}\n- Signals:\n  - Change: ${change}\n    Reason: ${reason}\n`;
     const correctExistingEntry = correction != null && preservesStartingSnapshots(currentJournal, correction);
-    const journalNext = Buffer.from(correctExistingEntry ? correction : prependJournalEntry(currentJournal, entry));
+    const progress = context.pageSaveProgress;
+    const combined = !journal_correction && progress?.combineJournal
+      ? combinePageUpdate(currentJournal, name, change, reason) : undefined;
+    const journalNext = Buffer.from(correctExistingEntry ? correction : combined ?? prependJournalEntry(currentJournal, entry));
     const journalRelative = path.posix.join(path.posix.dirname(relative), "journal.md");
-    await savePageChanges(memoryRoot, `Update ${relative} and record the change`, [
+    await saveTrackedChanges(context, page.id, `Update ${relative} and record the change`, [
       { file: target, relative, before, next },
       { file: journalFile, relative: journalRelative, before: "bytes" in journal ? journal.bytes : null, next: journalNext },
     ]);
+    if (progress) progress.wroteAutoEntry = !correctExistingEntry;
     await refreshYourPages(memoryRoot);
     return {
       path: relative, page_change: { page: page.name, document: title, change }, journal_path: journalRelative,
@@ -465,7 +669,7 @@ async function appendPageJournal(context: ToolContext, input: Record<string, unk
     }
     if (next === journal.content) return { path: relative, status: "already_present" };
     const message = extend_entry_contains ? `Extend Journal entry in ${relative}` : `Add Journal entry to ${relative}`;
-    await savePageChanges(memoryRoot, message, [
+    await saveTrackedChanges(context, page.id, message, [
       { file: target, relative, before: journal.bytes, next: Buffer.from(next) },
     ]);
     await refreshYourPages(memoryRoot);
@@ -475,6 +679,16 @@ async function appendPageJournal(context: ToolContext, input: Record<string, unk
 }
 
 type Change = { file: string; relative: string; before: Buffer | null; next: Buffer };
+
+async function saveTrackedChanges(context: ToolContext, pageId: string, message: string, changes: Change[]) {
+  const { memoryRoot, pageSaveProgress } = context;
+  if (pageSaveProgress && pageSaveProgress.pageId !== pageId) {
+    throw new ToolExecutionFailure("invalid_input", "Finish the pending save on its original page.", false);
+  }
+  const next = await checkPagePlanRevision(context, pageId, changes);
+  await savePageChanges(memoryRoot, message, changes);
+  if (pageSaveProgress) pageSaveProgress.committedRevision = next;
+}
 
 async function savePageChanges(memoryRoot: string, message: string, changes: Change[]): Promise<void> {
   const written: Array<Change & { mode?: number }> = [];
@@ -636,18 +850,22 @@ export function pageWorkTools(): ToolDefinition[] {
     },
     {
       name: "memory_update_page_work",
-      description: "Apply a targeted update to an Expert page's existing Goals or Plan. Read it first. Use unique exact passages from the current file. Saves all edits and the journal reason together and returns a BrainDrive change notice.",
+      description: "Apply a targeted update to an Expert page's existing Goals or Plan. Read it first. For corrections check every occurrence of the old figures, including dates in assumptions and unknowns, stopping points in milestones, decisions and review triggers. Use unique exact passages from the current file. Saves all edits and the journal reason together and returns a BrainDrive change notice. Paired Goals and Plan updates in one request automatically share a dated entry.",
       requiresApproval: true,
       readOnly: false,
       inputSchema: {
         type: "object",
         properties: {
           path: { type: "string", description: "Exact Memory path returned for this page's Goals or Plan." },
+          reviewed_lines: {
+            type: "array", maxItems: 50, items: { type: "string", minLength: 1, maxLength: 200_000 },
+            description: "Only for intentional exceptions after a partial amount warning. Quote each complete unchanged line that must keep its amount. Use additional_edits for stale references.",
+          },
           find: { type: "string", description: "One exact passage from the current file." },
           replace: { type: "string" },
           additional_edits: {
             type: "array", maxItems: maxAdditionalEdits,
-            description: "Other disjoint edits to the same file in the same save, such as existing status, date and changelog fields. Match the text from before any edits.",
+            description: "Disjoint edits to the same original file. Append dated Changelog entries. A dated line replacing another during a work update is added after it.",
             items: {
               type: "object", properties: { find: { type: "string" }, replace: { type: "string" } },
               required: ["find", "replace"], additionalProperties: false,

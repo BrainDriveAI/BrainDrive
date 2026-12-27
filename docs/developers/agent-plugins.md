@@ -39,6 +39,14 @@ Because the format is open and client-neutral, compatible plugins can run across
 
 The [Expert package adapter](../../builds/typescript/memory/expert-package.ts) handles the Agent Plugins 1.0 manifest, skill and template paths, and ZIP import and export. The host uses the resulting metadata and skill list while the original, editable package stays in Your Memory. In this beta, BrainDrive installs skill-based Experts. Configured MCP tools go through the [tool-source integration](integrations/mcp-and-tools.md) and the host's authorization flow.
 
+## Expert sharing and attribution
+
+Re-export preserves the original creator of an installed or bundled Expert. The creator comes from `plugin.json` (`author.name`). The person maintaining and submitting a version can be someone else. For example, a customized bundled Expert can credit BrainDrive while a community member maintains the changes.
+
+Record the submitting maintainer separately in the forum submission for that version. Leave existing attribution, license and notices intact. This review rule adds no required package field. If the creator and maintainer differ, hold the submission until a moderator checks the source, the right to redistribute the changes and all required notices. Record the decision against that version. The moderator checks the file fingerprint for the reviewed release. A replacement file needs a new check.
+
+A forum post alone does not establish review. The app reports the source the owner selected and cannot verify the origin of a local ZIP. See the [web client guidance](../../builds/typescript/client_web/README.md) for current sharing instructions.
+
 ## Why BrainDrive is building on it
 
 BrainDrive is built on the **[Personal AI Architecture (PAA)](https://github.com/Personal-AI-Architecture/the-architecture)** so every individual can own, control, and build on their AI system without lock-in. We chose Agent Plugins 1.0 instead of inventing a BrainDrive-only plugin format for four reasons:
