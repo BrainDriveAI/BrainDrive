@@ -540,11 +540,19 @@ export async function savePreferences(
   }
 }
 
-export function buildBootstrapPrompt(today = formatCalendarDate()): string {
+export function buildBootstrapPrompt(today = formatCalendarDate(), deferredReader?: string): string {
+  const entry = deferredReader
+    ? [
+        `This page's instruction reader is deferred. On each new user message, first call tool_discover with ${JSON.stringify({ name: deferredReader })}, then call ${deferredReader} for root AGENT.md, current instructions and skill inventory.`,
+        "Never rely on earlier turns for these. If the read fails, tell the owner. Load other missing tools by exact name before calling them.",
+      ]
+    : [
+        "For each new user message on an Expert page, call memory_read_expert_context first, including on follow-ups. Read root AGENT.md and this turn's instructions and skill inventory. Never rely on earlier turns for these. If the read fails, tell the owner.",
+        "For any missing tool, load it with tool_discover using its exact name, then call it in this turn. Use memory_read for root AGENT.md when no scoped context tool offers it.",
+      ];
   return [
     `Today's date is ${today}.`,
-    "Before replying, read the root AGENT.md through a scoped context tool when available. On an Expert page, load the installed Expert's instructions in that same read. Reuse the results for the turn.",
-    "Use memory_read for root AGENT.md when no scoped context tool offers it.",
+    ...entry,
     "Owner overlays do not override safety, Preservation Rules, authorization, secret handling, runtime validation, or explicit owner data.",
     "",
   ].join("\n");

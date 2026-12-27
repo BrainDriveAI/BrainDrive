@@ -293,6 +293,11 @@ test("starts the Create interview from the first typed request", async ({ page, 
   await expect(creator.getByRole("textbox", { name: "Your answer" })).toBeVisible();
   await creator.getByText("Previous answers", { exact: true }).click();
   await expect(creator.getByText(request, { exact: true })).toBeVisible();
+  await creator.getByRole("textbox", { name: "Your answer" }).fill("Draft it now.");
+  await creator.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(creator.getByText("Choose Draft Expert to review your plan.", { exact: true })).toBeVisible();
+  await expect(creator.getByRole("button", { name: "Save Expert" })).toHaveCount(0);
+  await expect(creator.getByRole("button", { name: "Draft Expert", exact: true })).toBeEnabled();
 });
 
 test("keeps unfinished Create an Expert interviews on their own pages", async ({ page, isMobile }) => {
@@ -726,12 +731,15 @@ test("reveals the initial Expert save at the bottom of a long creation chat", as
   await creator.getByRole("button", { name: "Draft Expert", exact: true }).click();
   const review = creator.getByRole("region", { name: "Review Expert draft" });
   await expect(review.getByRole("textbox", { name: "Expert name" })).toHaveValue("Balcony Herbs");
+  const openingQuestion = "Which herbs would you like to grow?";
+  await expect(review.getByRole("textbox", { name: "First question" })).toHaveValue(openingQuestion);
   await expect(review.getByRole("textbox", { name: "Instructions", exact: true })).toHaveValue(/Use the reported hours of direct sun/u);
   await expect(review.getByText("This Expert can work from its instructions alone. After saving, you can add a skill in Page Settings.", { exact: true })).toBeVisible();
   await expect(review.getByRole("textbox", { name: "Skill name", includeHidden: true })).toHaveCount(0);
   await review.getByRole("button", { name: "Save Expert", exact: true }).click();
 
   await expect(page.getByLabel("Current place")).toHaveText("Balcony Herbs");
+  await expect(page.getByRole("article", { name: "Expert opening question" })).toHaveText(openingQuestion);
   const saved = page.getByRole("heading", { name: "Your Expert is saved.", exact: true });
   await expect(saved).toBeInViewport({ ratio: 1 });
   await expect(saved).toHaveCount(1);
@@ -941,6 +949,15 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await page.getByRole("button", { name: "Save as a plugin" }).click();
   const download = await downloadEvent;
   const artifact = await download.path();
+  const expertsUrl = "https://community.braindrive.ai/c/experts/37";
+  await expect(share.getByRole("status")).toHaveText(
+    "Your plugin is saved on your computer. Share what it does in Expert Requests and keep the file local for now.",
+  );
+  await expect(share.getByRole("link", { name: "Expert Requests" })).toHaveAttribute("href", "https://community.braindrive.ai/t/389");
+  await expect(share.getByRole("link", { name: "Share on the forum" })).toHaveAttribute("href", expertsUrl);
+  await expect(share.getByText(expertsUrl, { exact: true })).toHaveCSS("user-select", "all");
+  await expect(share.getByText("https://community.braindrive.ai/t/389", { exact: true })).toBeVisible();
+  await expect(share.getByText(/Attach the downloaded plugin/)).toHaveCount(0);
 
   await visit("Your Files");
   const workshopNotes = page.getByRole("button", { name: "Workshop Notes", exact: true });
@@ -954,6 +971,14 @@ test("creates, revises, uses, and shares an Expert with task skills", async ({ p
   await visit("Settings");
   await expect(page.getByText("This page has no Expert yet.")).toBeVisible();
   await page.getByRole("button", { name: "Install an Expert" }).click();
+  const browse = page.getByRole("link", { name: "Browse the forum" });
+  await expect(browse).toHaveAttribute("href", expertsUrl);
+  await expect(browse).toHaveAttribute("rel", "noreferrer");
+  await browse.evaluate((link) => link.addEventListener("click", (event) => event.preventDefault(), { once: true }));
+  await browse.click();
+  await expect(page.getByText(expertsUrl, { exact: true })).toHaveCSS("user-select", "all");
+  await expect(page.getByText(/Only install plugin files from a source you trust/)).toBeVisible();
+  await expect(page.getByText(/including an AI review/)).toHaveCount(0);
   await page.getByRole("button", { name: "Install from somewhere else", exact: true }).click();
   await page.getByLabel("I understand. Install at my own risk.").check();
   const chooser = page.waitForEvent("filechooser");

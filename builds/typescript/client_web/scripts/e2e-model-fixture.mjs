@@ -61,7 +61,7 @@ function replyTo(messages, tools) {
     const result = messages.slice(lastUser + 1).find((message) => message.tool_call_id === "fixture-builder-context");
     if (!result) {
       const names = tools?.map((tool) => tool.function.name).sort() ?? [];
-      if (names.join(",") !== "expert_builder_context,expert_save_draft") {
+      if (names.join(",") !== "expert_builder_context") {
         return { role: "assistant", content: "The builder received tools outside its creation scope." };
       }
       const builder = tools?.find((tool) => tool.function.name === "expert_builder_context");
@@ -72,6 +72,13 @@ function replyTo(messages, tools) {
     }
     if (JSON.parse(result.content).status !== "ok") return { role: "assistant", content: "Builder context was unavailable." };
     return { role: "assistant", content: "What should each plan include?" };
+  }
+  if (prompt === "Draft it now.") {
+    const builder = tools?.find((tool) => tool.function.name === "expert_builder_context");
+    if (tools?.length !== 1 || !builder?.function.description.includes("Current interface step: shape. Submitted action: continue.")) {
+      return { role: "assistant", content: "Unexpected tools during the interview." };
+    }
+    return { role: "assistant", content: "Choose Draft Expert to review your plan." };
   }
   if (prompt === "Help me organize inventory photos.") {
     const earlierDraft = messages.some((message) =>
@@ -117,12 +124,18 @@ function replyTo(messages, tools) {
   }
   if (prompt === "Please draft my Expert now." && messages.some((message) =>
     message.role === "user" && message.content === balconyPrompt)) {
-    const callId = "fixture-balcony-draft";
-    if (messages.slice(lastUser + 1).some((message) => message.tool_call_id === callId)) {
+    const turn = messages.slice(lastUser + 1);
+    const missing = turn.find((message) => message.tool_call_id === "fixture-balcony-missing-opener");
+    if (turn.some((message) => message.tool_call_id === "fixture-balcony-draft")) {
       return { role: "assistant", content: "Your balcony draft was reviewed." };
     }
-    return toolCall(callId, "expert_save_draft", {
+    // Omit the opener once. Only correct the draft when the tool explains what is missing.
+    if (missing && !JSON.parse(missing.content).output?.message?.includes("opening_question")) {
+      return { role: "assistant", content: "The missing question was not identified." };
+    }
+    return toolCall(missing ? "fixture-balcony-draft" : "fixture-balcony-missing-opener", "expert_save_draft", {
       name: "Balcony Herbs",
+      ...(missing ? { opening_question: "Which herbs would you like to grow?" } : {}),
       description: "Plan two herb pots for a small balcony.",
       instructions: "Help the owner choose herbs for two pots within the $35 budget. Use the reported hours of direct sun.",
       skills: [],

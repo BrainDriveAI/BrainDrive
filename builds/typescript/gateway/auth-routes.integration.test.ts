@@ -1327,7 +1327,7 @@ describe("gateway auth route integration", { concurrent: false }, () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(buildBootstrapPromptConfigMock).toHaveBeenCalledWith(expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u));
+    expect(buildBootstrapPromptConfigMock).toHaveBeenCalledWith(expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u), undefined);
     expect(providerRequestBody).not.toBeNull();
     const capturedProviderRequestBody = providerRequestBody as unknown as ProviderRequestBody;
     expect(capturedProviderRequestBody.messages?.[0]).toMatchObject({

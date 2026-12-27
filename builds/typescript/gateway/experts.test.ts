@@ -8,11 +8,13 @@ import { promisify } from "node:util";
 import Fastify from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createLocalPaaAuthService } from "../auth/policy.js";
 import { buildBootstrapPrompt } from "../config.js";
 import { estimateContextOverhead, estimateMessagesTokens } from "../context-budget.js";
 import type { AuthContext, GatewayMessage, PaaAuthContext } from "../contracts.js";
 import { ToolExecutor } from "../engine/tool-executor.js";
 import { commitMemoryChange, ensureGitReady, historyForPath } from "../git.js";
+import { configureAuditFileSink, disableAuditFileSink } from "../logger.js";
 import { EXPERT_WELCOME_EXTENSION, newExpertFiles, readExpertArchive, writeExpertArchive } from "../memory/expert-package.js";
 import { DEFAULT_EXPERTS, EXPERT_PAGE_GUIDANCE_PATH, EXPERT_SETUP_PATH, EXPERT_SKILL_GUIDANCE_PATH, EXPERT_SOURCE_GUIDANCE_PATH, provisionDefaultExperts, readExpertSetup, requireExpertSetup } from "../memory/expert-setup.js";
 import { MarkdownConversationStore } from "../memory/conversation-store-markdown.js";
@@ -23,7 +25,7 @@ import { readYourPages, refreshYourPages } from "../memory/your-pages.js";
 import { createExpertContextTool, createExpertSkillSaveTool, createExpertSkillTool } from "../memory-tools/expert-skill.js";
 import { createExpertBuilderContextTool } from "../memory-tools/expert-builder-context.js";
 import { GatewayConversationService } from "./conversations.js";
-import { expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
+import { expertBuilderTools, expertDraftTool, expertFileRestoreTool, expertInstructionChangeTool, registerExpertRoutes } from "./expert-routes.js";
 import { GatewayExpertService, loadBundledExperts, prepareRestoredExperts } from "./experts.js";
 import { GatewayProjectService, projectFileRevision } from "./projects.js";
 
@@ -331,6 +333,7 @@ describe("Phase 1 Expert package workflow", () => {
     const tool = expertDraftTool(experts, blank.id);
     const draft = {
       name: "Puzzle Swap", description: "Organize a neighborhood exchange.", instructions: "Keep owners’ contact details private.",
+      opening_question: "Which puzzle would you like to trade?",
       skills: [
         { name: "Match Puzzles", description: "Use when someone requests a swap.", instructions: "Compare the exchange list with each request." },
         { name: "Write Swap Summary", description: "Use when the owner asks for an exchange summary.", instructions: "List completed and open swaps separately." },
@@ -368,12 +371,83 @@ describe("Phase 1 Expert package workflow", () => {
     expect(archive.files.find((file) => file.path === archive.instructions_path)?.content).toContain(draft.instructions);
   });
 
+  it("requires the guided draft to supply an opening question before review or save", async () => {
+    const blank = await projects.createBlankExpertPage();
+    const tool = expertDraftTool(experts, blank.id);
+    const auth = { permissions: { administration: true, memory_access: true } } as AuthContext;
+    const draft = {
+      name: "Garden Planner", description: "Plan a container garden.",
+      instructions: "Start with the available space.", skills: [],
+    };
+    for (const input of [draft, { ...draft, opening_question: "" }, { ...draft, opening_question: "   " }]) {
+      await expect(tool.approvalSummary!(input)).rejects.toThrow("opening_question");
+      await expect(tool.execute({ memoryRoot, auth, correlationId: "missing-opener" }, input)).rejects.toThrow("opening_question");
+    }
+    expect((await projects.getProject(blank.id))?.expert_instance_id).toBeNull();
+    expect(await projects.listProjectFiles(blank.id)).toEqual({ files: [] });
+    expect(tool.inputSchema).toMatchObject({
+      required: expect.arrayContaining(["opening_question"]),
+      properties: { opening_question: { minLength: 1, maxLength: 240 } },
+    });
+  });
+
+  it("keeps the default question for manual drafts and honors an explicit owner choice", async () => {
+    const { id } = await projects.createBlankExpertPage();
+    const draft = { name: "Garden Planner", description: "Plan a garden.", instructions: "Start with the space." };
+    const app = Fastify();
+    app.addHook("onRequest", async (request) => {
+      request.authContext = { permissions: { administration: true, memory_access: true, approval_authority: true } } as AuthContext;
+    });
+    try {
+      await registerExpertRoutes(app, { experts, projects, conversations: new GatewayConversationService(new MarkdownConversationStore(memoryRoot)) });
+      const review = async (opening_question?: string) => {
+        const response = await app.inject({
+          method: "POST", url: `/pages/${id}/create-review`, payload: { ...draft, opening_question },
+        });
+        expect(response.statusCode).toBe(200);
+        return response.json();
+      };
+      const fallback = "What would you like help with first?";
+      expect((await review()).opening_question).toBe(fallback);
+      expect((await review("   ")).opening_question).toBe(fallback);
+      const question = "Which space should we plant first?";
+      const edited = await review(question);
+      expect(edited.opening_question).toBe(question);
+      const saved = await app.inject({
+        method: "POST", url: `/pages/${id}/create`,
+        payload: { ...draft, opening_question: question, review_token: edited.review_token },
+      });
+      expect(saved.statusCode).toBe(201);
+      expect((await experts.chatContext(id)).openingQuestion).toBe(question);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("asks the draft author to count independent answers before proposing an opener", async () => {
+    const bundled = (await loadBundledExperts(path.resolve(".")))!;
+    await experts.provisionBundled(bundled, false);
+    const guidance = await experts.starterGuidance();
+    expect(guidance).toMatch(/continue.*Draft Expert.*draft in chat/i);
+    expect(guidance).toMatch(/opening_question.*main outcome.*first input/i);
+    expect(guidance).toMatch(/opening_question.*rewrite it for this job/i);
+    expect(guidance).toMatch(/opening_question.*independent answers.*question mark/i);
+    expect(guidance).toMatch(/opening_question.*wait for the owner’s reply/i);
+    const blank = await projects.createBlankExpertPage();
+    expect(expertDraftTool(experts, blank.id).inputSchema).toMatchObject({
+      properties: {
+        opening_question: { description: expect.stringMatching(/one fact or decision.*second answer/i) },
+      },
+    });
+  });
+
   it("reviews, saves and exports a utility Expert with only its main skill", async () => {
     const blank = await projects.createBlankExpertPage();
     const tool = expertDraftTool(experts, blank.id);
     const draft = {
       name: "Desk Reset", description: "Make a short desk cleanup checklist.",
       instructions: "Ask which work surface to clean, then return three steps.",
+      opening_question: "Which surface should we start with, the desk or the side table?",
       skills: [],
       first_task: {
         message: "My desk has test-example pens and books.",
@@ -382,6 +456,8 @@ describe("Phase 1 Expert package workflow", () => {
     };
     const summary = JSON.parse(await tool.approvalSummary!(draft));
     expect(summary.first_task).toEqual(draft.first_task);
+    expect(summary.opening_question).toBe(draft.opening_question);
+    expect(summary.editable.opening_question).toBe(draft.opening_question);
     expect(summary.files).toContainEqual(expect.objectContaining({ content: expect.stringContaining(draft.instructions) }));
     const auth = { permissions: { administration: true, memory_access: true } } as AuthContext;
     await expect(tool.execute({ memoryRoot, auth, correlationId: "utility-save" }, draft))
@@ -391,6 +467,8 @@ describe("Phase 1 Expert package workflow", () => {
     expect(await readFile(path.join(memoryRoot, "documents", blank.id, "journal.md"), "utf8")).not.toContain("First save");
     const { archive } = await experts.reviewExport(blank.id);
     const exported = await readExpertArchive(archive);
+    expect((await experts.chatContext(blank.id)).openingQuestion).toBe(draft.opening_question);
+    expect(exported.metadata.welcome?.opening_question).toBe(draft.opening_question);
     expect(exported.files.map(({ path }) => path)).toEqual(["LICENSE", "plugin.json", "skills/desk-reset/SKILL.md"]);
     expect(exported.files.every(({ content }) => !content.includes("test-example pens"))).toBe(true);
     expect(exported.files.find(({ path }) => path === exported.instructions_path)?.content).toContain(draft.instructions);
@@ -401,6 +479,7 @@ describe("Phase 1 Expert package workflow", () => {
     const tool = expertDraftTool(experts, blank.id);
     const draft = {
       name: "Puzzle Swap", description: "Organize exchanges.", instructions: "Keep contact details private.",
+      opening_question: "Which puzzle would you like to trade?",
       work: { goal: "Exchange puzzles fairly.", first_step: "List the available puzzles.", journal: "The schedule is undecided." },
     };
     const skill = { name: "Match Puzzles", description: "Use for new swaps.", instructions: "Match requests to the exchange list." };
@@ -417,6 +496,7 @@ describe("Phase 1 Expert package workflow", () => {
     const credential = "sk-" + "SyntheticCredential".repeat(2);
     const draft = {
       name: "Notes", description: "Summarize notes.", instructions: "Retain the decisions.",
+      opening_question: "Which notes should I summarize?",
       skills: [{ name: "Review notes", description: "Review one note.", instructions: [
         "Call memory_write with the result.", "Save to /home/sample/workspace/note.md.",
         "Private note: synthetic detail.", `API key: ${credential}`,
@@ -518,6 +598,28 @@ describe("Phase 1 Expert package workflow", () => {
     await expect(readFile(path.join(memoryRoot, "documents", target.id, "spec.md"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     await expect(readFile(path.join(memoryRoot, "documents", target.id, "scorecard.md"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     expect((await experts.settings(target.id)).files.some((item) => item.path.endsWith("references/practice-checks.md"))).toBe(true);
+  });
+
+  it("keeps guided Continue in the interview until the owner submits a draft or revision action", async () => {
+    const page = await projects.createBlankExpertPage();
+    const tools = (context?: unknown) => expertBuilderTools(experts, page.id, async () => [], context);
+    for (const context of [
+      { stage: "describe", action: "continue", available_actions: ["continue", "add_source"] },
+      { stage: "shape", action: "continue", available_actions: ["continue", "draft"] },
+      { stage: "shape", action: "draft" },
+    ]) {
+      expect(tools(context).map((tool) => tool.name)).toEqual(["expert_builder_context"]);
+    }
+    for (const context of [
+      { stage: "shape", action: "draft", available_actions: ["continue", "draft"] },
+      { stage: "review", action: "revise", available_actions: ["revise"] },
+      undefined,
+    ]) {
+      expect(tools(context)).toMatchObject([
+        { name: "expert_builder_context" },
+        { name: "expert_save_draft", requiresApproval: true, approvalPolicy: "always" },
+      ]);
+    }
   });
 
   it("provides existing Expert names and bounded working preferences without reading other Memory", async () => {
@@ -771,7 +873,7 @@ describe("Phase 1 Expert package workflow", () => {
       return experts.install(pageId, archive, "forum", review.review_token);
     };
     const installed = await install(page.id, "planner", ["weekly-review", "choose-priorities"]);
-    await install(otherPage.id, "other-planner", ["monthly-review"]);
+    await install(otherPage.id, "other-planner", ["monthly-review", "weekly-review"]);
 
     const tool = createExpertSkillTool(() => experts.settings(page.id));
     const auth = { permissions: { tool_access: true, memory_access: true } } as AuthContext;
@@ -786,9 +888,18 @@ describe("Phase 1 Expert package workflow", () => {
     } });
     const settings = await experts.settings(page.id);
     const availableSkills = settings.skills.filter(({ path }) => path !== settings.instructions_path).map(({ name }) => name);
-    for (const name of ["monthly-review", "planner", "missing-skill"]) {
+    for (const name of ["Weekly Review.", "weekly_review", "Weekly   Review", "Weekly — Review"]) {
+      expect(await resolve(name)).toEqual(await resolve("weekly-review"));
+    }
+    for (const name of ["monthly-review", "planner", "missing-skill", "weekly", "weekly-review-extra", "weekly/review", "!!!"]) {
       expect(await resolve(name)).toEqual({ status: "ok", output: { status: "unavailable", name, available_skills: availableSkills } });
     }
+    // An old chat can still mention this name after the owner removes it.
+    const current = await experts.editorSettings(page.id);
+    await experts.removeSkill(page.id, "weekly-review", current.package_revision);
+    expect(await resolve("Weekly Review")).toMatchObject({ status: "ok", output: {
+      status: "unavailable", available_skills: ["choose-priorities"],
+    } });
     expect(executor.listTools({ ...auth, permissions: { ...auth.permissions, memory_access: false } })).toEqual([]);
     expect(await executor.execute(auth, { ...context, paaAuthContext: undefined }, tool.name, { name: "weekly-review" }))
       .toMatchObject({ status: "error", output: { code: "auth_unavailable" } });
@@ -972,6 +1083,81 @@ describe("Phase 1 Expert package workflow", () => {
     expect((await historyForPath(memoryRoot, starter))[0]?.message).toBe("Record previous Starter");
   });
 
+  it("delivers Finance balance and correction checks to new pages while retaining reviewed owner instructions", async () => {
+    const bundled = (await loadBundledExperts(path.resolve(".")))!;
+    await experts.provisionBundled(bundled, true);
+    const { page_id: id } = (await readExpertSetup(memoryRoot))!.defaults.finance;
+    const { file } = await experts.chatContext(id);
+    expect(file.content).toContain("A paycheck deposit increases savings");
+    expect(file.content).toContain("Check every active section of both Goals and Plan");
+    expect(file.content).toContain("Read both saved files again");
+
+    const settings = await experts.editorSettings(id);
+    const custom = { ...file, content: file.content + "\nUse the owner's preferred currency.\n" };
+    const { review_token } = await experts.reviewInstructionEdit(id, settings.instructions_revision, custom);
+    await experts.saveFile(id, custom.path, custom.content, review_token);
+    await experts.provisionBundled(bundled, false);
+    expect((await experts.chatContext(id)).file).toEqual(custom);
+  });
+
+  it("rereads corrected Finance milestones in the same turn without changing the starting snapshot", async ({ onTestFinished }) => {
+    configureAuditFileSink(memoryRoot);
+    onTestFinished(() => disableAuditFileSink());
+    const bundled = (await loadBundledExperts(path.resolve(".")))!;
+    await experts.provisionBundled(bundled, true);
+    const { page_id: id } = (await readExpertSetup(memoryRoot))!.defaults.finance;
+    const auth = { permissions: { memory_access: true } } as AuthContext;
+    const authService = createLocalPaaAuthService(() => ({
+      actor_id: "owner", actor_type: "owner", created_at: new Date().toISOString(),
+    }), memoryRoot);
+    const paaAuthContext = await authService.authenticate({ authentication_id: "fixture", correlation_id: "finance-correction" });
+    const context = { memoryRoot, auth, authService, paaAuthContext, correlationId: "finance-correction" };
+    const reader = createExpertContextTool(id, await experts.chatContext(id), () => experts.sharedGuidance());
+    const { pageWorkTools } = await import("../memory-tools/file-ops/page-work.js");
+    const tools = pageWorkTools();
+    const original = "$120 saved toward $600.";
+    const action = "Add $40 from pay to reach $160.";
+    const history = "## Changelog\n\n- Original goal was $600.";
+    const firstPlan = tools.find((tool) => tool.name === "memory_save_first_plan")!;
+    await firstPlan.execute(context, {
+      page_id: id, starting_point: original, first_action: action,
+      goals_edits: [{ find: "**Status:** Not started", replace: `**Status:** Active\n\n${original}` }],
+      plan_edits: [
+        { find: "**Status:** Not started", replace: `**Status:** Active\n\n${action}` },
+        { find: "## Destination", replace: "## Destination\n\nReach $600 in 12 deposits." },
+        { find: "## Evidence and checkpoint", replace: "## Evidence and checkpoint\n\nReview at $600." },
+        { find: "## Changelog", replace: history },
+      ],
+    });
+    const include = ["goals", "plan"];
+    await expect(reader.execute(context, { include })).resolves.toMatchObject({
+      files: [{ content: expect.stringContaining(original) }, { content: expect.stringContaining("Review at $600.") }],
+    });
+
+    const update = tools.find((tool) => tool.name === "memory_update_page_work")!;
+    const correction = { change: "Start at $160 toward $720.", reason: "Owner corrected both amounts." };
+    await update.execute(context, {
+      path: `documents/${id}/goals.md`, find: original, replace: correction.change, ...correction,
+    });
+    await update.execute(context, {
+      path: `documents/${id}/plan.md`, find: action, replace: "Add $40 from pay to reach $200.", ...correction,
+      additional_edits: [
+        { find: "Reach $600 in 12 deposits.", replace: "Reach $720 in 14 deposits." },
+        { find: "Review at $600.", replace: "Review at $720." },
+      ],
+    });
+    const result = await reader.execute(context, { include }) as { files: { content: string }[] };
+    expect(result.files[0]!.content).toContain(correction.change);
+    const plan = result.files[1]!.content;
+    expect(plan).toContain("Add $40 from pay to reach $200.");
+    expect(plan).toContain("Reach $720 in 14 deposits.");
+    expect(plan).toContain("Review at $720.");
+    expect(plan.split("## Changelog")[0]).not.toContain("$600");
+    expect(plan).toContain(history);
+    const journal = await readFile(path.join(memoryRoot, "documents", id, "journal.md"), "utf8");
+    expect(journal).toContain(`- Entry: ${original}\n- First action: ${action}`);
+  });
+
   it("adds bundled welcomes to existing pages while preserving the owner's files and welcome choices", async () => {
     const bundled = (await loadBundledExperts(path.resolve(".")))!;
     await experts.provisionBundled(bundles, true);
@@ -1046,7 +1232,8 @@ describe("Phase 1 Expert package workflow", () => {
       let resultBudget = 0;
       const tool = createExpertContextTool(id, snapshot, (compact) => experts.sharedGuidance(compact),
         { resultBudget: () => resultBudget, readPageWorkSection: (heading) => experts.pageWorkGuidance(heading) });
-      const executor = new ToolExecutor([tool], { alwaysSend: [tool.name] });
+      const resolver = createExpertSkillTool(() => experts.settings(id));
+      const executor = new ToolExecutor([tool, resolver], { alwaysSend: [tool.name, resolver.name] });
       const beforeTool = estimateMessagesTokens(messages) + estimateContextOverhead(executor.listTools(auth));
       const reservedForToolCall = 768;
       resultBudget = promptBudget - beforeTool - reservedForToolCall;
@@ -1128,9 +1315,33 @@ describe("Phase 1 Expert package workflow", () => {
     await writeFile(journalFile, template + "\n## 2026-12-06 - Malformed entry\n");
     expect(await executor.execute(auth, context, tool.name, { include: ["recent_journal"] }))
       .toMatchObject({ status: "ok", output: { files: [{ kind: "recent_journal", path: journalPath, journal_status: "needs_repair" }] } });
-    expect(await executor.execute(auth, context, "tool_discover", { query: "expert_skill" }))
-      .toMatchObject({ status: "ok", output: { matches: [{ name: extra.name, authorization: "available" }] } });
-    expect(await executor.execute(auth, context, "tool_discover", { name: extra.name }))
+    expect(await executor.execute(auth, { ...context, paaAuthContext: revoked }, "tool_discover", { name: extra.name }))
+      .toMatchObject({ status: "denied", output: { code: "not_permitted" } });
+    expect(executor.getTool(extra.name)).toBeUndefined();
+    const restricted = { ...auth, permissions: { ...auth.permissions, memory_access: false } };
+    const denied = await executor.execute(restricted, { ...context, auth: restricted }, "tool_discover", { query: "not a tool name" });
+    expect(denied).toMatchObject({ status: "ok", output: {
+      matches: [], alternatives: [{ name: extra.name, authorization: "not_permitted" }],
+    } });
+    const miss = await executor.execute(auth, context, "tool_discover", { query: "not a tool name" });
+    expect(miss).toMatchObject({ status: "ok", output: {
+      matches: [], alternatives: [{ name: extra.name, authorization: "available" }],
+    } });
+    expect(executor.getTool(extra.name)).toBeUndefined();
+    const query = { query: "expert_skill" };
+    const blocked = await executor.execute(restricted, { ...context, auth: restricted }, "tool_discover", query);
+    expect(blocked).toMatchObject({ status: "ok", output: { matches: [{ name: extra.name, authorization: "not_permitted" }] } });
+    expect(blocked.output).not.toHaveProperty("matches.0.load");
+    const search = await executor.execute(auth, context, "tool_discover", query);
+    expect(search).toMatchObject({ status: "ok", output: {
+      matches: [{ name: extra.name, authorization: "available", load: { name: extra.name } }],
+    } });
+    expect(executor.getTool(extra.name)).toBeUndefined();
+    const { load } = (search.output as { matches: [{ load: { name: string } }] }).matches[0];
+    expect(await executor.execute(auth, { ...context, paaAuthContext: revoked }, "tool_discover", load))
+      .toMatchObject({ status: "denied" });
+    expect(executor.getTool(extra.name)).toBeUndefined();
+    expect(await executor.execute(auth, context, "tool_discover", load))
       .toEqual({ status: "ok", output: { name: extra.name, status: "loaded" } });
     expect(executor.listTools(auth).map(({ name }) => name)).toEqual([tool.name, extra.name, "tool_discover"]);
   });

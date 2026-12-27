@@ -3,6 +3,8 @@ import { z } from "zod";
 
 import { CLIENT_TIME_ZONE_HEADER, formatCalendarDate } from "../calendar-date.js";
 import type { ToolDefinition } from "../contracts.js";
+import { expertCreationContext } from "../expert-creation-context.js";
+import { createExpertBuilderContextTool } from "../memory-tools/expert-builder-context.js";
 import { authorize, authorizeApprovalDecision } from "../auth/authorize.js";
 import { expertPackageResponse, EXPERT_ARCHIVE_LIMIT, ExpertPackageError } from "../memory/expert-package.js";
 import { ExpertPortabilityError, inspectExpertFiles, redactExpertReviewFiles } from "../memory/expert-portability.js";
@@ -25,8 +27,9 @@ const documentDrafts = z.array(z.object({
 }).strict()).max(8).optional();
 const workLine = z.string().trim().min(1).max(2000).regex(/^[^\x00-\x1f\x7f]+$/u);
 const skillDraft = createRequest.extend({ instructions: z.string().trim().min(1).max(12000) }).strict();
+const openingQuestion = z.string().trim().max(240).regex(/^[^\x00-\x1f\x7f]*$/u);
 const draftRequest = createRequest.extend({
-  opening_question: z.string().trim().max(240).regex(/^[^\x00-\x1f\x7f]*$/u).optional(),
+  opening_question: openingQuestion.min(1),
   skills: z.array(skillDraft),
   templates: documentDrafts,
   references: documentDrafts,
@@ -51,6 +54,21 @@ const archiveOptions = { bodyLimit: encodedLimit + 1024 };
 const exportText = z.string().trim().max(120).regex(/^[^\x00-\x1f\x7f]*$/u);
 const exportOptions = z.object({ creator: exportText.optional(), license: exportText.min(1).nullable().optional() }).strict();
 
+export function expertBuilderTools(
+  experts: GatewayExpertService,
+  pageId: string,
+  listExpertNames: () => Promise<string[]>,
+  clientContext?: unknown,
+): ToolDefinition[] {
+  const creation = expertCreationContext.safeParse(clientContext).data;
+  const context = createExpertBuilderContextTool(listExpertNames, creation);
+  // Clients without the guided form can still request a draft in conversation.
+  if (clientContext === undefined || creation?.action === "draft" || creation?.action === "revise") {
+    return [context, expertDraftTool(experts, pageId)];
+  }
+  return [context];
+}
+
 export function expertDraftTool(experts: GatewayExpertService, pageId: string): ToolDefinition {
   return {
     name: "expert_save_draft",
@@ -64,8 +82,8 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
         name: { type: "string", maxLength: 120 },
         description: { type: "string", maxLength: 1024 },
         opening_question: {
-          type: "string", maxLength: 240,
-          description: "One plain-language first question from the Expert to the owner. Ask for the first useful input. Use only shareable, generic wording without private details.",
+          type: "string", minLength: 1, maxLength: 240,
+          description: "Ask for one fact or decision specific to the Expert’s job. Name the task in plain language. Start with the main outcome unless the owner chose a different first input. Remove any part that needs a second answer. Omit private details.",
         },
         instructions: {
           type: "string",
@@ -126,12 +144,18 @@ export function expertDraftTool(experts: GatewayExpertService, pageId: string): 
           additionalProperties: false,
         },
       },
-      required: ["name", "description", "instructions", "skills"],
+      required: ["name", "description", "instructions", "opening_question", "skills"],
       additionalProperties: false,
     },
     approvalSummary: async (input) => {
       const parsed = draftRequest.safeParse(input);
-      if (!parsed.success) throw new ToolExecutionFailure("invalid_input", "Include the Expert’s name, description, instructions, and a list of any extra skills.");
+      if (!parsed.success) {
+        if (parsed.error.issues.some((issue) => issue.path[0] === "opening_question")) {
+          throw new ToolExecutionFailure("invalid_input",
+            "Resubmit the complete draft with opening_question. Ask for one input specific to the Expert’s job in a single line of 1–240 characters.");
+        }
+        throw new ToolExecutionFailure("invalid_input", "Include the Expert’s name, description, instructions, and a list of any extra skills.");
+      }
       const draft = parsed.data;
       try {
         await experts.requireBlankPage(pageId);
@@ -304,7 +328,10 @@ export async function registerExpertRoutes(
 
   app.post("/pages", async (_request, reply) => reply.code(201).send(await projects.createBlankExpertPage()));
 
-  const manualDraft = draftRequest.extend({ skills: z.array(skillDraft).optional() });
+  const manualDraft = draftRequest.extend({
+    opening_question: openingQuestion.optional(),
+    skills: z.array(skillDraft).optional(),
+  });
   app.post("/pages/:id/create-review", async (request) => {
     const { id } = pageParams.parse(request.params);
     const draft = manualDraft.parse(request.body);

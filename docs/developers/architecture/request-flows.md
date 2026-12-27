@@ -18,6 +18,10 @@ BrainDrive does not have one universal request flow. The route, authentication m
 6. `ToolExecutor` invokes an in-process or configured MCP-backed tool. MCP clients use Streamable HTTP and forward the derived request context to a declared server.
 7. The gateway records tool messages and assistant text in the conversation repository and formats client SSE events.
 
+A recoverable tool failure can include structured `details` in its result. The executor passes these to the model separately from the operational error message. The conversation can retain those details. For example, Memory can identify missed amount references from the current turn’s authorized read. See [Memory and secrets](memory-and-secrets.md) for the limits.
+
+When a tool is deferred, the model can search with `tool_discover`. For a permitted match, the model can send the returned `load` object to `tool_discover` to obtain the definition for this turn. Calling the tool is a separate step. Auth checks permission again at execution, so revoking access after discovery still takes effect. See [discovery and execution](../integrations/mcp-and-tools.md#discovery-and-execution).
+
 The selected adapter can report a model's context limit before the gateway constructs the budget. The stream distinguishes an unknown budget, a prompt that exceeds a known budget, and a provider connection failure.
 
 Create an Expert displays a turn failure in the interview where the next response would appear and shows the submitted request below it. The client can restore a recorded failure when the draft reopens. **Try Again** uses that request and its failure ID so the Gateway can retry the same turn without duplicating the owner's message.
@@ -49,7 +53,7 @@ For the PAA v1 boundary, the gateway also asks the Auth service to authorize eac
 ### Persistence
 
 - User, assistant, and tool messages are written through `GatewayConversationService` and the configured markdown conversation repository. The repository also stores a review’s tool identity and terminal outcome as conversation metadata for the client’s history view. Review metadata stays outside the messages sent to the model.
-- The first-plan and plan-update tools on the current Expert page share a limit of two consecutive rejected save attempts per turn. The model receives the first tool failure and can correct the edit. The Gateway preserves an unresolved save with the original turn for the client to show again after a restart.
+- The first-plan and Plan update tools share a limit of two consecutive rejected attempts per turn. Goals edits have their own two-attempt limit. A missed passage in each file leaves one opportunity to correct each edit. A Journal append does not reset these limits. The Gateway preserves the outstanding edits with the original turn so the client can show them after a restart.
 - The Gateway determines the [local calendar date](../integrations/gateway.md) from the recorded user message and the client's time zone. The Agent Loop passes that date to in-process tools with the turn context, so an approval delay can advance the saved-at timestamp while the Journal keeps the reporting date.
 - Project association, prompt-audit artifacts, and audit logs can write under the configured memory root when their features are active.
 - Memory tools may write/delete owner memory and create Git commits. Their declarations and auth context determine approval and permission behavior.
