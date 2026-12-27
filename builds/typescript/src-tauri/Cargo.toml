@@ -1,6 +1,6 @@
 [package]
 name = "braindrive-desktop"
-version = "26.12.21"
+version = "26.12.27"
 description = "BrainDrive native desktop shell"
 authors = ["BrainDrive"]
 edition = "2021"

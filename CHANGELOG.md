@@ -1,3 +1,18 @@
+## [26.12.27] - 2026-12-27
+
+BrainDrive Beta.
+
+### Changed
+
+- Both forum links open the Experts category and show a copyable address if the browser cannot open it. After export, BrainDrive asks you to describe your Expert in Expert Requests and keep the file on your computer.
+- Guided Expert interviews let you keep answering questions until you choose to review a draft. Drafts now include an opening question specific to the Expert's job.
+
+### Fixed
+
+- Experts pick up edited instructions during a conversation and can find named skills when tool definitions load on demand.
+- Finance updates check projected balances and flag repeated amounts that may still need correction.
+- Retry Save retains pending corrections. Repeated edits in one request stay in one Journal entry while preserving earlier entries from the same day.
+
 ## [26.12.21] - 2026-12-21
 
 BrainDrive Beta.
