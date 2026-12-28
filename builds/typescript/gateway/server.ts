@@ -324,7 +324,7 @@ type ConnectedPage = {
   tools: readonly ToolDefinition[];
 };
 
-export async function buildServer(rootDir = process.cwd(), connection?: ConnectedPage) {
+export async function buildServer(rootDir = process.cwd(), connections: readonly ConnectedPage[] = []) {
   const isManaged = process.env.BD_DEPLOYMENT_MODE === "managed";
   const installLocation: InstallLocation = isManaged ? "managed" : "local";
   const managedApiBase = process.env.BD_MANAGED_API_BASE?.replace(/\/+$/, "") || "";
@@ -389,13 +389,22 @@ export async function buildServer(rootDir = process.cwd(), connection?: Connecte
   const tools = await discoverTools(rootDir, runtimeConfig.memory_root, runtimeConfig.tool_sources);
 
   auditLog("startup.phase", { phase: "memory" });
-  if (connection && (isManaged || runtimeConfig.auth_mode !== "local" ||
+  if (connections.length && (isManaged || runtimeConfig.auth_mode !== "local" ||
       runtimeConfig.bind_address !== "127.0.0.1")) {
     throw new Error("Page connections require local authentication and loopback binding.");
   }
-  const connectedTools = connection?.tools.map(tool => ({
-    ...tool, requiresApproval: true, approvalPolicy: "always" as const, readOnly: false, userReplacement: true,
-  })) ?? [];
+  const connectedPages = new Map<string, ConnectedPage>();
+  for (const binding of connections) {
+    if (!binding.pageId || !binding.instanceId || connectedPages.has(binding.pageId)) {
+      throw new Error("Each connected page requires a unique binding.");
+    }
+    connectedPages.set(binding.pageId, {
+      ...binding,
+      tools: binding.tools.map(tool => ({
+        ...tool, requiresApproval: true, approvalPolicy: "always", readOnly: false, userReplacement: true,
+      })),
+    });
+  }
   const bundledExperts = await loadBundledExperts(rootDir);
   await ensureMemoryLayout(rootDir, runtimeConfig.memory_root);
   await ensureGitReady(runtimeConfig.memory_root);
@@ -989,12 +998,13 @@ export async function buildServer(rootDir = process.cwd(), connection?: Connecte
       () => conversationRepository.getConversation(conversationId)?.messages ?? []);
     const skillSaveContext = expertContext;
     const skillResolver = createExpertSkillTool(() => scopedExpertId ? experts.settings(scopedExpertId) : Promise.resolve(null));
+    const binding = scopedExpertId ? connectedPages.get(scopedExpertId) : undefined;
     const chatTools = isStarterTurn
       ? expertBuilderTools(experts, activePage.id, listBuilderExperts, body.metadata?.expert_creation)
       : [
           ...tools.filter((tool) => !scopedExpertId || !tool.userReplacement),
-          ...(connection && scopedExpertId === connection.pageId && expertContext?.instanceId === connection.instanceId
-            ? connectedTools : []),
+          ...(binding && expertContext?.instanceId === binding.instanceId
+            ? binding.tools : []),
           ...(contextTool ? [contextTool] : []),
           recallTool,
           ...(scopedExpertId && skillSaveContext && request.paaAuthContext?.actor.type === "owner"

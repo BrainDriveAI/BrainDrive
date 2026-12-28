@@ -19,11 +19,12 @@ export type OwnerAction =
   | { kind: "email"; subject: string; body: string; recipient: string };
 
 export function ownerActions(
-  config: { recipient: string; timezone: string; provider: string },
+  config: { recipient: string; timezone: string; provider: string; calendarVisibility?: "private" | "default" },
   dispatch: (action: OwnerAction) => Promise<void>,
 ): ToolDefinition[] {
   const recipient = z.email().parse(config.recipient);
   const timezone = new Intl.DateTimeFormat("en", { timeZone: config.timezone }).resolvedOptions().timeZone;
+  const visibility = config.calendarVisibility === "default" ? "default visibility" : "private";
   const attempted = new Set<string>();
   function tool(
     name: string, description: string, schema: typeof event | typeof email,
@@ -41,7 +42,7 @@ export function ownerActions(
       approvalSummary(input) {
         const action = validated(input);
         const details = action.kind === "calendar"
-          ? `Create private 30-minute event on primary calendar, no guests: ${action.date} ${action.time} ${timezone} — ${action.title}`
+          ? `Create 30-minute event on primary calendar, ${visibility}, no guests: ${action.date} ${action.time} ${timezone} — ${action.title}`
           : `Send to ${recipient}\nSubject: ${action.subject}\n\n${action.body}`;
         return `Owner connection · ${config.provider}\n${details}`;
       },
@@ -62,7 +63,7 @@ export function ownerActions(
     };
   }
   return [
-    tool("calendar_create_event", `Schedule one private event on the owner's primary calendar. Use YYYY-MM-DD and HH:mm in ${timezone}.`,
+    tool("calendar_create_event", `Schedule one event on the owner's primary calendar (${visibility}). Use YYYY-MM-DD and HH:mm in ${timezone}.`,
       event, input => ({ kind: "calendar", ...event.parse(input), timezone })),
     tool("email_send_to_self", "Send a plain text message to the owner only. Provide subject and body.",
       email, input => ({ kind: "email", ...email.parse(input), recipient })),

@@ -10,6 +10,8 @@ The web adapter addresses routes under `/api`; browser deployments proxy that pr
 
 The desktop client waits for a ready runtime and successful gateway configuration before loading auth. A failed startup offers a retry. If the account status request fails, the client waits for a successful retry before showing sign-in or account setup.
 
+The [local Weekly Dinner launcher](mcp-and-tools.md#connect-local-installations) can supply distinct owner tool sets at startup. The gateway rejects duplicate page bindings, managed mode and non-loopback configuration for this pilot. A chat request cannot choose a provider or change the binding. Each installation receives only its assigned tools and every connected action goes through approval.
+
 The browser and desktop client send their current IANA time zone in `x-braindrive-time-zone` on chat and manual Expert creation requests. The gateway uses the local calendar day of the recorded user message for both the chat's date and any Expert Journal write from that turn. Manual Expert creation dates the opening Journal entry at the creation request. Requests without a supported time zone use the runtime's local calendar. Saved-at times and audit timestamps remain absolute.
 
 `GET /config` returns `app_version` for the Settings footer. The embedded desktop gateway receives the installed bundle version from the [Tauri shell](../../../builds/typescript/src-tauri/README.md). Without a launcher-supplied version, the gateway checks the recorded applied release and then the runtime package version.

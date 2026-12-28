@@ -30,11 +30,11 @@ The [Weekly Dinner package](../../../builds/typescript/examples/weekly-dinner/pl
 
 For a local model dry run, set `DINNER_TEST_MODEL` to the served model name for that test command. This adds a turn against the OpenAI-compatible loopback service on port 8090. It still uses synthetic destinations and never calls Google.
 
-The [owner action tools](../../../builds/typescript/mcp/owner-actions.ts) restrict writes to a private event on the primary calendar or plain text mail to one fixed recipient. Both request approval even in auto-approve mode. The [Composio adapter](../../../builds/typescript/mcp/composio-actions.ts) handles scoped session creation, checks tool discovery and validates execution receipts. Its session credentials stay outside Memory and are never part of the Expert ZIP. No provider settings ship with the example.
+The [owner action tools](../../../builds/typescript/mcp/owner-actions.ts) restrict writes to a 30-minute event without guests on the primary calendar or plain text mail to one fixed recipient. Both request approval even in auto-approve mode. The [Composio adapter](../../../builds/typescript/mcp/composio-actions.ts) handles scoped session creation, checks tool discovery and validates execution receipts. Its session credentials stay outside Memory and are never part of the Expert ZIP. No provider settings ship with the example.
 
 The action set suppresses identical submissions during its lifetime, including after a lost reply. That protection does not persist across restarts. Check the destination before retrying an uncertain action. A sent receipt does not prove inbox delivery.
 
-### Connect one local installation
+### Connect local installations
 
 Use a separate runtime root with its own owner, Memory and secrets. Configure local authentication, bind to `127.0.0.1` on a dedicated port and use a loopback-only web proxy. Install the reviewed package first. Include `calendar_create_event` and `email_send_to_self` in `default_always_send_tools` alongside the existing page tools to expose both actions to the model on eligible turns.
 
@@ -48,6 +48,20 @@ Create `connection.json` in that root. Both this file and the project key file m
 | `keyFile` | Absolute path to the project key file |
 
 From `builds/typescript`, run `node --import tsx scripts/connected-page.ts /path/to/isolated-root`. The [launcher](../../../builds/typescript/scripts/connected-page.ts) opens the provider session. The gateway checks both IDs on each turn. Changing the installation invalidates the binding. Review the destination and content on each approval card. Decline both for a dry run. Stop the launcher to disconnect the page. Ordinary startup ignores this file.
+
+#### Add Activepieces on a separate page
+
+Install a second reviewed Expert on its own page. Leave the Composio binding unchanged. From the same working directory, use the [authorization helper](../../../builds/typescript/scripts/authorize-activepieces.ts) with an unused output path under the private runtime root.
+
+```bash
+node --import tsx scripts/authorize-activepieces.ts https://example.test/mcp /path/to/isolated-root/ap-oauth.json
+```
+
+Use the actual HTTPS project endpoint. For an internal CA, provide its verified certificate to Node with `NODE_EXTRA_CA_CERTS` for authorization and startup. Open the printed link locally, choose the intended project and approve the BrainDrive client. Keep the resulting grant file outside Memory with mode `0600`. The launcher rotates the grant on refresh. Each client has its own authorization. Revoke this client in the project when finished.
+
+Create an owner-only `activepieces.json` beside `connection.json` with the second installation’s `pageId`, `instanceId`, `recipient`, `timezone`, the same project `endpoint` and an `ids` object. Set `ids.calendar` and `ids.email` to the project connection external IDs for Google Calendar and Gmail respectively. Restart the launcher. Discovery verifies both active project connections and action schemas. Invalid configured bindings stop startup. Remove the optional configuration and restart to resume the Composio-only pilot.
+
+The project OAuth grant can reach more tools than the Expert. The [Activepieces adapter](../../../builds/typescript/mcp/activepieces-actions.ts) keeps the general action runner internal. It builds only Create Event and Send Email requests. The calendar piece uses default calendar visibility, which may expose the title to people sharing that calendar. Composio requests private visibility. Both pages require separate approval for each action. The gateway selects tools by page and installation ID. Neither page inherits the other’s tools or approval decisions.
 
 ## First-party services
 

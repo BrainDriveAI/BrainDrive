@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { ownerActions } from "../mcp/owner-actions.js";
 import { buildServer } from "./server.js";
 
-it("binds connection tools to one installed page and instance, independently of page name", async () => {
+it("binds connection tools to distinct installed pages and instances, independently of page name", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "connected-page-"));
   const memory = path.join(root, "memory-root");
   vi.stubEnv("PAA_AUTH_MODE", "local");
@@ -37,24 +37,36 @@ it("binds connection tools to one installed page and instance, independently of 
       payload: { name: "Custom page", description: "Fixture", instructions: "Plan meals." } });
     const instanceId = saved.json().expert_instance_id;
     expect(instanceId).toBeTruthy();
+    const second = await app.inject({ method: "POST", url: "/experts/pages", headers: setupHeaders });
+    const secondId = second.json().id;
+    const secondExpert = await app.inject({ method: "POST", url: `/experts/pages/${secondId}/create`,
+      headers: setupHeaders, payload: { name: "Other test", description: "Fixture", instructions: "Plan meals." } });
+    const secondTools = tools.map(t => ({ ...t, description: "Second installation" }));
     const other = (await app.inject({ method: "GET", url: "/projects", headers: setupHeaders }))
       .json().projects.find((p: { name: string }) => p.name === "Fitness").id;
     await app.close();
     for (const target of [instanceId, crypto.randomUUID()]) {
-      app = (await buildServer(root, { pageId, instanceId: target, tools })).app;
+      app = (await buildServer(root, [
+        { pageId, instanceId: target, tools },
+        { pageId: secondId, instanceId: secondExpert.json().expert_instance_id, tools: secondTools },
+      ])).app;
       const token = (await app.inject({ method: "POST", url: "/auth/login", payload })).json().access_token;
       const provider = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(
         'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
         { headers: { "content-type": "text/event-stream" } },
       ));
       vi.stubGlobal("fetch", provider);
-      for (const project of [pageId, other, undefined]) {
+      for (const project of [pageId, secondId, other, undefined]) {
         const response = await app.inject({ method: "POST", url: "/message",
           headers: { authorization: "Bearer " + token }, payload: { content: "Hello", metadata: { project } } });
         expect(response.body).toContain("event: done");
         const request = JSON.parse(String(provider.mock.calls.at(-1)?.[1]?.body));
-        const names = request.tools.map((t: { function: { name: string } }) => t.function.name);
-        for (const tool of tools) expect(names.includes(tool.name)).toBe(project === pageId && target === instanceId);
+        for (const tool of tools) {
+          const matches = request.tools.filter((t: { function: { name: string } }) => t.function.name === tool.name);
+          const descriptions = matches.map((t: { function: { description: string } }) => t.function.description);
+          expect(descriptions).toEqual(project === secondId ? ["Second installation"]
+            : project === pageId && target === instanceId ? [tool.description] : []);
+        }
       }
       vi.unstubAllGlobals();
       await app.close();
