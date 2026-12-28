@@ -141,7 +141,7 @@ describe("App", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(startupError);
     expect(fetch).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("Setup Your Login")).toBeInTheDocument();
+    expect(await screen.findByText("Set up your login")).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith("restart_runtime");
     expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:42351/config", expect.any(Object));
     expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:42351/auth/bootstrap-status", expect.any(Object));

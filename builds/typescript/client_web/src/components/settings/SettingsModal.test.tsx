@@ -303,6 +303,11 @@ async function advanceTimers(ms: number) {
   await flushAsyncWork();
 }
 
+async function acceptModelsTerms() {
+  const buttons = await screen.findAllByRole("button", { name: "Agree and set up BrainDrive Models" });
+  fireEvent.click(buttons[0]!);
+}
+
 describe("SettingsModal", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -724,6 +729,26 @@ describe("SettingsModal", () => {
     });
   });
 
+  it("waits for Models agreement before checking a saved email or offering checkout and key setup", async () => {
+    localStorage.setItem("bd_billing_email", "saved@example.test");
+    getSettingsMock.mockResolvedValue(brainDriveModelsSettings);
+    getEmailCreditCapabilityMock.mockResolvedValue({ available: true, version: "1" });
+    render(<SettingsModal mode="local" onClose={vi.fn()} />);
+    const links = await screen.findAllByRole("link", { name: "Terms of Service" });
+    expect(screen.getAllByText(/your saved or entered email/i)[0]).toHaveTextContent(/before checkout/i);
+    expect(links[0]).toHaveAttribute("href", "https://www.braindrive.ai/terms-of-service");
+    expect(screen.getAllByRole("link", { name: "Privacy Policy" })[0]).toHaveAttribute(
+      "href", "https://www.braindrive.ai/privacy-policy"
+    );
+    expect(screen.queryByText(/Continue to checkout|Already have a key/i)).not.toBeInTheDocument();
+    expect(getEmailCreditCapabilityMock).not.toHaveBeenCalled();
+    expect(claimEmailCreditMock).not.toHaveBeenCalled();
+    expect(createCreditsCheckoutMock).not.toHaveBeenCalled();
+    await acceptModelsTerms();
+    expect(await screen.findAllByText("saved@example.test")).not.toHaveLength(0);
+    expect(getEmailCreditCapabilityMock).toHaveBeenCalled();
+  });
+
   it("offers inline checkout in Model Providers without API-key paste as the default purchase step", async () => {
     const user = userEvent.setup();
     getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
@@ -734,6 +759,7 @@ describe("SettingsModal", () => {
     });
 
     await user.click(screen.getAllByRole("button", { name: "AI Models" })[0]!);
+    await acceptModelsTerms();
 
     expect((await screen.findAllByText("BrainDrive Models")).length).toBeGreaterThan(0);
     expect(screen.getAllByText("Recommended").length).toBeGreaterThan(0);
@@ -747,6 +773,7 @@ describe("SettingsModal", () => {
     getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await acceptModelsTerms();
 
     await waitFor(() => expect(getEmailCreditCapabilityMock).toHaveBeenCalled());
     expect(screen.queryByRole("heading", { name: "Available email credit" })).not.toBeInTheDocument();
@@ -771,6 +798,7 @@ describe("SettingsModal", () => {
     });
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await acceptModelsTerms();
 
     await user.type(await screen.findByLabelText("Email for your receipt"), "recipient@example.com");
     await waitFor(() => {
@@ -802,6 +830,7 @@ describe("SettingsModal", () => {
     await user.click(
       screen.getAllByRole("button", { name: /BrainDrive Models provider settings/i })[0]!
     );
+    await acceptModelsTerms();
     await user.type(await screen.findByLabelText("Email for your receipt"), "recipient@example.com");
 
     expect(await screen.findByRole("status")).toHaveTextContent("$25.00 email credit applied.");
@@ -839,6 +868,7 @@ describe("SettingsModal", () => {
     await user.click(
       screen.getAllByRole("button", { name: /BrainDrive Models provider settings/i })[0]!
     );
+    await acceptModelsTerms();
     fireEvent.change(await screen.findByLabelText("Email for your receipt"), {
       target: { value: "recipient@example.com" },
     });
@@ -893,6 +923,7 @@ describe("SettingsModal", () => {
     });
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await acceptModelsTerms();
 
     await waitFor(() => expect(claimEmailCreditMock).toHaveBeenCalledTimes(1));
     await new Promise((resolve) => window.setTimeout(resolve, 400));
@@ -914,6 +945,7 @@ describe("SettingsModal", () => {
     getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await acceptModelsTerms();
 
     const input = await screen.findByLabelText("Email for your receipt");
     await waitFor(() => expect(getSessionMock).toHaveBeenCalled());
@@ -934,6 +966,7 @@ describe("SettingsModal", () => {
     });
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await acceptModelsTerms();
     fireEvent.change(await screen.findByLabelText("Email for your receipt"), {
       target: { value: "recipient@example.com" },
     });
@@ -955,6 +988,7 @@ describe("SettingsModal", () => {
     });
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await acceptModelsTerms();
 
     const input = await screen.findByLabelText("Email for your receipt");
     fireEvent.change(input, { target: { value: "Recipient@Example.com" } });
@@ -973,6 +1007,7 @@ describe("SettingsModal", () => {
     claimEmailCreditMock.mockReturnValueOnce(claim.promise);
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await acceptModelsTerms();
     fireEvent.change(await screen.findByLabelText("Email for your receipt"), {
       target: { value: "recipient@example.com" },
     });
@@ -999,6 +1034,7 @@ describe("SettingsModal", () => {
     claimEmailCreditMock.mockRejectedValueOnce(Object.assign(new Error("upstream detail"), { code }));
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await acceptModelsTerms();
     fireEvent.change(await screen.findByLabelText("Email for your receipt"), {
       target: { value: "recipient@example.com" },
     });
@@ -1019,6 +1055,7 @@ describe("SettingsModal", () => {
     );
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await acceptModelsTerms();
     fireEvent.change(await screen.findByLabelText("Email for your receipt"), {
       target: { value: "recipient@example.com" },
     });
@@ -1039,6 +1076,7 @@ describe("SettingsModal", () => {
     });
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await acceptModelsTerms();
 
     expect(await screen.findByText(/being reconciled/i)).toBeInTheDocument();
     expect(claimEmailCreditMock).not.toHaveBeenCalled();
@@ -1056,6 +1094,7 @@ describe("SettingsModal", () => {
     getEmailCreditCapabilityMock.mockResolvedValueOnce({ available: true, version: "1" });
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click((await screen.findAllByRole("button", { name: "AI Models" }))[0]!);
+    await acceptModelsTerms();
     const input = await screen.findByLabelText("Email for your receipt");
     fireEvent.change(input, { target: { value: "recipient@example.com" } });
 
@@ -1081,6 +1120,7 @@ describe("SettingsModal", () => {
       });
 
       await user.click(screen.getAllByRole("button", { name: "AI Models" })[0]!);
+      await acceptModelsTerms();
       const emailInput = await screen.findByLabelText("Email for your receipt");
 
       await waitFor(() => {
@@ -1108,6 +1148,7 @@ describe("SettingsModal", () => {
     });
 
     await user.click(screen.getAllByRole("button", { name: "AI Models" })[0]!);
+    await acceptModelsTerms();
     const emailInput = await screen.findByLabelText("Email for your receipt");
 
     expect(emailInput).toHaveValue("");
@@ -1133,6 +1174,7 @@ describe("SettingsModal", () => {
     render(<SettingsModal mode="local" onClose={() => {}} />);
 
     await user.click(screen.getAllByRole("button", { name: "AI Models" })[0]!);
+    await acceptModelsTerms();
     const emailInput = await screen.findByLabelText("Email for your receipt");
     fireEvent.change(emailInput, { target: { value: "owner@example.com" } });
     await user.click(screen.getAllByRole("button", { name: /Continue to checkout/i })[0]!);
@@ -1165,6 +1207,7 @@ describe("SettingsModal", () => {
     getSettingsMock.mockResolvedValueOnce(brainDriveModelsSettings);
     render(<SettingsModal mode="local" onClose={() => {}} />);
     await user.click(screen.getAllByRole("button", { name: "AI Models" })[0]!);
+    await acceptModelsTerms();
     fireEvent.change(await screen.findByLabelText("Email for your receipt"), { target: { value: "owner@example.com" } });
     await user.click(screen.getAllByRole("button", { name: /Continue to checkout/i })[0]!);
     expect((await screen.findAllByText(message)).length).toBeGreaterThan(0);
@@ -1481,6 +1524,7 @@ describe("SettingsModal", () => {
     });
 
     await user.click(screen.getAllByRole("button", { name: "AI Models" })[0]!);
+    await acceptModelsTerms();
     await user.click((await screen.findAllByRole("button", { name: /Already have a key/i }))[0]!);
 
     expect(screen.getAllByText(/Use the Migrate tab instead/i).length).toBeGreaterThan(0);

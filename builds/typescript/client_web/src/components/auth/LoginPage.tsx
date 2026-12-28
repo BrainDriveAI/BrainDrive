@@ -1,4 +1,5 @@
 import { useState } from "react";
+import SoftwareLicense from "./SoftwareLicense";
 
 type LoginPageProps = {
   mode: "local" | "managed";
@@ -33,8 +34,8 @@ export default function LoginPage({
   }
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-bd-bg-primary px-4">
-      <div className="w-full max-w-[400px]">
+    <div className="flex h-dvh flex-col overflow-y-auto bg-bd-bg-primary px-4 py-6">
+      <div className="m-auto w-full max-w-[400px] shrink-0">
         <div className="mb-10 flex flex-col items-center">
           <img
             src="/braindrive-logo.svg"
@@ -120,6 +121,11 @@ export default function LoginPage({
               Create account
             </button>
           </p>
+        )}
+        {mode === "local" && (
+          <div className="mt-5">
+            <SoftwareLicense />
+          </div>
         )}
       </div>
     </div>
