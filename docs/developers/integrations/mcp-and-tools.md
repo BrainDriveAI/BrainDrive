@@ -34,6 +34,21 @@ The [owner action tools](../../../builds/typescript/mcp/owner-actions.ts) restri
 
 The action set suppresses identical submissions during its lifetime, including after a lost reply. That protection does not persist across restarts. Check the destination before retrying an uncertain action. A sent receipt does not prove inbox delivery.
 
+### Connect one local installation
+
+Use a separate runtime root with its own owner, Memory and secrets. Configure local authentication, bind to `127.0.0.1` on a dedicated port and use a loopback-only web proxy. Install the reviewed package first. Include `calendar_create_event` and `email_send_to_self` in `default_always_send_tools` alongside the existing page tools to expose both actions to the model on eligible turns.
+
+Create `connection.json` in that root. Both this file and the project key file must be owned by the runtime user, outside Memory and private to that user (mode `0600`). Supply the following fields.
+
+| Fields | Values |
+| --- | --- |
+| `pageId`, `instanceId` | Page UUID and installed Expert UUID returned by the local installation flow |
+| `recipient`, `timezone` | Owner email address and IANA time zone |
+| `user`, `calendarConfig`, `gmailConfig` | Composio user ID and the two connected auth config IDs |
+| `keyFile` | Absolute path to the project key file |
+
+From `builds/typescript`, run `node --import tsx scripts/connected-page.ts /path/to/isolated-root`. The [launcher](../../../builds/typescript/scripts/connected-page.ts) opens the provider session. The gateway checks both IDs on each turn. Changing the installation invalidates the binding. Review the destination and content on each approval card. Decline both for a dry run. Stop the launcher to disconnect the page. Ordinary startup ignores this file.
+
 ## First-party services
 
 `builds/mcp_release` provides three server kinds:

@@ -54,6 +54,7 @@ import type {
   GatewayEngineRequest,
   InstallLocation,
   Preferences,
+  ToolDefinition,
   RuntimeConfig
 } from "../contracts.js";
 import { runAgentLoop, type ToolExecutionGuard } from "../engine/loop.js";
@@ -316,7 +317,14 @@ function isSyntheticLocalEmail(email: string): boolean {
   return SYNTHETIC_LOCAL_EMAIL_SUFFIXES.some((suffix) => normalizedEmail.endsWith(suffix));
 }
 
-export async function buildServer(rootDir = process.cwd()) {
+// Supplied only by the local pilot composition root, never by a chat request or an imported Expert.
+type ConnectedPage = {
+  pageId: string;
+  instanceId: string;
+  tools: readonly ToolDefinition[];
+};
+
+export async function buildServer(rootDir = process.cwd(), connection?: ConnectedPage) {
   const isManaged = process.env.BD_DEPLOYMENT_MODE === "managed";
   const installLocation: InstallLocation = isManaged ? "managed" : "local";
   const managedApiBase = process.env.BD_MANAGED_API_BASE?.replace(/\/+$/, "") || "";
@@ -381,6 +389,13 @@ export async function buildServer(rootDir = process.cwd()) {
   const tools = await discoverTools(rootDir, runtimeConfig.memory_root, runtimeConfig.tool_sources);
 
   auditLog("startup.phase", { phase: "memory" });
+  if (connection && (isManaged || runtimeConfig.auth_mode !== "local" ||
+      runtimeConfig.bind_address !== "127.0.0.1")) {
+    throw new Error("Page connections require local authentication and loopback binding.");
+  }
+  const connectedTools = connection?.tools.map(tool => ({
+    ...tool, requiresApproval: true, approvalPolicy: "always" as const, readOnly: false, userReplacement: true,
+  })) ?? [];
   const bundledExperts = await loadBundledExperts(rootDir);
   await ensureMemoryLayout(rootDir, runtimeConfig.memory_root);
   await ensureGitReady(runtimeConfig.memory_root);
@@ -978,6 +993,8 @@ export async function buildServer(rootDir = process.cwd()) {
       ? expertBuilderTools(experts, activePage.id, listBuilderExperts, body.metadata?.expert_creation)
       : [
           ...tools.filter((tool) => !scopedExpertId || !tool.userReplacement),
+          ...(connection && scopedExpertId === connection.pageId && expertContext?.instanceId === connection.instanceId
+            ? connectedTools : []),
           ...(contextTool ? [contextTool] : []),
           recallTool,
           ...(scopedExpertId && skillSaveContext && request.paaAuthContext?.actor.type === "owner"
