@@ -505,6 +505,7 @@
     { "path": "installer/docker/README.md", "classification": "operator-mode-overview", "status": "current", "ownerRole": "installer-maintainers" },
     { "path": "installer/docker/scripts/README.md", "classification": "operator-script-reference", "status": "current", "ownerRole": "installer-maintainers" },
     { "path": "tools/docs/README.md", "classification": "validator-reference", "status": "current", "ownerRole": "documentation-maintainers" },
+    { "path": "builds/typescript/examples/weekly-dinner/skills/weekly-dinner/SKILL.md", "classification": "product-memory-artifact", "status": "current", "ownerRole": "product-memory-maintainers" },
     { "path": "builds/typescript/memory/starter-pack/base/AGENT.md", "classification": "product-agent-artifact", "status": "current", "ownerRole": "product-memory-maintainers" },
     { "path": "builds/typescript/memory/starter-pack/base/safety-rules.md", "classification": "product-memory-artifact", "status": "current", "ownerRole": "product-memory-maintainers" },
     { "path": "builds/typescript/memory/starter-pack/base/me/profile.md", "classification": "product-memory-artifact", "status": "current", "ownerRole": "product-memory-maintainers" },

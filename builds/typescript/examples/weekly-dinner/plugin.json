@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "weekly-dinner",
+  "version": "0.1.0",
+  "description": "Plan dinners around your week, schedule the meals and email yourself one shopping list.",
+  "extensions": {
+    "ai.braindrive": { "type": "expert", "format_version": 1 },
+    "ai.braindrive.welcome": {
+      "title": "Weekly Dinner",
+      "description": "Plan a week or try just one dinner. Review each calendar entry and email before it goes out.",
+      "opening_question": "What date should we start, how many people are eating, and what should I keep in mind?"
+    }
+  }
+}

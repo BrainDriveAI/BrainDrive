@@ -24,6 +24,16 @@ The model-facing schema asks for an explicit `show_change_notice` choice. Existi
 
 When an owner has authorized a new check-in and the Journal needs attention, `memory_repair_page_journal` accepts the check-in as an optional `pending_entry`. If the original is unreadable, the tool leaves it in place and saves the dated entry to the separately authorized recovery file. Its receipt includes `recovery_path` and `pending_entry_saved: true`. Repeating the same check-in on the same day reuses the file if its contents still match. If the original is readable or can be repaired, the normal Journal writer saves the check-in after the repair. Omit `pending_entry` for advice-only recovery.
 
+## Weekly Dinner experiment
+
+The [Weekly Dinner package](../../../builds/typescript/examples/weekly-dinner/plugin.json) contains editable instructions only. Installing it grants no external access. Standard Expert turns filter out user replacement sources. The [integration test](../../../builds/typescript/mcp/weekly-dinner.integration.test.ts) installs the package in temporary Memory and exercises the Agent Loop with a scripted model and simulated destinations. Run `npm test -- mcp/weekly-dinner.integration.test.ts` from `builds/typescript`.
+
+For a local model dry run, set `DINNER_TEST_MODEL` to the served model name for that test command. This adds a turn against the OpenAI-compatible loopback service on port 8090. It still uses synthetic destinations and never calls Google.
+
+The [owner action tools](../../../builds/typescript/mcp/owner-actions.ts) restrict writes to a private event on the primary calendar or plain text mail to one fixed recipient. Both request approval even in auto-approve mode. The [Composio adapter](../../../builds/typescript/mcp/composio-actions.ts) handles scoped session creation, checks tool discovery and validates execution receipts. Its session credentials stay outside Memory and are never part of the Expert ZIP. No provider settings ship with the example.
+
+The action set suppresses identical submissions during its lifetime, including after a lost reply. That protection does not persist across restarts. Check the destination before retrying an uncertain action. A sent receipt does not prove inbox delivery.
+
 ## First-party services
 
 `builds/mcp_release` provides three server kinds:
