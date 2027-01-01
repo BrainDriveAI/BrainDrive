@@ -9,6 +9,14 @@ import {
 import { ArrowUp, Square } from "lucide-react";
 
 type ComposerProps = {
+  draft?: {
+    value: string;
+    onChange: (value: string) => void;
+    label: string;
+    placeholder?: string;
+    actionLabel: string;
+  };
+  disabled?: boolean;
   onSend?: (message: string, includesTransferredText: boolean) => void;
   onCommand?: (message: string, includesTransferredText: boolean) => boolean;
   onStop?: () => void;
@@ -21,11 +29,19 @@ type ComposerProps = {
 const MAX_TEXTAREA_HEIGHT = 120;
 
 function resizeTextarea(element: HTMLTextAreaElement) {
+  // A hidden composer has no measurable scroll height. Use its single row
+  // for empty drafts so switching pages and mounting directly look the same.
+  if (!element.value) {
+    element.style.height = "";
+    return;
+  }
   element.style.height = "0px";
   element.style.height = `${Math.min(element.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
 }
 
 export default function Composer({
+  draft,
+  disabled = false,
   onSend,
   onCommand,
   onStop,
@@ -34,7 +50,8 @@ export default function Composer({
   onHeightChange,
   inputRef
 }: ComposerProps) {
-  const [message, setMessage] = useState("");
+  const [localMessage, setLocalMessage] = useState("");
+  const message = draft?.value ?? localMessage;
   const localInputRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = inputRef ?? localInputRef;
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -80,17 +97,14 @@ export default function Composer({
   }, [isStreaming, textareaRef]);
 
   function handleSend() {
-    if (!hasContent) return;
+    if (disabled || !hasContent) return;
 
     if (!onCommand?.(trimmedMessage, includesTransferredText.current)) {
       onSend?.(trimmedMessage, includesTransferredText.current);
     }
     includesTransferredText.current = false;
-    setMessage("");
-
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "0px";
-    }
+    // A controlled draft stays with its owner until setup or the interview accepts it.
+    if (!draft) setLocalMessage("");
 
     requestAnimationFrame(() => {
       textareaRef.current?.focus({ preventScroll: true });
@@ -104,7 +118,7 @@ export default function Composer({
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      handleSend();
+      if (!event.repeat) handleSend();
     }
   }
 
@@ -127,6 +141,8 @@ export default function Composer({
         <div className="flex items-end gap-2 rounded-[24px] border border-bd-border bg-bd-bg-tertiary p-2">
           <textarea
             ref={textareaRef}
+            aria-label={draft?.label}
+            disabled={disabled}
             value={message}
             rows={1}
             onChange={(event) => {
@@ -134,7 +150,8 @@ export default function Composer({
               if (value.length === 0) includesTransferredText.current = false;
               const inputType = (event.nativeEvent as InputEvent).inputType;
               if (inputType === "insertFromPaste" || inputType === "insertFromDrop") includesTransferredText.current = true;
-              setMessage(value);
+              if (draft) draft.onChange(value);
+              else setLocalMessage(value);
             }}
             onPaste={(event) => {
               if (event.clipboardData.getData("text/plain")) includesTransferredText.current = true;
@@ -143,7 +160,7 @@ export default function Composer({
               if (event.dataTransfer.getData("text/plain")) includesTransferredText.current = true;
             }}
             onKeyDown={handleKeyDown}
-            placeholder="Message your BrainDrive..."
+            placeholder={draft?.placeholder ?? "Message your BrainDrive..."}
             className="max-h-[120px] min-h-[36px] flex-1 resize-none overflow-y-auto border-0 bg-transparent px-1 py-2 text-base text-bd-text-primary outline-none placeholder:text-bd-text-muted md:text-[15px]"
           />
 
@@ -160,13 +177,13 @@ export default function Composer({
           ) : (
             <button
               type="button"
-              aria-label="Send message"
-              disabled={!hasContent}
+              aria-label={draft?.actionLabel ?? "Send message"}
+              disabled={disabled || !hasContent}
               onPointerDown={handleActionPointerDown}
               onClick={handleSend}
               className={[
                 "flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-bd-amber text-bd-bg-primary transition-all duration-200",
-                !hasContent
+                disabled || !hasContent
                   ? "cursor-not-allowed opacity-50"
                   : "hover:bg-bd-amber-hover"
               ].join(" ")}

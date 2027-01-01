@@ -40,6 +40,8 @@ function formatToolStatus(toolName: string): string {
 }
 
 type ChatPanelProps = {
+  takeAgentRequest?: () => string | undefined;
+  onInitialAccepted?: () => void;
   activeConversationId: string | null;
   activeProjectId?: string | null;
   activeProjectName?: string | null;
@@ -186,6 +188,7 @@ function readInstructionProposal(summary: string) {
 }
 
 export default function ChatPanel({
+  takeAgentRequest, onInitialAccepted,
   activeConversationId,
   activeProjectId,
   activeProjectName,
@@ -448,6 +451,26 @@ export default function ChatPanel({
     }
     return true;
   }
+
+  // Consume only the explicit request that created this blank page. The chat
+  // adapter has switched project context before this effect runs.
+  useEffect(() => {
+    if (!import.meta.env.DEV || !creation?.firstRun || !creation.takeInitialRequest || creation.onOpenSettings ||
+        !activeProjectId || creation.pageId !== activeProjectId || activeConversationId || messages.length ||
+        isLoading || chatError || pendingApprovals.length) return;
+    const text = creation.takeInitialRequest();
+    if (text && sendMessage(text, false, {
+      stage: "describe", action: "continue", available_actions: ["continue", "add_source"],
+    })) onInitialAccepted?.();
+  });
+
+  useEffect(() => {
+    if (!import.meta.env.DEV || !takeAgentRequest || !isRootAgentProjectId(activeProjectId) ||
+        !shouldShowConversation || isLoading || chatError || historyError || pendingApprovals.length ||
+        (activeConversationId && history?.id !== activeConversationId)) return;
+    const text = takeAgentRequest();
+    if (text && sendMessage(text)) onInitialAccepted?.();
+  });
 
   function focusComposer() {
     const mobile = mobileInput.current;

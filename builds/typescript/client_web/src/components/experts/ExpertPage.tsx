@@ -361,8 +361,11 @@ function focusDraftHeading(heading: HTMLHeadingElement | null) {
   heading?.focus({ preventScroll: true });
 }
 
-function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
-  pageId: string;
+// A sidebar install can start without a page. The gateway needs one only at review.
+type PageTarget = string | (() => Promise<string>);
+
+export function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
+  pageId: PageTarget;
   onSaved: () => void;
   onCancel: () => void;
   onDirtyChange: (dirty: boolean) => void;
@@ -394,12 +397,13 @@ function ExpertDraftForm({ pageId, onSaved, onCancel, onDirtyChange }: {
     setSaving(true);
     setError(null);
     try {
+      const id = typeof pageId === "string" ? pageId : await pageId();
       if (!review) {
-        setReview(await reviewExpertCreation(pageId, request));
+        setReview(await reviewExpertCreation(id, request));
         return;
       }
       if (blocked) return;
-      await createExpert(pageId, request, review.review_token);
+      await createExpert(id, request, review.review_token);
       onDirtyChange(false);
       onSaved();
     } catch (failure) {
@@ -494,58 +498,6 @@ function BlankExpertPage({
   pageId: string; onInstalled: () => void; onCreate: () => void; onWriteDraft: () => void; startInstall: boolean; onCancelInstall: () => void;
 }) {
   const [mode, setMode] = useState<"choose" | "install">(startInstall ? "install" : "choose");
-  const fileInput = useRef<HTMLInputElement>(null);
-  const elsewherePanelId = useId();
-  const source = useRef<InstallSource>("forum");
-  const [elsewhere, setElsewhere] = useState(false);
-  const [understood, setUnderstood] = useState(false);
-  const [review, setReview] = useState<{ archive: string; result: ExpertInstallReview } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [fingerprintCopied, setFingerprintCopied] = useState(false);
-
-  async function perform(action: () => Promise<void>) {
-    setError(null);
-    setBusy(true);
-    try {
-      await action();
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function cancelSetup() {
-    setMode("choose");
-    setReview(null);
-    setFingerprintCopied(false);
-    setUnderstood(false);
-    setElsewhere(false);
-    setError(null);
-    onCancelInstall();
-  }
-
-  function choosePackage(selectedSource: InstallSource) {
-    source.current = selectedSource;
-    fileInput.current?.click();
-  }
-
-  function selectElsewhere(selected: boolean) {
-    setElsewhere(selected);
-    setUnderstood(false);
-    setError(null);
-  }
-
-  async function copyFingerprint(fingerprint: string) {
-    try {
-      await navigator.clipboard.writeText(fingerprint);
-      setFingerprintCopied(true);
-    } catch {
-      setError("BrainDrive couldn’t copy the fingerprint. Select it and copy it manually.");
-    }
-  }
-
   if (mode === "choose") {
     return (
       <div className="space-y-5 sm:space-y-6">
@@ -576,26 +528,86 @@ function BlankExpertPage({
             <button type="button" className={`${button} mt-auto`} onClick={() => setMode("install")}>Install an Expert</button>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-x-3 border-t border-bd-border pt-2 text-sm text-bd-text-secondary">
-          <span>Already have instructions?</span>
-          <button type="button" onClick={onWriteDraft}
-            className={`min-h-11 rounded-md font-medium text-bd-amber underline underline-offset-4 hover:text-bd-amber-hover ${focus}`}>
-            Enter a draft
-          </button>
-        </div>
+        <EnterDraftLink onWriteDraft={onWriteDraft} />
       </div>
     );
   }
+  return <ExpertInstaller pageId={pageId} onInstalled={onInstalled}
+    onCancelInstall={() => { setMode("choose"); onCancelInstall(); }} />;
+}
 
-  if (mode === "install" && !review) {
+function EnterDraftLink({ onWriteDraft }: { onWriteDraft: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 border-t border-bd-border pt-2 text-sm text-bd-text-secondary">
+      <span>Already have instructions?</span>
+      <button type="button" onClick={onWriteDraft}
+        className={`min-h-11 rounded-md font-medium text-bd-amber underline underline-offset-4 hover:text-bd-amber-hover ${focus}`}>
+        Enter a draft
+      </button>
+    </div>
+  );
+}
+
+export function ExpertInstaller({ pageId, onInstalled, onCancelInstall, onBusyChange, onWriteDraft }: {
+  pageId: PageTarget;
+  onInstalled: () => void;
+  onCancelInstall: () => void;
+  onBusyChange?: (busy: boolean) => void;
+  onWriteDraft?: () => void;
+}) {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const elsewherePanelId = useId();
+  const source = useRef<InstallSource>("forum");
+  const [elsewhere, setElsewhere] = useState(false);
+  const [understood, setUnderstood] = useState(false);
+  const [review, setReview] = useState<{ id: string; archive: string; result: ExpertInstallReview } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [fingerprintCopied, setFingerprintCopied] = useState(false);
+
+  async function perform(action: () => Promise<void>) {
+    setError(null);
+    setBusy(true);
+    onBusyChange?.(true);
+    try {
+      await action();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+      onBusyChange?.(false);
+    }
+  }
+
+  function choosePackage(selectedSource: InstallSource) {
+    source.current = selectedSource;
+    fileInput.current?.click();
+  }
+
+  function selectElsewhere(selected: boolean) {
+    setElsewhere(selected);
+    setUnderstood(false);
+    setError(null);
+  }
+
+  async function copyFingerprint(fingerprint: string) {
+    try {
+      await navigator.clipboard.writeText(fingerprint);
+      setFingerprintCopied(true);
+    } catch {
+      setError("BrainDrive couldn’t copy the fingerprint. Select it and copy it manually.");
+    }
+  }
+
+  if (!review) {
     return (
       <div className="space-y-5 sm:space-y-6">
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h1 className="font-heading text-2xl font-semibold text-bd-text-heading sm:text-3xl">Install an Expert</h1>
-            <button type="button" disabled={busy} onClick={elsewhere ? () => selectElsewhere(false) : cancelSetup}
+            <button type="button" disabled={busy} onClick={elsewhere ? () => selectElsewhere(false) : onCancelInstall}
               className={`${button} inline-flex shrink-0 items-center gap-2 text-bd-text-secondary`}>
-              <ArrowLeft size={16} aria-hidden="true" /> {elsewhere ? "Back to sources" : "Back to setup"}
+              <ArrowLeft size={16} aria-hidden="true" /> {elsewhere ? "Back to sources" : onWriteDraft ? "Cancel" : "Back to setup"}
             </button>
           </div>
           <p className="text-sm leading-relaxed text-bd-text-primary">
@@ -660,6 +672,7 @@ function BlankExpertPage({
           </div>
         </div>
 
+        {!elsewhere && onWriteDraft && <EnterDraftLink onWriteDraft={onWriteDraft} />}
         <input ref={fileInput} type="file" accept=".zip,application/zip" hidden
           onChange={(event) => {
             const file = event.target.files?.[0];
@@ -668,7 +681,8 @@ function BlankExpertPage({
             if (file && (selectedSource === "forum" || understood)) {
               void perform(async () => {
                 const archive = await readExpertFile(file);
-                setReview({ archive, result: await reviewExpertInstall(pageId, archive, selectedSource) });
+                const id = typeof pageId === "string" ? pageId : await pageId();
+                setReview({ id, archive, result: await reviewExpertInstall(id, archive, selectedSource) });
               });
             }
           }} />
@@ -716,13 +730,13 @@ function BlankExpertPage({
           <button className={primary} disabled={busy || result.install_blocked} onClick={() => {
             if (result.install_blocked) return;
             void perform(async () => {
-              await installExpert(pageId, review.archive, result.source, result.review_token);
+              await installExpert(review.id, review.archive, result.source, result.review_token);
               onInstalled();
             });
           }}>Install</button>
         </>
       ) : null}
-      <button type="button" className={button} disabled={busy} onClick={cancelSetup}>Cancel</button>
+      <button type="button" className={button} disabled={busy} onClick={onCancelInstall}>Cancel</button>
       <ErrorNotice error={error} />
     </ExpertReviewCard>
   );

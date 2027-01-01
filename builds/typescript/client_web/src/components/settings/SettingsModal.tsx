@@ -25,6 +25,7 @@ import {
   Upload
 } from "lucide-react";
 
+import { hasSpendableCredits, type Connection } from "@/components/onboarding/providerReadiness";
 import MarkdownContent from "@/components/markdown/MarkdownContent";
 import TailscaleAccessSection from "@/components/settings/TailscaleAccessSection";
 import { isTrustedBillingUrl, openTrustedBillingUrl } from "@/utils/billing-url";
@@ -106,6 +107,8 @@ function saveDownload({ blob, fileName }: { blob: Blob; fileName: string }): voi
 }
 
 type SettingsModalProps = {
+  setup?: "cloud" | "advanced";
+  onConnected?: (provider: Connection) => void;
   mode?: "local" | "managed";
   installMode?: "dev" | "local" | "prod" | "unknown";
   installLocation?: "local" | "managed" | "unknown";
@@ -148,6 +151,7 @@ const BROWSER_ACCESS_DEFAULT_PORT = 18088;
 const BROWSER_ACCESS_MAX_PORT = 18107;
 
 export default function SettingsModal({
+  setup, onConnected,
   mode = "local",
   installMode = "unknown",
   installLocation = "unknown",
@@ -531,6 +535,87 @@ export default function SettingsModal({
     keyState: brainDriveModelsKeyState,
     hasConfiguredCredential: hasConfiguredBrainDriveModelsCredential,
   });
+
+  // Only the first-run client mounts these controls inline. Reuse the
+  // existing checkout, entitlement reconciliation, vault and catalog paths.
+  const cloudProfile = settings?.provider_profiles.find((profile) => profile.provider_id === "braindrive-models");
+  const cloudReady = hasSpendableCredits(brainDriveModelsCreditsController.balance);
+  const selectedId = settings?.active_provider_profile ?? settings?.default_provider_profile;
+  const [cloudSwitch, setCloudSwitch] = useState<"idle" | "busy" | "failed">("idle");
+  useEffect(() => {
+    if (setup !== "cloud" || !cloudProfile || !cloudReady || cloudProfile.id !== selectedId) return;
+    onConnected?.({ id: cloudProfile.id, kind: "braindrive-models" });
+  }, [setup, cloudProfile, cloudReady, selectedId, onConnected]);
+
+  const [setupChoice, setSetupChoice] = useState<string | null>(null);
+  const [savingProvider, setSavingProvider] = useState(false);
+  const advancedSettings = useMemo(() => settings && setup === "advanced" ? {
+    ...settings,
+    provider_profiles: settings.provider_profiles.filter((p) => p.provider_id === "openrouter" || p.provider_id === "ollama"),
+  } : null, [settings, setup]);
+  async function saveProvider<T>(update: Promise<T>) {
+    setSavingProvider(true);
+    try { return await update; }
+    finally { setSavingProvider(false); }
+  }
+
+  if (setup) {
+    if (isLoadingSettings) return <p role="status">Loading connection options…</p>;
+    if (settingsError || !settings) return <p role="alert">Couldn’t load connection options. Go back and try again.</p>;
+    if (setup === "cloud") {
+      if (!cloudProfile) return <p role="alert">BrainDrive Cloud is unavailable on this installation.</p>;
+      return (
+        <section className="space-y-4">
+          <h1 className="font-heading text-2xl font-bold text-bd-text-heading">Connect to BrainDrive Cloud</h1>
+          <p className="text-base">Add credits or use your existing BrainDrive Models account. Your message will continue once your balance is confirmed.</p>
+          {cloudReady && cloudProfile.id !== selectedId && (
+            <>
+              <button type="button" disabled={cloudSwitch === "busy"}
+                onClick={() => {
+                  setCloudSwitch("busy");
+                  void saveSettings({ active_provider_profile: cloudProfile.id })
+                    .then(() => setCloudSwitch("idle")).catch(() => setCloudSwitch("failed"));
+                }}
+                className="min-h-12 w-full rounded-xl bg-bd-amber font-heading font-bold text-bd-bg-primary disabled:opacity-50">
+                Use BrainDrive Cloud and continue
+              </button>
+              {cloudSwitch === "failed" && <p role="alert">Couldn’t select BrainDrive Cloud. Try again.</p>}
+            </>
+          )}
+          <BrainDriveModelsPanel profile={cloudProfile} creditsController={brainDriveModelsCreditsController}
+            onSaveCredential={saveCredential} emailCreditClaimAttempts={emailCreditClaimAttempts}
+            getProviderIntentEpoch={getProviderIntentEpoch} onApplyClaimSettings={applyClaimSettings} />
+        </section>
+      );
+    }
+    const selected = advancedSettings?.provider_profiles.find((p) => p.id === selectedId);
+    return (
+      <section className="space-y-4">
+        <h1 className="font-heading text-2xl font-bold text-bd-text-heading">Bring your own AI provider</h1>
+        <p className="text-base">Choose a provider and model. Connecting will send your message using that model.</p>
+        <fieldset className="min-w-0" disabled={savingProvider}>
+          <ProviderSection mode="local" settings={advancedSettings} onSetupChoice={setSetupChoice}
+            isLoadingSettings={false} settingsError={null} modelCatalog={modelCatalog}
+            isLoadingModelCatalog={isLoadingModelCatalog} modelCatalogError={modelCatalogError}
+            onSaveSettings={(patch) => saveProvider(saveSettings(patch))}
+            onSaveCredential={(patch) => saveProvider(saveCredential(patch))}
+            onRemoveCredential={(id) => saveProvider(removeCredential(id))}
+            onRefreshCatalog={() => setCatalogRefreshKey((k) => k + 1)} emailCreditClaimAttempts={emailCreditClaimAttempts}
+            getProviderIntentEpoch={getProviderIntentEpoch} onApplyClaimSettings={applyClaimSettings}
+            brainDriveModelsCreditsController={brainDriveModelsCreditsController} />
+        </fieldset>
+        {selected && (!setupChoice || setupChoice === selected.id) &&
+          (selected.provider_id === "ollama" || selected.credential_mode !== "unset") && (
+          <button type="button" disabled={savingProvider || isLoadingModelCatalog || modelCatalog?.provider_profile !== selected.id ||
+            modelCatalog.source !== "provider" || !!modelCatalog.warning || !modelCatalog.models.some((m) => m.id === settings.default_model)}
+            onClick={() => onConnected?.({ id: selected.id, kind: selected.provider_id === "ollama" ? "ollama" : "openrouter" })}
+            className="min-h-12 w-full rounded-xl bg-bd-amber font-heading font-bold text-bd-bg-primary disabled:opacity-50">
+            Connect and continue
+          </button>
+        )}
+      </section>
+    );
+  }
 
   return (
     <div
@@ -2823,6 +2908,7 @@ function BrainDriveModelsPanel({
   );
 }
 function ProviderSection({
+  onSetupChoice,
   mode,
   settings,
   isLoadingSettings,
@@ -2839,6 +2925,7 @@ function ProviderSection({
   onApplyClaimSettings,
   brainDriveModelsCreditsController,
 }: {
+  onSetupChoice?: (id: string) => void;
   mode: "local" | "managed";
   modelCatalog: GatewayModelCatalog | null;
   isLoadingModelCatalog: boolean;
@@ -3012,6 +3099,7 @@ function ProviderSection({
                       activationIntentProfiles.delete(profile.id);
                     }}
                     onClick={(event) => {
+                      onSetupChoice?.(profile.id);
                       setExpandedProfile((currentProfile) =>
                         currentProfile === profile.id ? "" : profile.id
                       );
