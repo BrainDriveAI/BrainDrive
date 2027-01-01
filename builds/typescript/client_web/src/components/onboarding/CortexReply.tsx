@@ -4,7 +4,7 @@ import cortex from "./cortex.png";
 
 export function CortexIntro() {
   return (
-    <div className="mb-4 flex items-center gap-2.5">
+    <div className="mb-6 flex items-center gap-2.5 text-left">
       <img src={cortex} className="-ml-1 size-[59px]" alt="" />
       <div>
         <strong className="block font-heading text-base text-bd-text-heading">Cortex</strong>

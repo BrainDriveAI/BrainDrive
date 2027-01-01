@@ -24,6 +24,20 @@ function verify() {
   click("Open demo sign-in link");
 }
 
+it("keeps the composer outside the scrolling conversation and restores it after editing", () => {
+  render(<OnboardingPreview />);
+  const main = screen.getByRole("main");
+  const conversation = main.firstElementChild;
+  const input = screen.getByRole("textbox");
+  expect(main).toContainElement(input);
+  expect(conversation).not.toContainElement(input);
+  send("Plan meals");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  click("Edit draft");
+  expect(screen.getByRole("textbox")).toHaveValue("Plan meals");
+  expect(conversation).not.toContainElement(screen.getByRole("textbox"));
+});
+
 it("retains independent drafts and only continues the current invitation", () => {
   render(<OnboardingPreview />);
   fireEvent.change(screen.getByLabelText("Scenario"), { target: { value: "invite" } });
@@ -199,6 +213,22 @@ it.each(["new", "invite", "return", "Ollama", "OpenRouter"])("continues both con
   expect(screen.queryByText(goal)).toBeNull();
   click("Restart");
   expect(screen.queryByText(goal)).toBeNull();
+  expect(screen.getByRole("textbox")).toHaveValue("");
+});
+
+it("uses the chosen Your Agent starter immediately when the preview already has a provider", () => {
+  render(<OnboardingPreview />);
+  expect(screen.queryByText("Welcome to BrainDrive")).toBeNull();
+  send("Plan meals");
+  click(/Advanced/);
+  click(/Ollama/);
+  click("Use Ollama");
+  click("Home");
+  const starter = "I'm thinking about changing careers";
+  click(starter);
+  expect(screen.queryByText("Welcome to BrainDrive")).toBeNull();
+  expect(screen.getAllByText(starter)).toHaveLength(1);
+  expect(screen.getByText(/Sample reply.*Ollama/)).toBeVisible();
   expect(screen.getByRole("textbox")).toHaveValue("");
 });
 

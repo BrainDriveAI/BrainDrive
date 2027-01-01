@@ -6,6 +6,7 @@ import { openBlankExpertPage, reviewExpertExport, type ExpertExportReview } from
 import { getCreditsStatus, getOnboardingStatus } from "@/api/gateway-adapter";
 import { buildInterfaceContext, type InterfaceDocumentState } from "@/api/interface-context";
 import type { GatewayOnboardingStatus } from "@/api/types";
+import { ComposerDock } from "@/components/chat/ComposerDock";
 import ChatPanel from "@/components/chat/ChatPanel";
 import DocumentView from "@/components/document/DocumentView";
 import { ExpertPage, ExpertReviewCard, isExpertShareCommand, ShareExpertCard, type ExpertPageView } from "@/components/experts/ExpertPage";
@@ -687,7 +688,7 @@ export default function AppShell({
       ) : null}
 
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-bd-bg-primary" style={appShellVars}>
-        <div
+        <ComposerDock enabled={firstRun}
           className="flex min-h-0 flex-1 flex-col overflow-hidden pt-[var(--mobile-header-height)] md:pt-0"
         >
           {firstRun && setupChecked && !modelSetupNeeded && (
@@ -776,7 +777,7 @@ export default function AppShell({
               onOpenSettings={() => setIsSettingsOpen(true)}
             />
           )}
-        </div>
+        </ComposerDock>
       </main>
 
       {isSettingsOpen && (

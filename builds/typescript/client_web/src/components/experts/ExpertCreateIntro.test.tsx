@@ -27,12 +27,24 @@ describe("first-run development preview", () => {
     expect(onSend).toHaveBeenCalledExactlyOnceWith("Plan reunion dinners", {
       stage: "describe", action: "continue", available_actions: ["continue", "add_source"],
     });
-    rerender(<ExpertCreationForm {...initial} messages={[
+    rerender(<ExpertCreationForm {...initial} onSend={onSend} messages={[
       { id: "request", role: "user", content: "Plan reunion dinners" },
       { id: "reply", role: "assistant", content: "How many guests?" },
     ]} />);
-    expect(screen.getByText("How many guests?")).toBeVisible();
-    expect(screen.getByRole("textbox", { name: "Your answer" })).toBeEnabled();
+    expect(screen.queryByText("Previous answers")).toBeNull();
+    const turns = screen.getAllByRole("article");
+    expect(turns).toHaveLength(2);
+    expect(turns[0]).toHaveTextContent("Plan reunion dinners");
+    expect(turns[1]).toHaveTextContent("How many guests?");
+    expect(screen.getByRole("button", { name: "Draft Expert" })).toBeEnabled();
+    expect(screen.getByLabelText("Add a source")).toBeEnabled();
+    const answer = screen.getByRole("textbox", { name: "Your answer" });
+    expect(answer).toHaveAttribute("rows", "1");
+    fireEvent.change(answer, { target: { value: "Six" } });
+    fireEvent.keyDown(answer, { key: "Enter" });
+    expect(onSend).toHaveBeenLastCalledWith("Six", {
+      stage: "shape", action: "continue", available_actions: ["continue", "draft", "add_source"],
+    });
     expect(screen.queryByText("BrainDrive guide")).toBeNull();
   });
 

@@ -33,6 +33,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("uses the chat composer without clearing the request before setup accepts it", () => {
+  const { onSend } = renderChat();
+  finishReply();
+  const input = screen.getByRole("textbox", { name: "What Expert would you like to create?" });
+  expect(input).toHaveAttribute("rows", "1");
+  expect(screen.getByText("AI can make mistakes. Check important info.")).toBeVisible();
+  fireEvent.change(input, { target: { value: "Plan dinner" } });
+  fireEvent.keyDown(input, { key: "Enter", repeat: true });
+  expect(onSend).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(onSend).toHaveBeenCalledExactlyOnceWith("Plan dinner");
+  expect(input).toHaveValue("Plan dinner");
+});
+
 it("waits for Cortex’s introduction and uses suggestions as editable drafts", () => {
   const { onSend } = renderChat();
   expect(screen.getByText("BrainDrive guide")).toBeVisible();

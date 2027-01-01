@@ -78,6 +78,15 @@ export default function IntegratedStart({ page, draft, setDraft, setupRequired, 
     }
   }
 
+  const conversation = !setup && (
+    <FirstConversation page={page} draft={draft} onDraftChange={setDraft} stage={stage}
+      onSend={(text) => {
+        if (setupRequired) navigate("connect");
+        else onStart(text.trim());
+      }} onEdit={() => navigate("compose")} onCloud={() => navigate("cloud")} onAdvanced={() => navigate("advanced")} />
+  );
+  if (stage === "compose" && !opening) return conversation;
+
   return (
     <div ref={container} className="h-full overflow-y-auto pb-[var(--keyboard-inset)]">
       <div className="mx-auto w-full max-w-[594px] px-5 py-6 text-[17px] leading-[1.43] text-bd-text-primary sm:py-12">
@@ -137,15 +146,7 @@ export default function IntegratedStart({ page, draft, setDraft, setupRequired, 
             )}
           </>
         ) : (
-          <fieldset disabled={opening} className="min-w-0">
-            {opening ? <p role="status">Getting ready…</p> : (
-              <FirstConversation page={page} draft={draft} onDraftChange={setDraft} stage={stage}
-                onSend={(text) => {
-                  if (setupRequired) navigate("connect");
-                  else onStart(text.trim());
-                }} onEdit={() => navigate("compose")} onCloud={() => navigate("cloud")} onAdvanced={() => navigate("advanced")} />
-            )}
-          </fieldset>
+          opening ? <p role="status">Getting ready…</p> : conversation
         )}
       </div>
     </div>

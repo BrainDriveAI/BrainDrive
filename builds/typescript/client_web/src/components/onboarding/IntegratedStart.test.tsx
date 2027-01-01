@@ -29,6 +29,32 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 
+it("restores the Your Agent welcome and carries the selected starter through setup", async () => {
+  const send = vi.fn();
+  vi.mocked(verifyConnection).mockResolvedValue(true);
+  render(<Harness onStart={send} page="agent" />);
+  expect(screen.getByRole("heading", { name: "Welcome to BrainDrive" })).toBeVisible();
+  expect(screen.getByText("Pick something on your mind right now — a goal, a problem, a decision — and let's make progress on it in the next five minutes.")).toBeVisible();
+  expect(screen.queryByText("What would you like to work on?")).toBeNull();
+  const starters = [
+    "I want to get my finances in order",
+    "I'm thinking about changing careers",
+    "My fitness has slipped and I want a plan",
+    "Help me think through a tough conversation",
+  ];
+  for (const starter of starters) {
+    click(starter);
+    expect(screen.getByText(starter)).toBeVisible();
+    click("Edit draft");
+    expect(screen.getByRole("textbox")).toHaveValue(starter);
+  }
+  click(starters[0]);
+  expect(send).not.toHaveBeenCalled();
+  click("Connect to BrainDrive Cloud");
+  click("Finish cloud");
+  await waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith(starters[0]));
+});
+
 it.each(["expert", "agent"] as const)("resumes one explicit %s request exactly once even on repeated callbacks", async (page) => {
   const send = vi.fn();
   vi.mocked(verifyConnection).mockResolvedValue(true);

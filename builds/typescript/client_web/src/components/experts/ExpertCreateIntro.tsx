@@ -1,8 +1,10 @@
 import { ArrowLeft, ArrowRight, Check, Sparkles } from "lucide-react";
-import { lazy, Suspense, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import type { ExpertCreationContext } from "@/api/expert-adapter";
 import { GatewayError, type PendingApproval } from "@/api/types";
+import { ChatTurn } from "@/components/chat/ChatTurn";
+import { DraftComposer } from "@/components/chat/ComposerDock";
 import MarkdownContent from "@/components/markdown/MarkdownContent";
 import type { Message } from "@/types/ui";
 import ExpertDraftEditor from "./ExpertDraftEditor";
@@ -178,6 +180,16 @@ export default function ExpertCreationForm({
     }
   }
 
+  const chatAnswer = firstRun && started && !onOpenSettings && !detailedForm && !revising
+    && !activeReview && !recovery && !restoring;
+  const currentStep = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (!chatAnswer) return;
+    // Allow the bottom input to take its space before revealing the next question.
+    const frame = requestAnimationFrame(() => currentStep.current?.scrollIntoView?.({ block: "start" }));
+    return () => cancelAnimationFrame(frame);
+  }, [chatAnswer, lastAnswer?.id, lastReply?.id, waitingForReply]);
+
   const fieldLabel = revising ? "What would you like to change?"
     : editingRequest ? "Your request" : started ? "Your answer" : "What should this Expert help you do?";
 
@@ -188,7 +200,7 @@ export default function ExpertCreationForm({
     </button>
   ) : null;
 
-  // Only replace the empty interview. All messages still use the existing Expert workflow.
+  // The first request uses the same introduction as the setup screen.
   if (FirstRunCompose && firstRun && !detailedForm && !messages.length && !busy && !recovery && !activeReview &&
       !revising && !onOpenSettings) {
     return (
@@ -208,33 +220,41 @@ export default function ExpertCreationForm({
   }
 
   return (
-    <section aria-label="Create an Expert" className="space-y-5 rounded-2xl border border-bd-border bg-bd-bg-secondary p-5 sm:space-y-6 sm:p-8">
+    <section aria-label="Create an Expert" className={chatAnswer ? "space-y-4"
+      : "space-y-5 rounded-2xl border border-bd-border bg-bd-bg-secondary p-5 sm:space-y-6 sm:p-8"}>
       {backToSetup}
-      <div className="flex items-start gap-4">
-        <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-bd-amber/10 text-bd-amber">
-          <Sparkles size={21} strokeWidth={1.5} aria-hidden="true" />
-        </span>
-        <div className="space-y-1">
-          <h1 tabIndex={-1} ref={focusHeading} className="font-heading text-2xl font-semibold text-bd-text-heading sm:text-3xl">
-            Create an Expert
-          </h1>
-          {!started && !restoring ? <div className="max-w-lg space-y-1 text-sm leading-relaxed text-bd-text-secondary">
-            <p>Describe what you want help with. You can review and edit your Expert before saving.</p>
-            <p>Instructions guide how your Expert helps. Skills are optional.</p>
-          </div> : null}
-        </div>
-      </div>
-      <ol aria-label="Expert creation progress" className="grid grid-cols-3 gap-2 text-sm">
-        {phases.map((label, index) => (
-          <li key={label} aria-current={index === phase ? "step" : undefined}
-            className={`flex flex-wrap items-center gap-1.5 rounded-lg border px-2 py-2 sm:px-3 ${index === phase
-              ? "border-bd-amber/50 bg-bd-amber/10 font-semibold text-bd-text-heading"
-              : "border-bd-border text-bd-text-secondary"}`}>
-            {index < phase ? <Check size={14} aria-hidden="true" className="text-bd-amber" /> : null}
-            {label}
-          </li>
-        ))}
-      </ol>
+      {chatAnswer ? previousMessages.map((message) => message.role === "notice"
+        ? <p key={message.id} className="text-xs text-bd-text-secondary">{message.content}</p>
+        : <ChatTurn key={message.id} message={message} />
+      ) : (
+        <>
+          <div className="flex items-start gap-4">
+            <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-bd-amber/10 text-bd-amber">
+              <Sparkles size={21} strokeWidth={1.5} aria-hidden="true" />
+            </span>
+            <div className="space-y-1">
+              <h1 tabIndex={-1} ref={focusHeading} className="font-heading text-2xl font-semibold text-bd-text-heading sm:text-3xl">
+                Create an Expert
+              </h1>
+              {!started && !restoring ? <div className="max-w-lg space-y-1 text-sm leading-relaxed text-bd-text-secondary">
+                <p>Describe what you want help with. You can review and edit your Expert before saving.</p>
+                <p>Instructions guide how your Expert helps. Skills are optional.</p>
+              </div> : null}
+            </div>
+          </div>
+          <ol aria-label="Expert creation progress" className="grid grid-cols-3 gap-2 text-sm">
+            {phases.map((label, index) => (
+              <li key={label} aria-current={index === phase ? "step" : undefined}
+                className={`flex flex-wrap items-center gap-1.5 rounded-lg border px-2 py-2 sm:px-3 ${index === phase
+                  ? "border-bd-amber/50 bg-bd-amber/10 font-semibold text-bd-text-heading"
+                  : "border-bd-border text-bd-text-secondary"}`}>
+                {index < phase ? <Check size={14} aria-hidden="true" className="text-bd-amber" /> : null}
+                {label}
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
       {currentContextNotices.map((notice) => (
         <p key={notice.id} role="status" className="text-xs leading-relaxed text-bd-text-secondary">{notice.content}</p>
       ))}
@@ -285,8 +305,10 @@ export default function ExpertCreationForm({
           {restoring ? "Loading your answers" : workingLabel}<WaitingDots />
         </p>
       ) : (
-        <form onSubmit={submitAnswer} className="space-y-4">
-          {showReply && lastReply ? (
+        <form ref={currentStep} onSubmit={submitAnswer} className="space-y-4">
+          {showReply && lastReply?.role === "assistant" && chatAnswer ? (
+            <ChatTurn message={lastReply} />
+          ) : showReply && lastReply ? (
             <div className="rounded-xl border border-bd-border bg-bd-bg-primary p-4">
               <h2 key={lastReply.id} ref={focusHeading} tabIndex={-1} className="mb-2 text-sm font-semibold text-bd-text-heading">
                 From BrainDrive
@@ -305,12 +327,19 @@ export default function ExpertCreationForm({
               <p role="alert" className="text-sm text-red-400">BrainDrive couldn’t save this Expert. Draft it again to retry.</p>
             ) : null}
             <div className="space-y-2">
-              <label htmlFor={inputId} className="block text-sm font-semibold text-bd-text-heading">{fieldLabel}</label>
-              <textarea id={inputId} rows={started ? 3 : 4} required value={input}
-                onChange={(event) => setAnswer(event.target.value)}
-                placeholder={revising ? "For example, include a due date for each action."
-                  : started ? undefined : "For example, turn my meeting notes into a short list of next steps."}
-                className={`block w-full resize-y rounded-xl border border-bd-border bg-bd-bg-primary px-4 py-3 text-base leading-relaxed text-bd-text-primary placeholder:text-bd-text-muted ${focus}`} />
+              {chatAnswer ? (
+                <DraftComposer disabled={busy} onSend={(text) => send(text, preparingNextStep)}
+                  draft={{ value: input, onChange: setAnswer, label: fieldLabel, actionLabel: "Continue" }} />
+              ) : (
+                <>
+                  <label htmlFor={inputId} className="block text-sm font-semibold text-bd-text-heading">{fieldLabel}</label>
+                  <textarea id={inputId} rows={started ? 3 : 4} required value={input}
+                    onChange={(event) => setAnswer(event.target.value)}
+                    placeholder={revising ? "For example, include a due date for each action."
+                      : started ? undefined : "For example, turn my meeting notes into a short list of next steps."}
+                    className={`block w-full resize-y rounded-xl border border-bd-border bg-bd-bg-primary px-4 py-3 text-base leading-relaxed text-bd-text-primary placeholder:text-bd-text-muted ${focus}`} />
+                </>
+              )}
               {canDraft && hasReply && !onOpenSettings ? (
                 <p className="text-sm text-bd-text-secondary">Answer to refine your Expert, or draft it with what you’ve shared.</p>
               ) : null}
@@ -340,7 +369,7 @@ export default function ExpertCreationForm({
               </label>}
               {sourceError ? <p role="alert" className="text-red-400">{sourceError}</p> : null}
             </div>
-            <div className={actions}>
+            <div className={chatAnswer ? "flex flex-wrap gap-2" : actions}>
               {onOpenSettings ? (
                 <>
                   <button type="button" onClick={onOpenSettings} className={secondary}>Open Settings</button>
@@ -348,10 +377,12 @@ export default function ExpertCreationForm({
                 </>
               ) : (
                 <>
-                  <button type="submit" disabled={busy || !input.trim()} className={primary}>
-                    {revising ? "Update draft" : describing ? "Continue with BrainDrive" : "Continue"}
-                    <ArrowRight size={16} aria-hidden="true" />
-                  </button>
+                  {!chatAnswer && (
+                    <button type="submit" disabled={busy || !input.trim()} className={primary}>
+                      {revising ? "Update draft" : describing ? "Continue with BrainDrive" : "Continue"}
+                      <ArrowRight size={16} aria-hidden="true" />
+                    </button>
+                  )}
                   {canDraft ? (
                     <button type="button" disabled={busy} className={secondary} onClick={requestDraft}>Draft Expert</button>
                   ) : null}
@@ -361,7 +392,7 @@ export default function ExpertCreationForm({
           </> : null}
         </form>
       )}
-      {previousMessages.length > 0 ? (
+      {!chatAnswer && previousMessages.length > 0 ? (
         <details className="rounded-lg border border-bd-border px-3 py-2 text-sm text-bd-text-secondary">
           <summary className={`cursor-pointer rounded-sm py-1 ${focus}`}>Previous answers</summary>
           <ol className="mt-2 space-y-3 border-t border-bd-border py-2">

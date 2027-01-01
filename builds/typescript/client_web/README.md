@@ -81,6 +81,8 @@ VITE_GATEWAY_PROXY_TARGET=http://127.0.0.1:9000 npm run dev
 
 Both routes below are opt-in development views. Remove the query parameter and reload to return to normal startup. Production builds exclude both entry points.
 
+The first Expert and Your Agent use the same bottom chat input as Finance. In Create an Expert, choose **Help me decide** to put an editable example in the input. In Your Agent, choose one of the four starters under **Welcome to BrainDrive** to start a conversation. If setup is required, choosing a starter or sending a message opens the provider choices. **Edit draft** brings the message back to the input. The detailed Expert form and draft review keep their own controls.
+
 #### Integrated local client
 
 Use a disposable local account and Library. The app saves conversations and Experts through the gateway. Connecting a real provider can send your draft to that provider and incur charges. For a walkthrough without credentials or purchases, use the standalone simulation below.

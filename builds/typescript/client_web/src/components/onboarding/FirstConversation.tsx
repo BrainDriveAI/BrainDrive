@@ -1,7 +1,10 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, ArrowUpRight, ChevronRight, SlidersHorizontal } from "lucide-react";
+import { ArrowUpRight, ChevronRight, SlidersHorizontal } from "lucide-react";
 
+import { DraftComposer } from "@/components/chat/ComposerDock";
+import EmptyState from "@/components/chat/EmptyState";
 import { Button } from "@/components/ui/button";
+import { ROOT_AGENT_PROJECT_ID } from "@/lib/rootAgent";
 import type { SampleTurn } from "./sampleConversation";
 import { CortexIntro, CortexReply } from "./CortexReply";
 
@@ -20,6 +23,10 @@ export type FirstConversationProps = {
   notice?: string;
 };
 
+function revealReply(label: HTMLParagraphElement | null) {
+  label?.scrollIntoView?.({ block: "nearest" });
+}
+
 const examples = [
   ["What can I make with what’s in my fridge?", "Help me figure out what to make for dinner with what’s in my fridge."],
   ["How do I reply to this customer?", "Help me reply to customer emails in my own voice."],
@@ -29,11 +36,13 @@ const examples = [
 const primary = "min-h-11 rounded-xl bg-bd-amber font-heading text-[15px] font-bold text-bd-bg-primary hover:bg-bd-amber-hover";
 const link = "min-h-11 text-[15px] text-bd-text-primary underline underline-offset-4";
 const bubble = "w-fit rounded-[18px] rounded-tl-sm bg-bd-bg-secondary px-4 py-3.5 text-bd-text-heading";
-const ownBubble = "ml-auto w-fit max-w-[91%] max-h-[10em] overflow-auto whitespace-pre-wrap rounded-[18px] rounded-br-sm bg-bd-steel/40 px-4 py-3.5";
+const ownBubble = "ml-auto w-fit max-w-[80%] whitespace-pre-wrap rounded-[24px] bg-bd-bg-tertiary px-5 py-4 text-right text-[15px] leading-7";
 
-function ConversationHeading({ page }: Pick<FirstConversationProps, "page">) {
+function ConversationHeading({ page, chat }: Pick<FirstConversationProps, "page"> & { chat?: boolean }) {
   return (
-    <h1 className="mb-4 font-heading text-2xl font-bold tracking-tight text-bd-text-heading sm:text-[31px]">
+    <h1 className={chat
+      ? "shrink-0 bg-bd-bg-primary px-4 pb-2 pt-3 font-heading text-sm font-semibold text-bd-text-heading sm:px-8 md:px-4 md:pb-3 md:pt-5"
+      : "mb-4 font-heading text-2xl font-bold tracking-tight text-bd-text-heading sm:text-[31px]"}>
       {page === "expert" ? "Create your first Expert" : "Your Agent"}
     </h1>
   );
@@ -84,7 +93,6 @@ function MessageBox({ page, draft, onDraftChange, onSend, followUp, help, onHelp
     if (document.activeElement === document.body || main?.contains(document.activeElement)) {
       input.current.focus({ preventScroll: true });
     }
-    if (main) main.scrollTop = main.scrollHeight;
   }, [followUp]);
 
   return (
@@ -99,53 +107,55 @@ function MessageBox({ page, draft, onDraftChange, onSend, followUp, help, onHelp
           ))}
         </div>
       )}
-      <form className="mt-6 rounded-2xl border border-bd-steel bg-bd-bg-secondary p-4 focus-within:border-bd-sky"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (draft.trim()) onSend(draft);
-        }}>
-        <textarea ref={input} rows={2} value={draft} onChange={(event) => onDraftChange(event.target.value)}
-          aria-label={followUp && expert ? "Reply to Cortex" : expert ? "What Expert would you like to create?" : "Your message"}
-          placeholder={followUp && expert ? "Reply to Cortex…" : expert ? "I’d like an Expert that…" : "Message Your Agent…"}
-          className="w-full resize-y bg-transparent text-[17px] outline-none placeholder:text-bd-text-nav"
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-            event.preventDefault();
-            if (!event.repeat) event.currentTarget.form?.requestSubmit();
-          }} />
-        <div className="mt-2 flex items-center gap-2">
-          {expert && !help && onHelp && <button type="button" className={link} onClick={onHelp}>Help me decide</button>}
-          <Button className={primary + " ml-auto"} type="submit" disabled={!draft.trim()}>
-            <ArrowUp aria-hidden /> Send
-          </Button>
-        </div>
-      </form>
+      {expert && !help && onHelp && (
+        <button type="button" onClick={onHelp}
+          className="mt-8 rounded-xl bg-bd-amber px-6 py-3 text-sm font-medium text-bd-bg-primary transition-colors hover:bg-bd-amber-hover">
+          Help me decide
+        </button>
+      )}
+      <DraftComposer inputRef={input} onSend={(text) => onSend(text)} draft={{
+        value: draft,
+        onChange: onDraftChange,
+        label: followUp && expert ? "Reply to Cortex" : expert ? "What Expert would you like to create?" : "Your message",
+        placeholder: followUp && expert ? "Reply to Cortex…" : expert ? "I’d like an Expert that…" : "Message Your Agent…",
+        actionLabel: "Send",
+      }} />
     </>
   );
 }
 
 export function Compose(props: ComposeProps) {
   const { page, draft } = props;
-  const expert = page === "expert";
   const [help, setHelp] = useState(false);
+  if (page === "agent") {
+    return (
+      <>
+        <EmptyState projectId={ROOT_AGENT_PROJECT_ID} onSuggestionClick={(starter) => {
+          props.onDraftChange(starter);
+          props.onSend(starter);
+        }} />
+        <MessageBox {...props} />
+      </>
+    );
+  }
+
   const composer = <MessageBox {...props} help={help} onHelp={() => setHelp(true)} />;
   return (
-    <>
-      {expert && !help && <CortexIntro />}
-      <ConversationHeading page={page} />
-      {help && <div className={ownBubble + " mb-3"}>Help me decide</div>}
-      <CortexReply key={help ? "help" : "intro"} speaker={expert ? (help ? "cortex" : "intro") : "agent"}
+    <div className={help ? "mx-auto w-full max-w-[780px]" : "mx-auto flex w-full max-w-[400px] flex-col items-center text-center"}>
+      {!help && <CortexIntro />}
+      {help && <div className={ownBubble + " mb-6"}>Help me decide</div>}
+      <CortexReply key={help ? "help" : "intro"} speaker={help ? "cortex" : "intro"}
         immediate={!help && !!draft} actions={composer}>
-        {!expert ? <p>What would you like to work on?</p> : help ? (
-          <p className={bubble}>What’s something you find yourself spending time figuring out over and over again?</p>
+        {help ? (
+          <p className="text-[15px] leading-7">What’s something you find yourself spending time figuring out over and over again?</p>
         ) : (
           <>
-            <p className={bubble}>An Expert is a set of instructions that teaches your BrainDrive how to accomplish something. You can save it for yourself or share it with others.</p>
-            <p className={bubble}>What Expert would you like to create?</p>
+            <h2 className="font-heading text-lg font-medium text-bd-text-heading">What Expert would you like to create?</h2>
+            <p className="text-sm text-bd-text-muted">An Expert is a set of instructions that teaches your BrainDrive how to accomplish something. You can save it for yourself or share it with others.</p>
           </>
         )}
       </CortexReply>
-    </>
+    </div>
   );
 }
 
@@ -154,46 +164,57 @@ export default function FirstConversation(props: FirstConversationProps) {
   const expert = page === "expert";
   const conversation = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const main = conversation.current?.closest("main");
-    if (main && stage === "sent") main.scrollTop = main.scrollHeight;
+    const list = conversation.current;
+    if (list && stage === "sent") list.scrollTop = list.scrollHeight;
   }, [stage, turns.length]);
 
+  if (stage === "connect") {
+    return (
+      <div className="text-[17px] leading-[1.43] wrap-anywhere text-bd-text-primary">
+        <ConversationHeading page={page} />
+        {notice && <p role="status" className="mb-3 text-base">{notice}</p>}
+        <div className={ownBubble + " max-h-[10em] overflow-auto"}>{draft}</div>
+        <button type="button" onClick={onEdit} className={link + " ml-auto block"}>Edit draft</button>
+        <div className="mt-3">
+          <CortexReply speaker={expert ? "cortex" : "agent"} actions={<ProviderChoices {...props} />}>
+            <div className={bubble + " space-y-3"}>
+              <p>{expert ? "Let’s build your Expert!" : "Let’s start chatting!"}</p>
+              <p>You own your BrainDrive, so you choose the AI models and connections that power it.</p>
+              <p>Pay as you go with BrainDrive Cloud Credits or bring your own AI provider. No subscription required.</p>
+            </div>
+          </CortexReply>
+        </div>
+      </div>
+    );
+  }
+
+  const agentWelcome = !expert && stage === "compose";
   return (
-    <div ref={conversation} className="text-[17px] leading-[1.43] wrap-anywhere text-bd-text-primary">
-      {stage === "compose" ? <Compose key={page} {...props} /> : <ConversationHeading page={page} />}
-      {notice && <p role="status" className="mb-3 text-base">{notice}</p>}
-      {stage === "connect" && (
-        <>
-          <div className={ownBubble}>{draft}</div>
-          <button type="button" onClick={onEdit} className={link + " ml-auto block"}>Edit draft</button>
-          <div className="mt-3">
-            <CortexReply speaker={expert ? "cortex" : "agent"} actions={<ProviderChoices {...props} />}>
-              <div className={bubble + " space-y-3"}>
-                <p>{expert ? "Let’s build your Expert!" : "Let’s start chatting!"}</p>
-                <p>You own your BrainDrive, so you choose the AI models and connections that power it.</p>
-                <p>Pay as you go with BrainDrive Cloud Credits or bring your own AI provider. No subscription required.</p>
+    <div className="flex h-full flex-col wrap-anywhere text-bd-text-primary">
+      <ConversationHeading page={page} chat />
+      <div ref={conversation} className={`flex min-h-0 flex-1 flex-col overflow-y-auto ${agentWelcome ? "" : "px-6"}`}>
+        <div className={agentWelcome ? "my-auto w-full" : stage === "compose" ? "my-auto w-full pt-6 pb-[5.5rem]" : "mx-auto w-full max-w-[780px] py-6"}>
+          {notice && <p role="status" className="mb-3 text-center text-base">{notice}</p>}
+          {stage === "compose" && <Compose key={page} {...props} />}
+          {turns.map(({ text, reply }, index) => {
+            const latest = index === turns.length - 1;
+            return (
+              <div className="mt-4 space-y-3" key={index}>
+                <div className={ownBubble}>{text}</div>
+                <CortexReply speaker={expert ? "cortex" : "agent"} immediate={!latest || !freshReply}
+                  actions={latest && (
+                    <>
+                      <p ref={revealReply} className="text-sm">Sample reply · {provider}</p>
+                      <MessageBox {...props} followUp />
+                    </>
+                  )}>
+                  <p className="whitespace-pre-wrap text-[15px] leading-7">{reply}</p>
+                </CortexReply>
               </div>
-            </CortexReply>
-          </div>
-        </>
-      )}
-      {stage === "sent" && turns.map(({ text, reply }, index) => {
-        const latest = index === turns.length - 1;
-        return (
-          <div className="mt-4 space-y-3" key={index}>
-            <div className={ownBubble}>{text}</div>
-            <CortexReply speaker={expert ? "cortex" : "agent"} immediate={!latest || !freshReply}
-              actions={latest && (
-                <>
-                  <p className="text-sm">Sample reply · {provider}</p>
-                  <MessageBox {...props} followUp />
-                </>
-              )}>
-              <p className={bubble + " whitespace-pre-wrap"}>{reply}</p>
-            </CortexReply>
-          </div>
-        );
-      })}
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, RotateCcw } from "lucide-react";
+import { ComposerDock } from "@/components/chat/ComposerDock";
 import { Button } from "@/components/ui/button";
 import CloudSetup, { type CloudScenario } from "./CloudSetup";
 import { sampleReply, type SampleTurn } from "./sampleConversation";
@@ -63,8 +64,8 @@ function Session({ scenario }: { scenario: CloudScenario }) {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  function complete(provider: Provider, message = "") {
-    const text = drafts[page].trim();
+  function complete(provider: Provider, message = "", request = drafts[page]) {
+    const text = request.trim();
     if (!text) return;
     if (page === "expert") setSampleOpen(true);
     setNotice(message);
@@ -96,19 +97,16 @@ function Session({ scenario }: { scenario: CloudScenario }) {
     }
 
     return (
-      <>
-        {cancelled && <p className="mb-4" role="status">Checkout didn’t complete. Your draft is saved.</p>}
-        <FirstConversation key={page} page={page} draft={drafts[page]}
-          stage={history.length ? "sent" : screen} turns={history} freshReply={freshReply} provider={connection}
-          onDraftChange={(text) => setDrafts({ ...drafts, [page]: text })}
-          onSend={() => {
-            setCancelled(false);
-            if (connection) complete(connection);
-            else setScreen("connect");
-          }}
-          onCloud={() => setScreen("cloud")} onEdit={() => setScreen("compose")}
-          onAdvanced={() => setScreen("advanced")} notice={notice} />
-      </>
+      <FirstConversation key={page} page={page} draft={drafts[page]}
+        stage={history.length ? "sent" : screen} turns={history} freshReply={freshReply} provider={connection}
+        onDraftChange={(text) => setDrafts({ ...drafts, [page]: text })}
+        onSend={(text) => {
+          setCancelled(false);
+          if (connection) complete(connection, "", text);
+          else setScreen("connect");
+        }}
+        onCloud={() => setScreen("cloud")} onEdit={() => setScreen("compose")}
+        onAdvanced={() => setScreen("advanced")} notice={cancelled ? "Checkout didn’t complete. Your draft is saved." : notice} />
     );
   }
 
@@ -128,8 +126,12 @@ function Session({ scenario }: { scenario: CloudScenario }) {
         sample={turns.expert.length ? {
           open: sampleOpen, view, onView: setView, onResume: () => navigate("expert", true),
         } : undefined} />
-      <main key={page} className="min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[594px] px-5 py-6 sm:py-12">{content()}</div>
+      <main key={page} className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <ComposerDock className={screen === "compose" && view === "chat"
+          ? "min-h-0 flex-1 bg-bd-bg-chat"
+          : "mx-auto w-full max-w-[594px] flex-1 overflow-y-auto px-5 py-6 sm:py-12"}>
+          {content()}
+        </ComposerDock>
       </main>
     </div>
   );
