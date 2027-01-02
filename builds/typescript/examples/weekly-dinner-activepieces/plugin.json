@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "weekly-dinner-activepieces",
+  "version": "0.1.0",
+  "description": "Plan dinners and review calendar entries and a grocery email in the separate Activepieces trial.",
+  "extensions": {
+    "ai.braindrive": {
+      "type": "expert",
+      "format_version": 1
+    },
+    "ai.braindrive.welcome": {
+      "title": "Weekly Dinner — Activepieces",
+      "description": "Plan a dinner or a week here. Review each calendar entry and grocery email separately when Activepieces is connected.",
+      "opening_question": "What date should we start, how many people are eating, and what should I keep in mind?"
+    }
+  }
+}
