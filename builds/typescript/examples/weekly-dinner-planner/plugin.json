@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "weekly-dinner-planner",
+  "version": "0.1.0",
+  "description": "Plan dinners for your household, combine groceries and optionally schedule meals or email your list with BrainDrive Connections.",
+  "extensions": {
+    "ai.braindrive": { "type": "expert", "format_version": 1 },
+    "ai.braindrive.welcome": {
+      "title": "Weekly Dinner Planner",
+      "description": "Get a week of meals and one shopping list. Connect Google Calendar or Gmail whenever you want to schedule dinners or email the list.",
+      "opening_question": "How many people are eating this week, and are there any foods to avoid?"
+    }
+  }
+}

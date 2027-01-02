@@ -4,12 +4,12 @@ import type { ToolDefinition } from "../contracts.js";
 import { ToolExecutionFailure } from "../tool-error.js";
 
 const line = z.string().trim().min(1).max(120).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u);
-const event = z.strictObject({
+export const event = z.strictObject({
   title: line,
   date: z.iso.date(),
   time: z.iso.time({ precision: -1 }),
 });
-const email = z.strictObject({
+export const email = z.strictObject({
   subject: line,
   body: z.string().trim().min(1).max(2000).regex(/^[^\u0000-\u0009\u000b-\u001f\u007f\p{Cf}]+$/u),
 });

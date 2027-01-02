@@ -332,6 +332,17 @@ describe("ChatPanel typing indicator behavior", () => {
     expect(hookState.startNewConversation).not.toHaveBeenCalled();
   });
 
+  it("distinguishes sharing a proposal from authorizing the actual write", async () => {
+    const chat = makeHookState({ pendingApprovals: [{
+      requestId: "dinner", toolName: "calendar_create_event", createdAt: "",
+      summary: "Simulation · Share with BrainDrive Connections for review?\nDinner",
+    }] });
+    useGatewayChatMock.mockReturnValue(chat);
+    render(<ChatPanel activeConversationId={null} activeProjectId="planner" expertPageSaved />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Share for review" }));
+    expect(chat.resolveApproval).toHaveBeenCalledWith("dinner", "approved");
+  });
+
   it("keeps the save confirmation visible and hides only outdated creation approvals", () => {
     useGatewayChatMock.mockReturnValue(makeHookState({
       messages: [{ id: "saved", role: "notice", content: "Your Expert is saved.", presentation: "expert-saved" }],

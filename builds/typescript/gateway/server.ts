@@ -322,6 +322,9 @@ type ConnectedPage = {
   pageId: string;
   instanceId: string;
   tools: readonly ToolDefinition[];
+  discover?: () => Promise<readonly ToolDefinition[]>;
+  status?: ToolDefinition;
+  summary?: () => Promise<object>;
 };
 
 export async function buildServer(rootDir = process.cwd(), connections: readonly ConnectedPage[] = []) {
@@ -393,6 +396,9 @@ export async function buildServer(rootDir = process.cwd(), connections: readonly
       runtimeConfig.bind_address !== "127.0.0.1")) {
     throw new Error("Page connections require local authentication and loopback binding.");
   }
+  const guardedAction = (tool: ToolDefinition): ToolDefinition => ({
+    ...tool, requiresApproval: true, approvalPolicy: "always", readOnly: false, userReplacement: true,
+  });
   const connectedPages = new Map<string, ConnectedPage>();
   for (const binding of connections) {
     if (!binding.pageId || !binding.instanceId || connectedPages.has(binding.pageId)) {
@@ -400,9 +406,7 @@ export async function buildServer(rootDir = process.cwd(), connections: readonly
     }
     connectedPages.set(binding.pageId, {
       ...binding,
-      tools: binding.tools.map(tool => ({
-        ...tool, requiresApproval: true, approvalPolicy: "always", readOnly: false, userReplacement: true,
-      })),
+      tools: binding.tools.map(guardedAction),
     });
   }
   const bundledExperts = await loadBundledExperts(rootDir);
@@ -999,12 +1003,23 @@ export async function buildServer(rootDir = process.cwd(), connections: readonly
     const skillSaveContext = expertContext;
     const skillResolver = createExpertSkillTool(() => scopedExpertId ? experts.settings(scopedExpertId) : Promise.resolve(null));
     const binding = scopedExpertId ? connectedPages.get(scopedExpertId) : undefined;
+    const pageTools: ToolDefinition[] = [];
+    if (binding && expertContext?.instanceId === binding.instanceId && request.paaAuthContext?.actor.type === "owner") {
+      pageTools.push(...binding.tools);
+      if (binding.discover) {
+        try {
+          pageTools.push(...(await binding.discover()).map(guardedAction));
+          if (binding.status?.readOnly) pageTools.push(binding.status);
+        } catch {
+          // A disconnected tool source leaves local chat available.
+        }
+      }
+    }
     const chatTools = isStarterTurn
       ? expertBuilderTools(experts, activePage.id, listBuilderExperts, body.metadata?.expert_creation)
       : [
           ...tools.filter((tool) => !scopedExpertId || !tool.userReplacement),
-          ...(binding && expertContext?.instanceId === binding.instanceId
-            ? binding.tools : []),
+          ...pageTools,
           ...(contextTool ? [contextTool] : []),
           recallTool,
           ...(scopedExpertId && skillSaveContext && request.paaAuthContext?.actor.type === "owner"
@@ -4037,6 +4052,17 @@ export async function buildServer(rootDir = process.cwd(), connections: readonly
   }, { prefix: "/experts" });
 
   app.get("/projects", async () => experts.listProjectsWithWelcome());
+
+  app.get("/projects/:id/connections", async (request, reply) => {
+    authorize(request.authContext, "administration");
+    authorize(request.authContext, "memory_access");
+    reply.header("cache-control", "no-store");
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const binding = connectedPages.get(id);
+    if (request.paaAuthContext?.actor.type !== "owner" || !binding?.summary ||
+        (await projects.getProject(id))?.expert_instance_id !== binding.instanceId) return { available: false };
+    return { available: true, connection: await binding.summary() };
+  });
 
   app.get("/projects/:id/skills", async (request, reply) => {
     authorize(request.authContext, "administration");

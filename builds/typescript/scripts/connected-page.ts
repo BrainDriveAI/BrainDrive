@@ -6,6 +6,7 @@ import { loadRuntimeConfig } from "../config.js";
 import { buildServer } from "../gateway/server.js";
 import { connectActivepieces } from "../mcp/activepieces-actions.js";
 import { projectToken } from "../mcp/activepieces-oauth.js";
+import { brainDriveConnections, connectionSettings } from "../mcp/braindrive-connections.js";
 import { connectComposio } from "../mcp/composio-actions.js";
 import { ownerActions } from "../mcp/owner-actions.js";
 
@@ -36,20 +37,29 @@ async function start() {
     }
     return readFile(location, "utf8");
   };
-  const options = settings.parse(JSON.parse(await privateFile(path.join(root, "connection.json"))));
-  const key = (await privateFile(options.keyFile)).trim();
-  const connection = await connectComposio(key, options.user, options.calendarConfig, options.gmailConfig);
-  const tools = ownerActions({
-    provider: "Composio", recipient: options.recipient, timezone: options.timezone,
-  }, connection.dispatch);
-  const bindings = [{ pageId: options.pageId, instanceId: options.instanceId, tools }];
-  const clients = [connection];
-  const apFile = path.join(root, "activepieces.json");
-  const enabled = await stat(apFile).catch(error => {
+  const bindings: Array<NonNullable<Parameters<typeof buildServer>[1]>[number]> = [];
+  const clients: { close(): Promise<void> }[] = [];
+  const exists = (file: string) => stat(file).catch(error => {
     if (error.code !== "ENOENT") throw error;
     return undefined;
   });
-  if (enabled) {
+  const source = path.join(root, "connections.json");
+  if (await exists(source)) {
+    const account = connectionSettings.parse(JSON.parse(await privateFile(source)));
+    bindings.push(brainDriveConnections(account, (await privateFile(account.keyFile)).trim()));
+  }
+  if (await exists(path.join(root, "connection.json"))) {
+    const options = settings.parse(JSON.parse(await privateFile(path.join(root, "connection.json"))));
+    const key = (await privateFile(options.keyFile)).trim();
+    const connection = await connectComposio(key, options.user, options.calendarConfig, options.gmailConfig);
+    const tools = ownerActions({
+      provider: "Composio", recipient: options.recipient, timezone: options.timezone,
+    }, connection.dispatch);
+    bindings.push({ pageId: options.pageId, instanceId: options.instanceId, tools });
+    clients.push(connection);
+  }
+  const apFile = path.join(root, "activepieces.json");
+  if (await exists(apFile)) {
     const ap = activepieces.parse(JSON.parse(await privateFile(apFile)));
     const grantFile = path.join(root, "ap-oauth.json");
     const token = projectToken(ap.endpoint, JSON.parse(await privateFile(grantFile)), async json => {
@@ -63,6 +73,7 @@ async function start() {
       provider: "Activepieces", recipient: ap.recipient, timezone: ap.timezone, calendarVisibility: "default",
     }, client.dispatch) });
   }
+  if (!bindings.length) throw Error("No connections configured");
   const { app } = await buildServer(root, bindings);
   app.addHook("onClose", async () => { await Promise.all(clients.map(client => client.close())); });
   await app.listen({ host: "127.0.0.1", port: config.port });

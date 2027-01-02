@@ -158,6 +158,11 @@ function savedReviewText(review: ConversationReview, result: string | undefined)
         if (review.tool_name === "expert_change_instructions" && typeof toolResult.output?.updated === "string") {
           return `Updated: ${toolResult.output.updated}`;
         }
+        if (typeof toolResult.output?.simulated === "boolean" && typeof toolResult.output?.reference === "string" &&
+            (review.tool_name === "calendar_create_event" || review.tool_name === "email_send_to_self")) {
+          const mode = toolResult.output.simulated ? "Simulation · " : "";
+          return mode + "Shared for review. Check Connections for the latest result.";
+        }
         return "Action completed.";
       }
       return "The approved action could not be completed.";
@@ -583,6 +588,8 @@ export default function ChatPanel({
               ) : null}
               {hostContent ? <div className="mx-auto w-full max-w-[780px]">{hostContent}</div> : null}
               {otherApprovals.map((approval) => {
+                const proposal = (approval.toolName === "calendar_create_event" || approval.toolName === "email_send_to_self") &&
+                  /^(Simulation · )?Share with BrainDrive Connections for review\?\n/.test(approval.summary);
                 const draft = approval.toolName === "expert_save_draft";
                 const draftDetails = draft ? parseExpertDraftReview(approval.summary) : null;
                 const blocked = draftDetails?.findings.some((finding) => finding.severity === "block");
@@ -597,7 +604,7 @@ export default function ChatPanel({
                 return <section key={approval.requestId} aria-label={reviewLabel(approval.toolName)} aria-live="polite"
                   className={`mx-auto w-full max-w-[780px] space-y-3 rounded-xl border bg-bd-bg-secondary p-4 ${draft ? "border-bd-amber/60 sm:p-6" : "border-bd-border"}`}>
                   <h2 className="font-heading text-lg font-semibold text-bd-text-heading" tabIndex={-1} ref={focusReviewHeading}>{draft ? "Save this Expert?" : instructionChange
-                    ? "Change this Expert’s instructions?" : "Approve this action?"}</h2>
+                    ? "Change this Expert’s instructions?" : proposal ? "Ready to share these details?" : "Approve this action?"}</h2>
                   {change ? <>
                     <p className="break-all text-sm text-bd-text-secondary">{change.path}</p>
                     <p className="text-sm font-semibold">Current wording</p>
@@ -621,7 +628,7 @@ export default function ChatPanel({
                   <div className="flex flex-wrap gap-3">
                     {(!instructionChange || change) ? <button type="button"
                       className="min-h-11 rounded-md bg-bd-amber px-3 py-2 text-bd-bg-primary"
-                      disabled={blocked} onClick={() => decide("approved")}>{draft ? "Save Expert" : instructionChange ? "Change it" : "Approve"}</button> : null}
+                      disabled={blocked} onClick={() => decide("approved")}>{draft ? "Save Expert" : instructionChange ? "Change it" : proposal ? "Share for review" : "Approve"}</button> : null}
                     <button type="button" className="min-h-11 rounded-md border border-bd-border px-3 py-2"
                       onClick={() => decide("denied")}>{draft ? "Keep talking" : instructionChange ? "Keep as is" : "Decline"}</button>
                   </div>

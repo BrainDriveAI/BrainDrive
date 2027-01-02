@@ -34,6 +34,19 @@ The [owner action tools](../../../builds/typescript/mcp/owner-actions.ts) restri
 
 The action set suppresses identical submissions during its lifetime, including after a lost reply. That protection does not persist across restarts. Check the destination before retrying an uncertain action. A sent receipt does not prove inbox delivery.
 
+### Weekly Dinner Planner with BrainDrive Connections
+
+The [planner](../../../builds/typescript/examples/weekly-dinner-planner/plugin.json) works without Google. The three ZIPs in `builds/typescript/examples/dinner-packages/` contain only portable instructions and metadata. The [setup command](../../../builds/typescript/scripts/setup-planner.ts) creates a fresh local profile and installs the planner. It requires a loopback OpenAI-compatible model on port 8090, a separate single-owner Connections service and a private REST key file outside Memory. For example, from `builds/typescript` with a simulated service already running, set `root` to an unused private path, `client_file` to the private client file and `model` to the local model name.
+
+```bash
+node --import tsx scripts/setup-planner.ts "$root" http://127.0.0.1:5095 google-fixture "$client_file" "$model"
+PAA_AUTH_MODE=local PAA_MEMORY_ROOT="$root/owner" PAA_SECRETS_HOME="$root/secrets" BRAINDRIVE_CONTEXT_WINDOW_TOKENS=32768 node --import tsx scripts/connected-page.ts "$root"
+```
+
+In another terminal, run `VITE_GATEWAY_PROXY_TARGET=http://127.0.0.1:8796 npm --prefix client_web run dev -- --host 127.0.0.1 --port 5086 --strictPort`. Create a local login and open Weekly Dinner Planner. Choose **Connections** to enable either service. Use **Share for review** to submit the proposed details. Use **Review requests** to approve or decline them in Connections. The latest status per service appears when the tab regains focus. Planning works during an outage. Google Calendar uses New York time, private 30-minute events and no guests. Gmail sends only to the verified owner. The planner profile accepts a list of items, creates a fixed subject and places one item on each line. Item text is model-generated and may contain mistakes. Always inspect the exact content before sharing.
+
+The [adapter](../../../builds/typescript/mcp/braindrive-connections.ts) uses a server-side REST session for one owner, application and page. A new turn discovers the current grants. Replacing the installation removes access. Identical arguments on the same binding reuse the first receipt across restarts, including a decline. A changed request requires fresh review. Check the original receipt after interruption. Stop the isolated processes to roll back. No migration of existing profiles is required. The live source requires separate agent OAuth configuration, consent and operator authorization. Never substitute a live service for a fixture.
+
 ### Connect local installations
 
 Use a separate runtime root with its own owner, Memory and secrets. Configure local authentication, bind to `127.0.0.1` on a dedicated port and use a loopback-only web proxy. Install the reviewed package first. Include `calendar_create_event` and `email_send_to_self` in `default_always_send_tools` alongside the existing page tools to expose both actions to the model on eligible turns.
