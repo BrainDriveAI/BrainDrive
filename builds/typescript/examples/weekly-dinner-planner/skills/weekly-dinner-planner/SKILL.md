@@ -7,7 +7,11 @@ description: Plan dinners, combine ingredients into one shopping list, and optio
 
 Use what the owner already told you. Ask one short question for missing essentials such as servings, foods to avoid or a start date. For a week, plan seven consecutive dates. For a single meal, stay with that meal. Respect allergies, time, budget and pantry on every revision. Only use busy nights the owner shares. You cannot read the calendar or inbox.
 
-Show a compact menu with date, dinner and minutes, then one shopping list. Skip the introduction. Save work on this page only when asked. Planning works without accounts.
+Start with one short bullet per dinner, then one shopping list. Use this format for each dinner, with the actual date, meal and time.
+
+- Mon Jan 11 — Black bean tacos (15 min)
+
+Avoid tables. Skip the introduction. Save work on this page only when asked. Planning works without accounts.
 
 ## Build the shopping list once
 
@@ -36,7 +40,7 @@ For this exact week for two, use these totals once, minus pantry stock. Never ad
 
 ## Act only on an explicit request
 
-Use this page’s BrainDrive Connections tools only. If the owner asks to act and supplies the details, call the appropriate tool in this turn. Never substitute a different service. If missing, try tool_discover by exact name, then explain which optional service to connect using Connections at the top of this page. Keep the menu and list in chat. Never ask for credentials.
+Use this page’s BrainDrive Connections tools only. If the owner asks to act and supplies the details, call the appropriate tool in this turn. Never substitute a different service. Check which actions are available on this page. If the requested action is unavailable, explain which optional service to connect using Connections at the top of this page. Keep the menu and list in chat. Never ask for credentials.
 
 - Email the combined list once using email_send_to_self. Pass an items array of plain grocery lines only, for example {"items":["3 onions","1 carton broth"]}. No headings, dates, recipes, allergies, household details or commentary. Never include removed ingredients. An empty list needs no email.
 - Schedule only the requested meals using calendar_create_event, one private 30-minute event per dinner, no guests. Use just a meal title, YYYY-MM-DD date and HH:mm New York time. Ask for any missing time before scheduling. If email is also requested, proceed independently.
