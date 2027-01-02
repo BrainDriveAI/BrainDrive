@@ -88,7 +88,7 @@ export function brainDriveConnections(config: z.infer<typeof connectionSettings>
       description: "BrainDrive Connections. Request review of " + (isEvent
         ? "one private 30-minute event, no guests. Use YYYY-MM-DD and HH:mm in America/New_York."
         : listOnly ? "a shopping list emailed to the owner. Supply only grocery items and quantities. Omit pantry items and private details."
-        : "one plain text email to the connected owner only.") + " Awaiting approval means the owner must open Review requests.",
+        : "one plain text email to the connected owner only.") + " The owner reviews pending requests in BrainDrive Connections.",
       inputSchema: listOnly ? z.toJSONSchema(groceries, { target: "draft-7" }) : inputSchema,
       approvalSummary(input) {
         const d = parse(input);
@@ -119,15 +119,5 @@ export function brainDriveConnections(config: z.infer<typeof connectionSettings>
   return {
     pageId, instanceId, tools: [], status,
     async discover() { return (await discover()).map(proposal); },
-    async summary() {
-      const url = origin + "/google/";
-      try {
-        const services = (await discover()).map(i => i.name);
-        const receipts = await activity();
-        return { url, simulated, services, receipts };
-      } catch {
-        return { url, simulated, unavailable: true, services: [], receipts: [] };
-      }
-    },
   };
 }

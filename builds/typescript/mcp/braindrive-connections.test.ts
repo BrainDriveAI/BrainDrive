@@ -43,7 +43,7 @@ it("limits discovery, keeps keys out of chat, pins grants, and looks up the same
   expect(proposals).toHaveLength(2);
   expect(proposals[0]).toEqual(proposals[1]);
   expect(proposals[0].binding).toBe(tool.binding);
-  expect(JSON.stringify([email, result, await adapter.summary(), await adapter.status.execute(context, {})])).not.toContain(key);
+  expect(JSON.stringify([email, result, await adapter.status.execute(context, {})])).not.toContain(key);
   const [shopping] = await brainDriveConnections({ ...config, shoppingListOnly: true }, key).discover();
   await expect(shopping.execute(context, args)).rejects.toThrow();
   await expect(shopping.execute(context, { items: ["Broth\nExtra note"] })).rejects.toThrow();
@@ -61,5 +61,5 @@ it("rejects a live service on a simulated binding and disallows remote origins",
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ source: "google", token: key, expires: Date.now() + 90000 })));
   const adapter = brainDriveConnections(config, key);
   await expect(adapter.discover()).rejects.toThrow();
-  expect(await adapter.summary()).toMatchObject({ unavailable: true, services: [] });
+  await expect(adapter.status.execute(context, {})).rejects.toThrow();
 });

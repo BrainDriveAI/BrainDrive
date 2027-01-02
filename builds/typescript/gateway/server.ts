@@ -324,7 +324,6 @@ type ConnectedPage = {
   tools: readonly ToolDefinition[];
   discover?: () => Promise<readonly ToolDefinition[]>;
   status?: ToolDefinition;
-  summary?: () => Promise<object>;
 };
 
 export async function buildServer(rootDir = process.cwd(), connections: readonly ConnectedPage[] = []) {
@@ -4052,17 +4051,6 @@ export async function buildServer(rootDir = process.cwd(), connections: readonly
   }, { prefix: "/experts" });
 
   app.get("/projects", async () => experts.listProjectsWithWelcome());
-
-  app.get("/projects/:id/connections", async (request, reply) => {
-    authorize(request.authContext, "administration");
-    authorize(request.authContext, "memory_access");
-    reply.header("cache-control", "no-store");
-    const { id } = z.object({ id: z.string() }).parse(request.params);
-    const binding = connectedPages.get(id);
-    if (request.paaAuthContext?.actor.type !== "owner" || !binding?.summary ||
-        (await projects.getProject(id))?.expert_instance_id !== binding.instanceId) return { available: false };
-    return { available: true, connection: await binding.summary() };
-  });
 
   app.get("/projects/:id/skills", async (request, reply) => {
     authorize(request.authContext, "administration");

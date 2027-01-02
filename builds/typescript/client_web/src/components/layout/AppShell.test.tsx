@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import AppShell from "./AppShell";
+import { authenticatedFetch } from "@/api/auth-adapter";
 import ExpertCreationForm, { type ExpertCreationOptions } from "@/components/experts/ExpertCreateIntro";
 import type { Project, ProjectFile } from "@/types/ui";
 
@@ -35,6 +36,8 @@ const initialProjectFiles: ProjectFile[] = [
     path: `documents/${expertPageId}/statement.md`,
   },
 ];
+
+vi.mock("@/api/auth-adapter", () => ({ authenticatedFetch: vi.fn() }));
 
 vi.mock("@/api/gateway-adapter", () => ({
   getOnboardingStatus: getOnboardingStatusMock,
@@ -128,6 +131,14 @@ describe("AppShell project file refresh", () => {
         disconnect() {}
       }
     );
+  });
+
+  it("keeps account management and polling out of the Expert header", async () => {
+    const client = vi.mocked(authenticatedFetch).mockResolvedValue(Response.json({ available: false }));
+    render(<AppShell deploymentMode="local" />);
+    const header = await screen.findByLabelText("Current place");
+    expect(header.textContent).toBe(selectedProject.name);
+    expect(client.mock.calls.some(([url]) => String(url).endsWith("/connections"))).toBe(false);
   });
 
   it("opens model setup after login when provider onboarding is required", async () => {

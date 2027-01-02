@@ -6,7 +6,6 @@ import { openBlankExpertPage, reviewExpertExport, type ExpertExportReview } from
 import { getOnboardingStatus } from "@/api/gateway-adapter";
 import { buildInterfaceContext, type InterfaceDocumentState } from "@/api/interface-context";
 import type { GatewayOnboardingStatus } from "@/api/types";
-import PageConnections from "@/components/experts/PageConnections";
 import ChatPanel from "@/components/chat/ChatPanel";
 import DocumentView from "@/components/document/DocumentView";
 import { ExpertPage, ExpertReviewCard, isExpertShareCommand, ShareExpertCard, type ExpertPageView } from "@/components/experts/ExpertPage";
@@ -599,9 +598,6 @@ export default function AppShell({
           {selectedProject && isExpertPage ? (
             <div aria-label="Current place" className="shrink-0 px-4 pb-2 pt-3 sm:px-8 md:px-4 md:pb-3 md:pt-5">
               <p className="font-heading text-sm font-semibold text-bd-text-heading">{selectedProject.expertInstanceId === null ? "New page" : selectedProject.name}</p>
-              {deploymentMode === "local" && selectedProject.expertInstanceId && (
-                <PageConnections key={selectedProject.expertInstanceId} pageId={selectedProject.id} />
-              )}
             </div>
           ) : null}
           {children ?? (

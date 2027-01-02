@@ -51,6 +51,7 @@ it("binds connection tools to distinct installed pages and instances, independen
         { pageId: secondId, instanceId: secondExpert.json().expert_instance_id, tools: secondTools },
       ])).app;
       const token = (await app.inject({ method: "POST", url: "/auth/login", payload })).json().access_token;
+      expect(app.hasRoute({ method: "GET", url: "/projects/:id/connections" })).toBe(false);
       const provider = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(
         'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
         { headers: { "content-type": "text/event-stream" } },
