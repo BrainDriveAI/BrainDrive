@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "weekly-dinner-planner",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Plan dinners for your household, combine groceries and optionally schedule meals or email your list with BrainDrive Connections.",
   "extensions": {
     "ai.braindrive": { "type": "expert", "format_version": 1 },
